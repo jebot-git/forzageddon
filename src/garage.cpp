@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "map_navigation.hpp"
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -24,7 +25,7 @@ int Game::unlockedCars() const {
     return count;
 }
 void Game::nextGaragePage() {
-    garagePage=static_cast<GaragePage>((int(garagePage)+1)%3);
+    garagePage=static_cast<GaragePage>((int(garagePage)+1)%4);
     if (garagePage==GaragePage::Workshop && browsingLocked()) catalog=car.modelIndex;
     inspectedPart=-1;
 }
@@ -39,6 +40,7 @@ void Game::browseCar(int delta) {
     saveGarage();
 }
 void Game::service(bool changeBody,bool changeSetup,bool changePaint) {
+    if (garagePage==GaragePage::Map) return;
     if (changeBody) browseCar(1);
     if (browsingLocked() || (!changeSetup && !changePaint)) return;
     if (changeSetup) car.setup=static_cast<RallySetup>((int(car.setup)+1)%3);
@@ -46,6 +48,7 @@ void Game::service(bool changeBody,bool changeSetup,bool changePaint) {
     saveGarage();
 }
 void Game::selectTune(int delta) {
+    if (garagePage==GaragePage::Map) { selectMapDestination(*this,delta); return; }
     if (!delta || garagePage==GaragePage::Guide) return;
     if (garagePage==GaragePage::Career || browsingLocked()) { browseCar(delta); return; }
     tuneRow=(tuneRow+optionCount+delta%optionCount)%optionCount;
@@ -68,6 +71,7 @@ std::string Game::partLock() const {
                                          career.partProgress(static_cast<TuneItem>(tuneRow),inspectedPart);
 }
 void Game::adjustTune(int delta) {
+    if (garagePage==GaragePage::Map) { selectMapDestination(*this,delta); return; }
     if (garagePage==GaragePage::Guide) return;
     if (garagePage==GaragePage::Career || browsingLocked()) { browseCar(delta); return; }
     if (tuneRow==int(TuneItem::Count)) {

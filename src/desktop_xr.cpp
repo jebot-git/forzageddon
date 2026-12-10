@@ -9,6 +9,7 @@
 #include "audio.hpp"
 #include "world_renderer.hpp"
 #include "wheel.hpp"
+#include "map_navigation.hpp"
 #include "xr.hpp"
 #include "xr_view.hpp"
 #include <SDL.h>
@@ -52,15 +53,6 @@ float axis(float value) {
     return std::copysign(std::clamp((std::abs(value)-dead)/(1.f-dead),0.f,1.f),value);
 }
 
-Mode nextMode(Mode mode) {
-    switch (mode) {
-    case Mode::Roam: return Mode::Circuit;
-    case Mode::Circuit: return Mode::Rally;
-    case Mode::Rally: return Mode::Junction;
-    default: return Mode::Roam;
-    }
-}
-
 int unavailable(bool strict, const std::string& reason) {
     if (strict) throw std::runtime_error("OpenXR: "+reason);
     std::cerr << "OpenXR unavailable (" << reason << "). Opening desktop mode.\n";
@@ -68,7 +60,7 @@ int unavailable(bool strict, const std::string& reason) {
 }
 }
 
-int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int frameLimit, const Environment& initialEnvironment) {
+int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int frameLimit, const Environment& initialEnvironment, int route, int garage, bool startMap) {
     Mirror mirror;
     avp::XR headset;
     try {
@@ -83,11 +75,16 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
     WorldRenderer geometry(scene.environment());
     Game game;
     loadDesktopGarage(game);
-    game.start(mode);
+    game.start(mode,route);
+    if (garage>=0 && !game.travelToGarage(garage)) throw std::invalid_argument("Unknown garage");
     game.environment=initialEnvironment;
     Wheel wheel;
     DriveAudio audio;
-    HudOptions hud{.vr=true,.touch=true};
+    HudOptions hud{.help=startMap,.vr=true,.touch=true};
+    if (startMap) {
+        game.garagePage=Game::GaragePage::Map;
+        game.mapSelection=game.activeRaceSite();
+    }
     SeatedView seat;
     avp::Tracking previous{};
     constexpr double tick = 1./120;
@@ -98,6 +95,15 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
     bool centerRequested = false;
     bool closing = false;
     auto restart = [&](Mode m) { game.start(m); hud.help=false; accumulator=0; };
+    auto mapAction=[&](bool pressed) {
+        if (!pressed || game.garagePage!=Game::GaragePage::Map || !activateMapDestination(game)) return false;
+        hud.help=false; accumulator=0; return true;
+    };
+    auto interact=[&]() {
+        auto action=game.interact();
+        if (action==SiteAction::Garage) hud.help=true;
+        else if (action==SiteAction::None) restart(game.mode);
+    };
     while (!closing && (!frameLimit || presented < frameLimit)) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -108,6 +114,11 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
             case SDL_SCANCODE_ESCAPE: if (hud.help) hud.help=false; else closing=true; break;
             case SDL_SCANCODE_G:
             case SDL_SCANCODE_H: hud.help=!hud.help; break;
+            case SDL_SCANCODE_B:
+                hud.help=!(hud.help && game.garagePage==Game::GaragePage::Map);
+                game.garagePage=hud.help?Game::GaragePage::Map:Game::GaragePage::Workshop;
+                break;
+            case SDL_SCANCODE_N: if (!hud.help) game.nextEvent(); break;
             case SDL_SCANCODE_TAB: if (hud.help) game.nextGaragePage(); else hud.showScores=!hud.showScores; break;
             case SDL_SCANCODE_Q: game.paddles(hud.help,true,false); break;
             case SDL_SCANCODE_E: game.paddles(hud.help,false,true); break;
@@ -124,7 +135,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
             case SDL_SCANCODE_2: if (hud.help) game.service(false,true,false); else restart(Mode::Rally); break;
             case SDL_SCANCODE_3: if (hud.help) game.service(false,false,true); else restart(Mode::Junction); break;
             case SDL_SCANCODE_F: restart(Mode::Roam); break;
-            case SDL_SCANCODE_RETURN: restart(game.mode); break;
+            case SDL_SCANCODE_RETURN: if (hud.help) mapAction(true); else interact(); break;
             case SDL_SCANCODE_R: if (!hud.help) game.recover(); break;
             default: break;
             }
@@ -149,9 +160,9 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
             bool cycle=tracking.facePrimary[0] && !previous.facePrimary[0];
             bool recover=tracking.faceSecondary[0] && !previous.faceSecondary[0];
             bool replay=tracking.inventory && !previous.inventory;
-            if (hud.help) game.service(cycle,recover,replay);
-            else if (cycle) restart(nextMode(game.mode));
-            else if (replay) restart(game.mode);
+            if (hud.help) { if (!mapAction(replay)) game.service(cycle,recover,replay); }
+            else if (cycle) game.nextEvent();
+            else if (replay) interact();
             else if (recover) game.recover();
             if (tracking.recenter && !previous.recenter) {
                 if (hud.help) game.nextGaragePage();
@@ -179,9 +190,9 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         input = mergeControls(input,wheel.sample(active));
         const auto buttons = wheel.commands();
         if (buttons.guide) hud.help=!hud.help;
-        if (hud.help) game.service(buttons.cycle,buttons.recover,buttons.restart);
-        else if (buttons.cycle) restart(nextMode(game.mode));
-        else if (buttons.restart) restart(game.mode);
+        if (hud.help) { if (!mapAction(buttons.restart)) game.service(buttons.cycle,buttons.recover,buttons.restart); }
+        else if (buttons.cycle) game.nextEvent();
+        else if (buttons.restart) interact();
         else if (buttons.recover) game.recover();
         game.garageButtons(active && hud.help,input.handbrake,input.boost);
         if (active) game.paddles(hud.help,buttons.shiftDown||(tracking.squeezeHeld[0]&&!previous.squeezeHeld[0]),
@@ -233,7 +244,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
 }
 #else
 namespace fz {
-int playOpenXR(const std::filesystem::path&, Mode, bool strict, int, const Environment&) {
+int playOpenXR(const std::filesystem::path&, Mode, bool strict, int, const Environment&, int, int, bool) {
     if (strict) throw std::runtime_error("This build of XR64 lacks OpenXR support");
     return -1;
 }

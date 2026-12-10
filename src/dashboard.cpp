@@ -1,4 +1,4 @@
-#include "render.hpp"
+#include "region_map.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -10,34 +10,6 @@ using iron::Vec3;
 namespace {
 constexpr Vec3 ink{.064f,.078f,.087f}, panel{.09f,.106f,.116f}, rail{.25f,.28f,.29f};
 constexpr Vec3 white{.96f,.95f,.89f}, muted{.7f,.73f,.71f}, orange{1,.36f,.085f}, yellow{1,.8f,.34f};
-struct Point {float x,y;};
-class Canvas {
-    iron::WorldMesh& mesh;
-    const Camera& cam;
-public:
-    float w,layer=1;
-    bool stereo{};
-    Canvas(iron::WorldMesh& m,const Camera& c):mesh(m),cam(c),w(720*c.aspect){}
-    void vertex(Point p,Vec3 col,float depth) {
-        float d=stereo ? 2.2f+.018f*depth*layer : depth*layer;
-        mesh.push_back({cam.eye + cam.forward*d + cam.right*((p.x-w*.5f)/360*cam.slope*d)
-                        + cam.up*((360-p.y)/360*cam.slope*d), col});
-    }
-    void tri(Point a,Point b,Point c,Vec3 col,float d=.76f) {
-        vertex(a,col,d); vertex(b,col,d); vertex(c,col,d);
-    }
-    void box(float x,float y,float width,float height,Vec3 col,float d=.9f) {
-        Point a{x,y},b{x+width,y},c{x+width,y+height},e{x,y+height};
-        tri(a,b,c,col,d); tri(a,c,e,col,d);
-    }
-    void line(Point a,Point b,float width,Vec3 col,float d=.74f) {
-        float dx=b.x-a.x,dy=b.y-a.y,len=std::hypot(dx,dy);
-        if (len<.01f) return;
-        dx*=width/(2*len);dy*=width/(2*len);
-        const Point p{a.x-dy,a.y+dx},q{b.x-dy,b.y+dx},r{b.x+dy,b.y-dx},s{a.x+dy,a.y-dx};
-        tri(p,q,r,col,d);tri(p,r,s,col,d);
-    }
-};
 std::string timeLabel(float t) {
     char value[32]; int cs=std::max(0,int(t*100));
     std::snprintf(value,sizeof(value),"%02d:%02d.%02d",cs/6000,cs/100%60,cs%100);
@@ -75,6 +47,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         return x;
     };
     c.stereo=opt.vr;
+    guidance.update({g.car.x,g.car.z},selectedPin(g));
     const std::string gear=std::string(isManual(g.car.tune)?"M ":"A ")+
         (g.car.gear<0?"R":g.car.gear==0?"N":std::to_string(g.car.gear));
     const std::string nitroText=g.nitro.chain?"BURNOUT  X"+std::to_string(g.nitro.chain):
@@ -92,6 +65,10 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         for (int i=0;i<8;++i)
             c.box(x+54+i*14,y+8,11,5,g.nitro.chainProgress()*8>i+.25f?yellow:rail,.8f);
     };
+    if (opt.help && g.garagePage==Game::GaragePage::Map) {
+        drawRegionMap(c,g,guidance,opt.touch,label);
+        return;
+    }
     if (opt.help) {
         auto [x,y,w,split]=ServiceLayout::forAspect(cam.aspect);
         float right=x+split+17;
@@ -139,7 +116,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
             guide(2,opt.touch?"A / B":"SPACE / SHIFT","Handbrake / nitro");
             guide(3,opt.touch?"GRIPS":"Q / E","Shift down / up");
             guide(4,opt.touch?"X / Y":"1 / 2 / 3 / F",opt.touch?"Change event / recover":"Circuit / rally / crash / roam");
-            guide(5,opt.touch?"RIGHT CLICK":"R / ENTER",opt.touch?"Restart event":"Recover / restart");
+            guide(5,opt.touch?"RIGHT CLICK":"R / ENTER",opt.touch?"Use site / replay":"Recover / use site or replay");
             guide(6,opt.touch?"LEFT CLICK":"V / TAB",opt.touch?"Recenter while driving":"Cockpit / score breakdown");
             guide(7,opt.touch?"GRIPS":"Q / E","Set time / weather in guide");
             label(right,y+324,conditions,17,yellow,true);
@@ -189,7 +166,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         }
         label(x+16,y+423,opt.touch?"MENU  RESUME":"G / ESC  RESUME",12,yellow,true);
         label(right,y+423,(opt.touch?std::string("LEFT CLICK  "):std::string("TAB  "))+
-                            (g.garagePage==Game::GaragePage::Guide?"WORKSHOP":g.garagePage==Game::GaragePage::Career?"DRIVER GUIDE":"CAREER"),11,muted);
+                            (g.garagePage==Game::GaragePage::Guide?"REGION MAP":g.garagePage==Game::GaragePage::Career?"DRIVER GUIDE":"CAREER"),11,muted);
         return;
     }
     if (g.careerNoticeTime>0) {
@@ -197,6 +174,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         c.box(x,y,250,26,ink);
         label(x+9,y+19,g.careerNotice,14,yellow,true);
     }
+    const auto prompt=g.sitePrompt();
     if (opt.vr) {
         const float x=c.w*.5f-218,y=430;
         c.box(x,y,436,64,ink);
@@ -209,6 +187,14 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         for (int i=0;i<10;++i) c.box(x+13+i*8.6f,y+49,6.6f,5,i+.5f<g.nitro.charge*10?orange:rail,.8f);
         label(x+116,y+25,g.eventName(),15,white,true);
         std::string info="X  SELECT EVENT";
+        if (const auto* pin=selectedPin(g)) {
+            const auto next=guidance.lookAhead({g.car.x,g.car.z},32.f);
+            const float bearing=std::remainder(std::atan2(next.x-g.car.x,next.z-g.car.z)-g.car.yaw,2*iron::pi);
+            const float distance=guidance.path().empty()?std::hypot(pin->point.x-g.car.x,pin->point.z-g.car.z):guidance.distance();
+            info=std::string("PIN  ")+(std::abs(bearing)>2.35f?"BACK":bearing>.4f?"RIGHT":bearing<-.4f?"LEFT":"AHEAD")
+                 +"  "+mapDistance(distance);
+        }
+        if (!prompt.empty()) info=(opt.touch?"R CLICK  ":"ENTER  ")+prompt;
         if (g.racing() && g.target()) {
             const Gate gate=*g.target();
             const Vec3 delta{gate.x-g.car.x,0,gate.z-g.car.z};
@@ -219,7 +205,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         } else if (g.mode==Mode::Junction) info=timeLabel(Game::junctionDuration-g.elapsed)+" LEFT";
         if (g.car.damage.totalled) info=opt.touch?"TOTALLED   Y  RECOVER":"TOTALLED   R  RECOVER";
         else if (g.finished) info=g.racing()?("FINISH "+timeLabel(g.elapsed)):("FINISH "+std::to_string(g.resultScore)+" PTS");
-        label(x+116,y+48,info,12,yellow);
+        label(x+116,y+48,info,std::min(12.f,245.f/std::max(size_t(1),info.size())),yellow);
         label(x+116,y+62,conditions,9,muted);
         label(x+302,y+25,"MAYHEM",10,muted,false,1.3f);
         label(x+302,y+50,std::to_string(g.mayhem.score.total()),21,white,true);
@@ -248,7 +234,8 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
     c.box(left,top,6,42,orange,.85f);
     label(left+17,top+30,"FORZAGEDDON",24,white,true,.3f);
     c.box(left,top+44,221,29,panel);
-    label(left+12,top+64,"CINDER VALE",13,muted,false,1.3f);
+    const auto location=locationName({g.car.x,g.car.z});
+    label(left+12,top+64,location,std::min(13.f,127.f/location.size()),muted,true,.2f);
     label(left+114,top+64,conditions,11,orange);
     if (g.mode!=Mode::Roam) {
         c.box(left,top+76,221,62,ink);
@@ -294,27 +281,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
     label(left+12,681,"NITRO",10,g.nitro.active?yellow:muted,false,.75f);
     for (int i=0;i<14;++i)
         c.box(left+54+i*8.6f,673,6.6f,8,i+.5f<g.nitro.charge*14?orange:rail,.8f);
-    // North-up district map, drawn from the same road network as the terrain.
-    float mw=159,mx=right-mw,my=539;
-    c.box(mx,my,mw,160,ink);
-    c.box(mx,my,mw,3,rail,.84f);
-    label(mx+10,my+19,"ROUTE MAP",10,muted,false,1.2f);
-    label(right-16,my+19,"N",10,white,true);
-    auto map=[&](float x,float z) { return Point{mx+mw/2+x*.285f,my+90-z*.255f}; };
-    for (const auto& road:roads())
-        for (size_t i=1;i<road.points.size();++i) {
-            auto a=road.points[i-1],b=road.points[i];
-            c.line(map(a.x,a.z),map(b.x,b.z),road.surface==Surface::Asphalt?2.1f:1.55f,
-                   road.surface==Surface::Asphalt?Vec3{.53f,.56f,.55f}:Vec3{.65f,.4f,.22f});
-        }
-    if (const auto* gate=g.target()) {
-        Point t=map(gate->x,gate->z);
-        c.box(t.x-3,t.y-3,6,6,yellow,.7f);
-    }
-    Point car=map(g.car.x,g.car.z);
-    float s=std::sin(g.car.yaw),co=std::cos(g.car.yaw);
-    auto arrow=[&](float x,float y) { return Point{car.x+x*co+y*s,car.y+x*s-y*co}; };
-    c.tri(arrow(0,5.8f),arrow(-4,-3.5f),arrow(4,-3.5f),orange,.66f);
+    drawDrivingMap(c,g,guidance,right-159,532,label);
 
     if (c.w>650) {
         const auto bx=left+199;
@@ -349,6 +316,11 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         c.box(x,585,4,56,orange,.85f);
         label(x+14,611,"CAR TOTALLED",19,orange,true);
         label(x+14,631,"R   RECOVER CAR",12,white,true);
+    } else if (!prompt.empty()) {
+        const float width=std::min(c.w-32,322.f),x=(c.w-width)*.5f;
+        c.box(x,642,width,40,ink);
+        label(x+12,667,"ENTER",13,orange,true);
+        label(x+70,667,prompt,13,white,true);
     } else if (g.mode==Mode::Roam && g.worldTime<10 && c.w>830) {
         float x=c.w/2-150;
         c.box(x,642,300,57,ink);

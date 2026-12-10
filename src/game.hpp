@@ -7,10 +7,20 @@
 #include "roster.hpp"
 #include "world.hpp"
 #include <array>
+#include <optional>
 #include <string>
+#include <utility>
 
 namespace fz {
 enum class Mode { Roam, Circuit, Rally, Junction };
+enum class SiteAction { None, Race, Garage };
+struct RaceSite {
+    Mode mode;
+    int routeIndex, regionIndex;
+    std::string name;
+    Gate start;
+};
+const std::vector<RaceSite>& raceSites();
 struct GhostSample {
     float time, x, y, z, yaw, pitch, roll;
     ModelKind body{ModelKind::Car};
@@ -25,6 +35,15 @@ class Game {
 public:
     Game();
     void start(Mode);
+    void start(Mode,int routeIndex);
+    void nextEvent();
+    int activeRaceSite() const { return raceSite; }
+    int routeIndex() const;
+    int nearbyRaceSite() const;
+    int nearbyGarage() const;
+    SiteAction interact();
+    bool travelToGarage(int index);
+    std::string sitePrompt() const;
     void recover();
     // In the paused service menu these are the event, recover and replay buttons.
     void service(bool body,bool setup,bool paint);
@@ -44,8 +63,9 @@ public:
     const char* optionValue(int row) const;
     static constexpr int optionCount=int(TuneItem::Count)+1;
     int tuneRow{},bodyKit{};
-    enum class GaragePage { Workshop, Career, Guide };
+    enum class GaragePage { Workshop, Career, Guide, Map };
     GaragePage garagePage{GaragePage::Workshop};
+    int mapSelection{-1};
     Career career;
     int catalog{};
     std::string careerNotice;
@@ -85,7 +105,13 @@ private:
     void rememberBuild();
     void applyBuild();
     void saveGarage();
-    std::array<Record,2> records;
+    int raceSite{-1}, servicedGarage{-1};
+    std::array<int,2> preferredRoute{};
+    std::vector<Record> records;
+    std::optional<std::pair<int,int>> physicsCell;
+    std::vector<WorldBox> localWalls;
+    void refreshWalls();
+    SiteAction nearbySite(int& index) const;
     std::vector<GhostSample> recording;
     int junctionBest{};
     float airborneTime{},airDistance{};

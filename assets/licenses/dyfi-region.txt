@@ -1,0 +1,13 @@
+Dyfi Forest
+Roads, waterways, building locations and settlements © OpenStreetMap contributors.
+https://www.openstreetmap.org/copyright
+The adapted map database is available under the Open Database License (ODbL) 1.0.
+https://opendatacommons.org/licenses/odbl/1-0/
+The adapted data table is included with this build at assets/map-source/region_data.inc.
+Distances, racing routes, service areas and the Cinder Vale connection are game adaptations.
+
+Elevation samples are derived from NASA/USGS Shuttle Radar Topography Mission data.
+The service canopy and race flag use Kenney Racing Kit 1.2 models (CC0 1.0).
+https://kenney.nl/assets/racing-kit
+https://opengameart.org/content/racing-kit
+https://creativecommons.org/publicdomain/zero/1.0/

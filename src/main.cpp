@@ -2,6 +2,7 @@
 #include "desktop_xr.hpp"
 #include "desktop_garage.hpp"
 #include "wheel.hpp"
+#include "map_navigation.hpp"
 #include "world_renderer.hpp"
 #include <SDL.h>
 #include <algorithm>
@@ -19,8 +20,8 @@ namespace {
 using namespace fz;
 constexpr float tick=1.f/120;
 struct Options {
-    bool offscreen{},desktop{},strictXR{},seat{},demo{},verify{},service{};
-    int frames{};
+    bool offscreen{},desktop{},strictXR{},seat{},demo{},verify{},service{},map{};
+    int frames{},route{},garage{-1};
     std::filesystem::path screenshot,assets;
     Mode mode=Mode::Roam;
     Environment environment;
@@ -28,8 +29,8 @@ struct Options {
 void usage() {
     std::cout << "forzageddon [--vr | --desktop | --offscreen] [--mode roam|circuit|rally|junction]\n"
                  "            [--frames N] [--screenshot FILE.ppm] [--assets DIRECTORY] [--demo] [--service] [--seat-view] [--verify-frame]\n"
-                 "            [--weather clear|rain|fog|snow] [--hour 0..24]\n"
-                 "OpenXR by default. Touch, USB wheel, WASD or arrows to drive. H opens the driver guide. Escape to quit.\n";
+                 "            [--route INDEX | --garage INDEX] [--map] [--weather clear|rain|fog|snow] [--hour 0..24]\n"
+                 "OpenXR by default. Touch, USB wheel, WASD or arrows to drive. B opens the region map. G opens the workshop. Escape to quit.\n";
 }
 Options parse(int argc,char** argv) {
     Options opts;
@@ -42,6 +43,7 @@ Options parse(int argc,char** argv) {
         if (flag=="--offscreen") opts.offscreen=true;
         else if (flag=="--desktop") opts.desktop=true;
         else if (flag=="--vr") opts.strictXR=true;
+        else if (flag=="--map") opts.map=true;
         else if (flag=="--service") opts.service=true;
         else if (flag=="--seat-view") opts.seat=true;
         else if (flag=="--demo") opts.demo=true;
@@ -62,6 +64,12 @@ Options parse(int argc,char** argv) {
             if(err!=std::errc{} || ptr!=arg.data()+arg.size() || !std::isfinite(hour) || hour<0 || hour>24)
                 throw std::invalid_argument("--hour needs a local hour from 0 to 24");
             opts.environment.setHour(hour);
+        } else if (flag=="--route" || flag=="--garage") {
+            auto arg=argument();
+            int& index=flag=="--route"?opts.route:opts.garage;
+            auto [ptr,err]=std::from_chars(arg.data(),arg.data()+arg.size(),index);
+            if (err!=std::errc{} || ptr!=arg.data()+arg.size() || index<0)
+                throw std::invalid_argument(flag+" needs a nonnegative index");
         } else if (flag=="--frames") {
             auto arg=argument();
             auto [ptr,err]=std::from_chars(arg.data(),arg.data()+arg.size(),opts.frames);
@@ -79,6 +87,10 @@ Options parse(int argc,char** argv) {
         throw std::invalid_argument("Choose one presentation mode");
     if (opts.strictXR && (opts.service || opts.verify || !opts.screenshot.empty() || opts.demo))
         throw std::invalid_argument("Frame capture and scripted demos use --offscreen or --desktop");
+    if (opts.garage>=0 && opts.mode!=Mode::Roam)
+        throw std::invalid_argument("--garage starts in free drive");
+    if (opts.route && opts.mode!=Mode::Circuit && opts.mode!=Mode::Rally)
+        throw std::invalid_argument("--route requires a circuit or rally");
     if (!opts.frames && opts.offscreen) opts.frames=1;
     return opts;
 }
@@ -112,11 +124,11 @@ void capture(int width,int height,const Options& opts) {
 
 int play(const Options& opts) {
     if (!opts.desktop && !opts.offscreen && !opts.demo && !opts.verify && !opts.service && opts.screenshot.empty()) {
-        int result=playOpenXR(assetsPath(opts),opts.mode,opts.strictXR,opts.frames,opts.environment);
+        int result=playOpenXR(assetsPath(opts),opts.mode,opts.strictXR,opts.frames,opts.environment,opts.route,opts.garage,opts.map);
         if (result>=0) return result;
     }
     xr64::Config config;
-    config.title="Forzageddon | Cinder Vale";
+    config.title="Forzageddon | Dyfi Forest";
     config.present=opts.offscreen?xr64::Present::Offscreen:xr64::Present::Desktop;
     xr64::Engine engine(config);
     SDL_Window* window=opts.offscreen ? nullptr : SDL_GL_GetCurrentWindow();
@@ -124,7 +136,8 @@ int play(const Options& opts) {
     else glBindFramebuffer(GL_FRAMEBUFFER,0);
     Game game;
     if (!opts.offscreen) loadDesktopGarage(game);
-    game.start(opts.mode);
+    game.start(opts.mode,opts.route);
+    if (opts.garage>=0 && !game.travelToGarage(opts.garage)) throw std::invalid_argument("Unknown garage");
     game.environment=opts.environment;
     Scene scene(assetsPath(opts));
     WorldRenderer renderer(scene.environment());
@@ -132,7 +145,11 @@ int play(const Options& opts) {
     std::unique_ptr<Wheel> wheel;
     if (!opts.offscreen) { sound=std::make_unique<DriveAudio>(); wheel=std::make_unique<Wheel>(); }
     HudOptions hud;
-    hud.help=opts.service;
+    hud.help=opts.service || opts.map;
+    if (opts.map) {
+        game.garagePage=Game::GaragePage::Map;
+        game.mapSelection=game.activeRaceSite();
+    }
     bool seated=opts.seat;
     float cameraYaw=game.car.yaw;
     int width=config.width,height=config.height;
@@ -152,6 +169,12 @@ int play(const Options& opts) {
             auto wheelInput=wheel->sample(focused);
             auto commands=wheel->commands();
             auto start=[&](Mode mode) { game.start(mode);cameraYaw=game.car.yaw;hud.help=false; };
+            auto interact=[&]() {
+                auto action=game.interact();
+                if (action==SiteAction::Garage) hud.help=true;
+                else if (action==SiteAction::None) start(game.mode);
+                cameraYaw=game.car.yaw;
+            };
             bool quit=false;
             SDL_Event event;
             while(SDL_PollEvent(&event)) {
@@ -162,6 +185,11 @@ int play(const Options& opts) {
                 case SDL_SCANCODE_ESCAPE: if (hud.help) hud.help=false; else quit=true; break;
                 case SDL_SCANCODE_H:
                 case SDL_SCANCODE_G: hud.help=!hud.help; break;
+                case SDL_SCANCODE_B:
+                    hud.help=!(hud.help && game.garagePage==Game::GaragePage::Map);
+                    game.garagePage=hud.help?Game::GaragePage::Map:Game::GaragePage::Workshop;
+                    break;
+                case SDL_SCANCODE_N: if (!hud.help) { game.nextEvent(); cameraYaw=game.car.yaw; } break;
                 case SDL_SCANCODE_V: seated=!seated; break;
                 case SDL_SCANCODE_TAB: if (hud.help) game.nextGaragePage(); else hud.showScores=!hud.showScores; break;
                 case SDL_SCANCODE_1: if (hud.help) game.service(true,false,false); else start(Mode::Circuit); break;
@@ -169,7 +197,12 @@ int play(const Options& opts) {
                 case SDL_SCANCODE_3: if (hud.help) game.service(false,false,true); else start(Mode::Junction); break;
                 case SDL_SCANCODE_4: if (hud.help) game.browseCar(-1); break;
                 case SDL_SCANCODE_F: start(Mode::Roam); break;
-                case SDL_SCANCODE_RETURN: start(game.mode); break;
+                case SDL_SCANCODE_RETURN:
+                    if (!hud.help) interact();
+                    else if (game.garagePage==Game::GaragePage::Map && activateMapDestination(game)) {
+                        hud.help=false; cameraYaw=game.car.yaw;
+                    }
+                    break;
                 case SDL_SCANCODE_R: if (!hud.help) { game.recover();cameraYaw=game.car.yaw; } break;
                 case SDL_SCANCODE_UP: if (hud.help) game.selectTune(-1); break;
                 case SDL_SCANCODE_DOWN: if (hud.help) game.selectTune(1); break;
@@ -187,9 +220,11 @@ int play(const Options& opts) {
             if (commands.guide) hud.help=!hud.help;
             if (hud.help) {
                 if (commands.recenter) game.nextGaragePage();
-                game.service(commands.cycle,commands.recover,commands.restart);
-            } else if (commands.cycle) start(static_cast<Mode>((int(game.mode)+1)%4));
-            else if (commands.restart) start(game.mode);
+                if (game.garagePage==Game::GaragePage::Map && commands.restart && activateMapDestination(game)) {
+                    hud.help=false; cameraYaw=game.car.yaw;
+                } else game.service(commands.cycle,commands.recover,commands.restart);
+            } else if (commands.cycle) { game.nextEvent(); cameraYaw=game.car.yaw; }
+            else if (commands.restart) interact();
             else if (commands.recover) { game.recover();cameraYaw=game.car.yaw; }
             controls.steer=float(keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT])-float(keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]);
             controls.throttle=keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP];
@@ -222,6 +257,12 @@ int play(const Options& opts) {
         hud.vr=seated;
         renderer.update(scene,cam,game,hud);
         renderer.draw(cam.projection(),width,height);
+        if (opts.verify) {
+            const auto& stats=renderer.stats();
+            if (stats.cells!=residentLimit || stats.gpuVertices==0 || stats.drawCalls==0 ||
+                stats.batches!=stats.drawn+stats.frustumCulled+stats.occluded)
+                throw std::runtime_error("Regional streaming or visibility verification failed");
+        }
         if(window) SDL_GL_SwapWindow(window);
         if (!opts.offscreen) std::this_thread::sleep_until(now+std::chrono::microseconds(16667));
     }
@@ -236,6 +277,12 @@ int play(const Options& opts) {
                  <<game.mayhem.score.total()<<" (kill "<<game.mayhem.score.killPoints<<", crash "
                  <<game.mayhem.score.crashPoints<<", burnout "<<game.mayhem.score.burnoutPoints<<", gore "
                  <<game.mayhem.score.gorePoints<<")\n";
+    if (opts.verify) {
+        const auto& stats=renderer.stats();
+        std::cout<<"World stream | "<<stats.cells<<" resident chunks, "<<stats.gpuVertices<<" static vertices, "
+                 <<stats.drawn<<" batches in "<<stats.drawCalls<<" GPU draws, "<<stats.frustumCulled<<" outside view, "
+                 <<stats.occluded<<" occluded\n";
+    }
     return 0;
 }
 }

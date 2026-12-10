@@ -1,0 +1,31 @@
+#pragma once
+
+#include "world.hpp"
+#include <string>
+
+namespace fz {
+inline constexpr int regionChunkSize=256;
+struct RegionRoute {
+    std::string name;
+    bool circuit;
+    Gate start;
+    std::vector<Gate> gates;
+    std::vector<RoadPoint> path;
+    float length;
+};
+struct RegionGarage {std::string name; Gate spawn;};
+struct RegionSettlement {std::string name; RoadPoint center;};
+struct RegionBuilding {WorldBox footprint; float baseY,wallHeight;};
+const std::vector<RegionRoute>& regionRoutes();
+const std::vector<RegionGarage>& regionGarages();
+const std::vector<RegionSettlement>& regionSettlements();
+const std::vector<Road>& regionRoads();
+const WorldBox& regionBounds();
+const std::vector<RegionBuilding>& regionBuildings(int cx,int cz);
+const std::vector<WorldBox>& regionColliders(int cx,int cz);
+Surface regionSurface(float x,float z);
+float regionHeight(float x,float z);
+float regionLandscapeHeight(float x,float z);
+iron::WorldMesh regionGeometry(int cx,int cz);
+iron::WorldMesh regionGeometry(int cx,int cz,size_t& terrainVertices);
+}

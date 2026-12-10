@@ -1,14 +1,88 @@
 #include "world_renderer.hpp"
 #include "materials.hpp"
-#include "gouraud.hpp"
+#include "region.hpp"
+#include <chrono>
 #include <algorithm>
 #include <cmath>
 
 namespace fz {
-WorldRenderer::WorldRenderer(const iron::WorldMesh& scenery) : litScenery(scenery) {
-    vesper::vr::GouraudNormals smoothing;
-    normals=smoothing.build(scenery,true);
-    for(auto& n:normals) n=n*(1.f/std::max(.0001f,iron::length(n)));
+namespace {
+static_assert(chunkSize==regionChunkSize);
+float distanceSquared(iron::Vec3 p,DrawBounds b) {
+    auto axis=[](float v,float lo,float hi){return v-std::clamp(v,lo,hi);};
+    const float x=axis(p.x,b.low.x,b.high.x),y=axis(p.y,b.low.y,b.high.y),z=axis(p.z,b.low.z,b.high.z);
+    return x*x+y*y+z*z;
+}
+void joinAdjacent(std::vector<Headlights::Slice>& slices) {
+    // Occlusion was evaluated front-to-back. Opaque surviving spans can now be
+    // issued in VBO order, so each uninterrupted run uses one draw on either eye.
+    std::sort(slices.begin(),slices.end(),[](auto a,auto b){return std::tie(a.vao,a.first)<std::tie(b.vao,b.first);});
+    size_t count=0;
+    for(const auto part:slices) {
+        if(count && slices[count-1].vao==part.vao && slices[count-1].first+slices[count-1].count==part.first)
+            slices[count-1].count+=part.count;
+        else slices[count++]=part;
+    }
+    slices.resize(count);
+}
+ChunkGeometry detail(ChunkKey key) {return prepareChunk(regionGeometry(key.x,key.z));}
+std::vector<float> groundCuts(float lo,float hi,float detailLo,float detailHi) {
+    std::vector<float> cuts{lo,hi};
+    for(float c=std::ceil(lo/128.f)*128.f;c<hi;c+=128.f) if(c>lo) cuts.push_back(c);
+    // Match the exact DEM lattice along every edge shared with a detailed tile.
+    for(float c=std::ceil(std::max(lo,detailLo)/32.f)*32.f;c<=detailHi && c<hi;c+=32.f)
+        if(c>lo) cuts.push_back(c);
+    for(float c=-252.f;c<=252.f;c+=12.f)
+        if(c>lo && c<hi && c>=detailLo && c<=detailHi) cuts.push_back(c);
+    std::sort(cuts.begin(),cuts.end());
+    cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
+    return cuts;
+}
+ChunkGeometry landscape(ChunkKey key,bool distant=false) {
+    // The distant ring and residency window have disjoint footprints. A detailed
+    // cell atomically replaces its ground-only fallback, preserving road depth.
+    const int radius=distant?4:0;
+    const auto& limits=regionBounds();
+    auto bounds=[&](int r) {
+        return WorldBox{float((key.x-r)*chunkSize),float((key.z-r)*chunkSize),
+                        float((key.x+r+1)*chunkSize),float((key.z+r+1)*chunkSize)};
+    };
+    const auto outer=bounds(radius),inner=bounds(distant?chunkRadius:0);
+    const float x0=std::max(limits.minX,outer.minX),z0=std::max(limits.minZ,outer.minZ);
+    const float x1=std::min(limits.maxX,outer.maxX),z1=std::min(limits.maxZ,outer.maxZ);
+    if(x1<=x0 || z1<=z0) return {};
+    auto xs=groundCuts(x0,x1,inner.minX,inner.maxX),zs=groundCuts(z0,z1,inner.minZ,inner.maxZ);
+    ChunkGeometry mesh;
+    auto point=[](float x,float z) -> iron::WorldVertex {
+        return {{x,regionLandscapeHeight(x,z),z},{.67f,.75f,.63f},x/4.f,z/4.f,3,float(Material::Moor)};
+    };
+    std::vector<iron::WorldVertex> grid;
+    grid.reserve(xs.size()*zs.size());
+    for(float z:zs) for(float x:xs) grid.push_back(point(x,z));
+    for(size_t iz=1;iz<zs.size();++iz) for(size_t ix=1;ix<xs.size();++ix) {
+        const float x=(xs[ix]+xs[ix-1])*.5f,z=(zs[iz]+zs[iz-1])*.5f;
+        if(std::abs(x)<252.f && std::abs(z)<252.f) continue;
+        if(distant && x>inner.minX && x<inner.maxX && z>inner.minZ && z<inner.maxZ) continue;
+        const size_t i=iz*xs.size()+ix;
+        auto a=grid[i-xs.size()-1],b=grid[i-xs.size()],c=grid[i],d=grid[i-1];
+        mesh.triangles.insert(mesh.triangles.end(),{a,d,c,a,c,b});
+    }
+    if(!mesh.triangles.empty()) {
+        mesh.normals.assign(mesh.triangles.size(),{0,1,0});
+        mesh.ranges.push_back({{0,int(mesh.triangles.size()),drawBounds(mesh.triangles)},{}});
+    }
+    return mesh;
+}
+
+}
+WorldRenderer::WorldRenderer(const iron::WorldMesh& scenery) {
+    std::map<ChunkKey,iron::WorldMesh> cells;
+    for(size_t i=0;i+2<scenery.size();i+=3) {
+        const auto p=(scenery[i].position+scenery[i+1].position+scenery[i+2].position)*(1.f/3);
+        auto& cell=cells[chunkAt(p.x,p.z)];
+        cell.insert(cell.end(),scenery.begin()+i,scenery.begin()+i+3);
+    }
+    for(auto& [key,mesh]:cells) legacySource.emplace(key,prepareChunk(std::move(mesh)));
     glGenTextures(1,&atlas);
     glBindTexture(GL_TEXTURE_2D,atlas);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
@@ -21,7 +95,9 @@ WorldRenderer::WorldRenderer(const iron::WorldMesh& scenery) : litScenery(scener
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,256,256,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
 }
 WorldRenderer::~WorldRenderer() {
-    renderer.release(terrain); renderer.release(actors);
+    for(auto& [key,cell]:resident) {release(cell.legacy); release(cell.regional);}
+    release(backdrop);
+    renderer.release(actors);
     renderer.release(sky); renderer.release(overlay);
     glDeleteTextures(1,&atlas);
 }
@@ -43,27 +119,126 @@ void WorldRenderer::updateAtlas(RoadCondition road) {
     glGenerateMipmap(GL_TEXTURE_2D);
     wetStep=wet; snowStep=snow;
 }
-void WorldRenderer::updateSun(const iron::WorldMesh& base,const Environment& env) {
-    // Relight shared corner normals every ten solar minutes, once for both eyes.
-    const int time=int(env.hour*6),cloud=int(env.cloud*8.f);
-    if(time==sunStep && cloud==cloudStep) return;
-    sunStep=time; cloudStep=cloud;
-    const iron::Vec3 sun{env.sunX,env.sunY,env.sunZ};
-    const float direct=env.daylight*(1.f-.80f*env.cloud);
-    for(size_t i=0;i<base.size();++i) {
-        const auto n=normals[i],albedo=base[i].color;
-        float diffuse=std::max(0.f,iron::dot(n,sun))*direct;
-        float ambient=.74f+.10f*env.cloud+.055f*std::max(0.f,n.y);
-        litScenery[i].color={albedo.x*(ambient+.32f*diffuse),albedo.y*(ambient+.29f*diffuse),
-                             albedo.z*(ambient+.04f+.21f*diffuse)};
+void WorldRenderer::release(StaticMesh& mesh) {
+    renderer.release(mesh.gpu);
+    glDeleteBuffers(1,&mesh.normalBuffer);
+    mesh={};
+}
+void WorldRenderer::upload(StaticMesh& mesh,const ChunkGeometry& src) {
+    release(mesh);
+    if(src.triangles.empty()) return;
+    mesh.gpu=renderer.upload(src.triangles);
+    mesh.ranges=src.ranges;
+    glBindVertexArray(mesh.gpu.vao);
+    glGenBuffers(1,&mesh.normalBuffer);
+    glBindBuffer(GL_ARRAY_BUFFER,mesh.normalBuffer);
+    glBufferData(GL_ARRAY_BUFFER,src.normals.size()*sizeof(iron::Vec3),src.normals.data(),GL_STATIC_DRAW);
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5,3,GL_FLOAT,GL_FALSE,sizeof(iron::Vec3),nullptr);
+}
+void WorldRenderer::residentAt(const Camera& cam) {
+    cameraEye=cam.eye;
+    const auto here=chunkAt(cam.eye.x,cam.eye.z);
+    const auto order=chunkWindow(cam.eye.x,cam.eye.z);
+    totals.uploaded=0;
+    if(!center || *center!=here) {
+        const bool arrived=!center || std::abs(center->x-here.x)>chunkRadius || std::abs(center->z-here.z)>chunkRadius;
+        center=here;
+        upload(backdrop,landscape(here,true));
+        for(auto it=resident.begin();it!=resident.end();) {
+            if(std::abs(it->first.x-here.x)<=chunkRadius && std::abs(it->first.z-here.z)<=chunkRadius) {++it; continue;}
+            release(it->second.legacy); release(it->second.regional); it=resident.erase(it);
+        }
+        for(const auto key:order) {
+            auto [entry,fresh]=resident.try_emplace(key);
+            if(!fresh) continue;
+            auto& cell=entry->second;
+            auto legacy=legacySource.find(key);
+            if(legacy!=legacySource.end()) upload(cell.legacy,legacy->second);
+            // Spawn and fast travel synchronously provision the nearest four cells;
+            // subsequent travel sees the prefetched detailed mesh or coarse terrain.
+            if(arrived && std::find(order.begin(),order.begin()+4,key)!=order.begin()+4) {
+                upload(cell.regional,detail(key)); cell.detailed=true; ++totals.uploaded;
+            } else upload(cell.regional,landscape(key));
+        }
     }
-    stream(terrain,litScenery);
+    if(pending.result.valid() && pending.result.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+        auto prepared=pending.result.get();
+        auto it=resident.find(pending.key);
+        if(it!=resident.end() && !it->second.detailed) {
+            upload(it->second.regional,prepared); it->second.detailed=true; ++totals.uploaded;
+        }
+    }
+    if(!pending.result.valid()) {
+        for(auto key:order) if(!resident.at(key).detailed) {
+            pending.key=key;
+            pending.result=std::async(std::launch::async,[key]{return detail(key);});
+            break;
+        }
+    }
+    totals.cells=int(resident.size()); totals.gpuVertices=backdrop.gpu.count;
+    for(const auto& [key,cell]:resident) totals.gpuVertices+=cell.legacy.gpu.count+cell.regional.gpu.count;
+}
+void WorldRenderer::casters(std::vector<Headlights::Slice>& terrain,std::vector<Headlights::Slice>& moving) const {
+    // A circular bound also covers both edges of the dipped beam and the shadow-camera frustum.
+    constexpr float reach2=80.f*80.f;
+    auto add=[&](auto& list,GLuint vao,const DrawRange& part) {
+        if(distanceSquared(worldFrame.lampOrigin,part.bounds)<=reach2) list.push_back({vao,part.first,part.count});
+    };
+    for(const auto& [key,cell]:resident) for(const auto* mesh:{&cell.legacy,&cell.regional})
+        for(const auto& part:mesh->ranges) add(terrain,mesh->gpu.vao,part.draw);
+    for(const auto& part:movingRanges) add(moving,actors.vao,part);
+    joinAdjacent(terrain); joinAdjacent(moving);
+}
+void WorldRenderer::visible(const avp::Matrix& projection,std::vector<Headlights::Slice>& terrain,std::vector<Headlights::Slice>& moving) {
+    Visibility visibility(projection);
+    for(const auto& [key,cell]:resident) if(cell.detailed) {
+        for(const auto& building:regionBuildings(key.x,key.z)) {
+            const auto b=building.footprint;
+            DrawBounds solid{{b.minX+.05f,building.baseY+.05f,b.minZ+.05f},
+                             {b.maxX-.05f,building.baseY+building.wallHeight-.05f,b.maxZ-.05f}};
+            if(distanceSquared(cameraEye,solid)<220.f*220.f && visibility.inFrustum(solid))
+                visibility.addSolid(solid);
+        }
+    }
+    struct Candidate {const StaticRange* part; GLuint vao; float distance;};
+    std::vector<Candidate> candidates;
+    totals.batches=totals.frustumCulled=totals.occluded=totals.drawn=0;
+    for(const auto& part:backdrop.ranges) {
+        ++totals.batches;
+        if(visibility.inFrustum(part.draw.bounds)) terrain.push_back({backdrop.gpu.vao,part.draw.first,part.draw.count});
+        else ++totals.frustumCulled;
+    }
+    for(const auto& [key,cell]:resident) for(const auto* mesh:{&cell.legacy,&cell.regional})
+        for(const auto& part:mesh->ranges) {
+            ++totals.batches;
+            if(!visibility.inFrustum(part.draw.bounds)) {++totals.frustumCulled; continue;}
+            candidates.push_back({&part,mesh->gpu.vao,distanceSquared(cameraEye,part.draw.bounds)});
+        }
+    std::sort(candidates.begin(),candidates.end(),[](auto& a,auto& b){return a.distance<b.distance;});
+    for(const auto& c:candidates) {
+        const auto& part=c.part->draw;
+        if(visibility.hidden(part.bounds)) {++totals.occluded; continue;}
+        terrain.push_back({c.vao,part.first,part.count});
+        if(c.distance<220.f*220.f) for(auto& t:c.part->occluders) visibility.add(t);
+    }
+    for(const auto& part:movingRanges) {
+        ++totals.batches;
+        if(!visibility.inFrustum(part.bounds)) {++totals.frustumCulled; continue;}
+        if(visibility.hidden(part.bounds)) {++totals.occluded; continue;}
+        moving.push_back({actors.vao,part.first,part.count});
+    }
+    totals.drawn=int(terrain.size()+moving.size());
+    joinAdjacent(terrain); joinAdjacent(moving);
+    totals.drawCalls=int(terrain.size()+moving.size());
 }
 void WorldRenderer::update(Scene& scene,const Camera& cam,const Game& game,HudOptions hud) {
     const auto& env=game.environment;
     updateAtlas(env.road);
-    updateSun(scene.environment(),env);
+    residentAt(cam);
+    headlights.setSun({env.sunX,env.sunY,env.sunZ},env.daylight*(1.f-.8f*env.cloud),.74f+.10f*env.cloud);
     stream(actors,scene.build(cam,game,hud));
+    movingRanges=scene.actorRanges();
     stream(sky,scene.sky());
     stream(overlay,scene.overlay());
     const float night=1.f-env.daylight;
@@ -79,7 +254,11 @@ void WorldRenderer::update(Scene& scene,const Camera& cam,const Game& game,HudOp
     const float height=.65f+carSpec(game.car.modelIndex).cgHeight-.49f;
     worldFrame.lampOrigin={game.car.x+2.35f*std::sin(game.car.yaw),game.car.y+height+2.35f*std::sin(game.car.pitch),
                            game.car.z+2.35f*std::cos(game.car.yaw)};
-    if(headlightStrength>=.02f) headlights.prepare(worldFrame,terrain,actors);
+    if(headlightStrength>=.02f) {
+        std::vector<Headlights::Slice> terrain,moving;
+        casters(terrain,moving);
+        headlights.prepare(worldFrame,terrain,moving);
+    }
     else headlightStrength=0.f;
     std::array<Headlights::Contact,Headlights::maxContacts> contacts{};
     int count=0;
@@ -90,10 +269,17 @@ void WorldRenderer::update(Scene& scene,const Camera& cam,const Game& game,HudOp
     if(ground>game.car.y+.65f) ground=groundHeight(game.car.x,game.car.z);
     const float heightAbove=std::max(0.f,game.car.y-ground);
     contact(game.car.x,game.car.z,game.car.yaw,ground,.58f*std::exp(-.85f*heightAbove*heightAbove));
+    std::vector<std::pair<float,const Actor*>> traffic;
     for(const auto& actor:game.mayhem.actors) {
-        if(count==Headlights::maxContacts) break;
-        if(actor.active && actor.kind==ActorKind::Traffic)
-            contact(actor.x,actor.z,actor.yaw,groundHeight(actor.x,actor.z),.56f);
+        const float dx=actor.x-cameraEye.x,dz=actor.z-cameraEye.z;
+        if(actor.active && actor.kind==ActorKind::Traffic && dx*dx+dz*dz<270.f*270.f)
+            traffic.emplace_back(dx*dx+dz*dz,&actor);
+    }
+    const size_t nearby=std::min(traffic.size(),size_t(Headlights::maxContacts-count));
+    std::partial_sort(traffic.begin(),traffic.begin()+nearby,traffic.end(),[](auto a,auto b){return a.first<b.first;});
+    for(size_t i=0;i<nearby;++i) {
+        const auto& a=*traffic[i].second;
+        contact(a.x,a.z,a.yaw,groundHeight(a.x,a.z),.56f);
     }
     headlights.setContacts(contacts,count);
     worldFrame.psxAtlas=atlas;
@@ -114,7 +300,9 @@ void WorldRenderer::draw(const avp::Matrix& projection,int width,int height) {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     worldFrame.viewProjection=projection;
-    headlights.draw(worldFrame,headlightStrength,terrain,actors);
+    std::vector<Headlights::Slice> terrain,moving;
+    visible(projection,terrain,moving);
+    headlights.draw(worldFrame,headlightStrength,terrain,moving);
     // The geometric HUD and service preview retain their own internal depth.
     if(overlay.count) {
         glClear(GL_DEPTH_BUFFER_BIT);

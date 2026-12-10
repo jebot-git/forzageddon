@@ -19,6 +19,7 @@
 #include "world_renderer.hpp"
 #include "quest_audio.hpp"
 #include "quest_wheel.hpp"
+#include "map_navigation.hpp"
 #include "render.hpp"
 #include "xr_view.hpp"
 
@@ -426,10 +427,17 @@ class Quest {
                 if(help) game.nextGaragePage();
                 else recenterRequested=true;
             }
-            if(help) game.service(input.cycle,input.recover,input.restart);
+            if(help) {
+                if(input.restart && game.garagePage==fz::Game::GaragePage::Map && fz::activateMapDestination(game)) help=false;
+                else game.service(input.cycle,input.recover,input.restart);
+            }
             else {
-                if(input.cycle) game.start(static_cast<fz::Mode>((int(game.mode)+1)%4));
-                else if(input.restart) game.start(game.mode);
+                if(input.cycle) game.nextEvent();
+                else if(input.restart) {
+                    auto action=game.interact();
+                    if(action==fz::SiteAction::Garage) help=true;
+                    else if(action==fz::SiteAction::None) game.start(game.mode);
+                }
                 else if(input.recover) game.recover();
             }
         }

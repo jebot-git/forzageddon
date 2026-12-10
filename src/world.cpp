@@ -1,4 +1,5 @@
 #include "world.hpp"
+#include "region.hpp"
 #include "mayhem.hpp"
 #include "gouraud.hpp"
 #include "md3.hpp"
@@ -50,10 +51,6 @@ void panel(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Vec3 d,Material material,Vec3 color
     auto A=vertex(a,.001f,.001f),B=vertex(b,.999f,.001f),C=vertex(c,.999f,.999f),D=vertex(d,.001f,.999f);
     m.insert(m.end(),{A,B,C,A,C,D});
 }
-void gradient(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Vec3 d,Vec3 low,Vec3 high) {
-    m.insert(m.end(),{{a,low},{b,low},{c,high},{a,low},{c,high},{d,high}});
-}
-
 // Clockwise around the ground plane viewed from above; outward-facing sides.
 void box(WorldMesh& m,float x,float y,float z,float w,float h,float d,Vec3 color) {
     const float l=x-w/2,r=x+w/2,n=z-d/2,f=z+d/2,top=y+h;
@@ -479,19 +476,7 @@ void quarryFurniture(WorldMesh& m) {
         drum(m,base,w*.85f,w,w*.46f,rgb(k%2?0xa78671:0x9b8071),5);
         tile(m,rock,Material::Stone,2.1f);
     }
-    for(int side=0;side<4;side++) for(int k=0;k<40;k++) {
-        auto edge=[&](int i,float extra) {
-            float along=mix(-worldLimit,worldLimit,float(i)/40);
-            float radial=worldLimit+extra;
-            float x=side<2?along:(side==2?-radial:radial);
-            float z=side<2?(side==0?-radial:radial):along;
-            float y=groundHeight(x,z)-.16f;
-            if(extra>0) y+=3.8f+1.6f*std::sin(i*1.72f+side);
-            return Vec3{x,y,z};
-        };
-        Vec3 a=edge(k,0),b=edge(k+1,0),c=edge(k+1,3),d=edge(k,3);
-        quad(m,a,b,c,d,rgb(side%2?0xa48b7d:0x91857e));
-    }
+
 }
 void fixtures(WorldMesh& m) {
     for(const auto& b:buildings) workshop(m,b);
@@ -534,28 +519,6 @@ void fixtures(WorldMesh& m) {
         tile(m,needles,Material::Needles,1.7f);
     }
 }
-// Distant ridgelines share the weather tint and distance fog of the valley.
-void horizon(WorldMesh& m) {
-    auto radial=[](float radius,float y,float a) {
-        return Vec3{radius*std::sin(a),y,radius*std::cos(a)};
-    };
-    for(int layer=0;layer<2;layer++) {
-        int count=layer?84:72;
-        float radius=layer?389.f:510.f;
-        auto height=[&](int k) {
-            float a=tau*k/count + layer*.35f;
-            return (layer?33.f:53.f)+std::abs(std::sin(5*a+.6f))*(layer?27:40)
-                +std::cos(12*a)*11+std::sin(23*a+layer)*7;
-        };
-        for(int i=0;i<count;++i) {
-            float a=tau*i/count,b=tau*(i+1)/count;
-            gradient(m,radial(radius,-21,a),radial(radius,-21,b),radial(radius,height(i+1),b),
-                     radial(radius,height(i),a),rgb(layer?0x899490:0xc2a1a0),
-                     rgb(layer?0x9197a2:0xb39ba6));
-        }
-    }
-}
-
 void launchDecks(WorldMesh& mesh) {
     for (const Ramp& r:ramps()) {
         auto deck=[&](float x,float t,float lift=0.f) {
@@ -624,6 +587,7 @@ const std::vector<Road>& roads() {
         {{{-88,-75},{90,-75}},Surface::Asphalt,6.5f},
         {{{-89,38},{91,38}},Surface::Asphalt,7.f},
         {{{-88,110},{92,110}},Surface::Asphalt,7.f},
+        {{{92,110},{144,111},{198,134},{234,140},{252,140}},Surface::Asphalt,5.5f},
         {{{90,38},{122,38},{157,56},{186,85},{209,81},{220,54},{207,30},
            {175,10},{149,-12},{147,-31},{165,-46},{195,-58},{211,-81},
            {206,-111},{179,-136},{146,-147},{119,-135},{105,-104},{90,-75}},
@@ -632,6 +596,7 @@ const std::vector<Road>& roads() {
     return network;
 }
 float groundHeight(float x,float z) {
+    if(std::abs(x)>252.f||std::abs(z)>252.f)return regionHeight(x,z);
     float x0=std::floor(x/grid)*grid,z0=std::floor(z/grid)*grid;
     float dx=(x-x0)/grid,dz=(z-z0)/grid;
     float a=elevation(x0,z0),b=elevation(x0,z0+grid);
@@ -639,6 +604,7 @@ float groundHeight(float x,float z) {
     return dz>dx?a+(b-a)*dz+(c-b)*dx:a+(d-a)*dx+(c-d)*dz;
 }
 Surface surfaceAt(float x,float z) {
+    if(std::abs(x)>252.f||std::abs(z)>252.f)return regionSurface(x,z);
     const auto& network=roads();
     for(size_t route=0;route<network.size();++route) {
         const auto& road=network[route];
@@ -790,7 +756,6 @@ WorldMesh staticWorld() {
     paving::appendGround(mesh);
     fixtures(mesh);
     launchDecks(mesh);
-    horizon(mesh);
     return mesh;
 }
 namespace {

@@ -1,4 +1,5 @@
 #include "render.hpp"
+#include "region.hpp"
 #include "atmosphere.hpp"
 #include "crash_effects.hpp"
 #include "materials.hpp"
@@ -54,7 +55,7 @@ Camera chaseCamera(const Game& g,float yaw,float aspect) {
     const Vec3 focus{g.car.x,g.car.y+1.f,g.car.z};
     float distance=7.6f+std::min(speed*.045f,1.4f);
     // Keep the chase camera between the player and any intervening buildings.
-    for (const auto& box : colliders()) {
+    auto obstruct=[&](const WorldBox& box) {
         float entry=0,exit=distance;
         auto slab=[&](float p,float v,float lo,float hi) {
             if (std::abs(v)<.00001f) return p>=lo && p<=hi;
@@ -66,7 +67,13 @@ Camera chaseCamera(const Game& g,float yaw,float aspect) {
         if (slab(focus.x,-heading.x,box.minX-.18f,box.maxX+.18f) &&
             slab(focus.z,-heading.z,box.minZ-.18f,box.maxZ+.18f))
             distance=std::max(.35f,std::min(distance,entry-.15f));
-    }
+    };
+    for(const auto& box:colliders()) obstruct(box);
+    // Geometry belongs to its center cell. A neighboring building can extend
+    // across a cell edge directly into the short chase-camera arm.
+    const auto near=chunkAt(focus.x,focus.z);
+    for(int z=near.z-1;z<=near.z+1;++z) for(int x=near.x-1;x<=near.x+1;++x)
+        for(const auto& box:regionColliders(x,z)) obstruct(box);
     Vec3 eye=focus-heading*distance+Vec3{0,2.1f+.09f*distance,0};
     eye.y=std::max(eye.y,groundHeight(eye.x,eye.z)+1.2f);
     eye.x+=std::sin(g.worldTime*70)*.11f*g.crashFlash;
@@ -277,7 +284,7 @@ void cockpit(iron::WorldMesh& mesh,const Game& g) {
         triangle(mesh,rim(0,0),rim(i*iron::pi/4,.043f),rim((i+1)*iron::pi/4,.043f),enamel);
 }
 }
-Scene::Scene(const std::filesystem::path& assets):scenery(staticWorld()),models(assets),hud(assets/"type") {
+Scene::Scene(const std::filesystem::path& assets):models(assets),hud(assets/"type") {
     vertices.reserve(48000);
 }
 void Scene::appendBonnet(const Game& g) {
@@ -321,15 +328,25 @@ void Scene::appendBonnet(const Game& g) {
 }
 const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions options) {
     vertices.clear();
+    movingRanges.clear();
+    size_t first=0;
+    auto finishRange=[&] {
+        if(first==vertices.size()) return;
+        auto verts=std::span(vertices).subspan(first);
+        movingRanges.push_back({int(first),int(verts.size()),drawBounds(verts)});
+        first=vertices.size();
+    };
     overlayMesh.clear();
     buildSky(skyMesh,cam,g.environment);
     addPrecipitation(vertices,cam,g);
     roadMarks(vertices,g.mayhem);
     for (const Gib& piece:g.mayhem.gibs) models.appendGib(vertices,piece);
     if (const auto* gate=g.target()) beacon(vertices,*gate,g.mode==Mode::Rally?5.5f:7.5f,g.worldTime);
+    finishRange();
     for (size_t i=0;i<g.mayhem.actors.size();++i) {
         const auto& actor=g.mayhem.actors[i];
-        if (!actor.active) continue;
+        const float dx=actor.x-cam.eye.x,dz=actor.z-cam.eye.z;
+        if (!actor.active || dx*dx+dz*dz>270.f*270.f) continue;
         const Vec3 p{actor.x,groundHeight(actor.x,actor.z),actor.z};
         if (actor.kind==ActorKind::Traffic) {
             static constexpr Vec3 colors[]={{.46f,.8f,1.f},{.96f,.86f,.42f},{.48f,1,.72f},{.63f,.68f,.9f}};
@@ -343,6 +360,7 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
         } else if (isRoadside(actor.kind)) appendRoadside(vertices,actor);
         else if (actor.kind==ActorKind::Obstacle) crashObstacle(vertices,actor);
         else models.append(vertices,ModelKind::Crate,p,actor.yaw);
+        finishRange();
     }
     for(const auto& blast:g.mayhem.explosions) appendExplosion(vertices,blast,cam.eye);
     for (const auto& e:g.mayhem.effects) {
@@ -365,7 +383,8 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
                           g.car.wheelAngles(),g.car.tune,g.bodyKit);
     if (!options.vr && g.nitro.active) exhaustFlame(vertices,g);
     if (options.vr) glassMarks(vertices,g);
-    if (options.help) serviceModel(overlayMesh,models,cam,g,options.vr);
+    finishRange();
+    if (options.help && g.garagePage!=Game::GaragePage::Map) serviceModel(overlayMesh,models,cam,g,options.vr);
     hud.append(overlayMesh,cam,g,options);
     return vertices;
 }

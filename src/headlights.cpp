@@ -23,6 +23,10 @@ layout(location=1) in vec3 color;
 layout(location=2) in vec2 uv;
 layout(location=3) in float kind;
 layout(location=4) in float tile;
+layout(location=5) in vec3 normal;
+uniform bool litTerrain;
+uniform vec4 sun;
+uniform float solarAmbient;
 uniform mat4 projection,lightTransform;
 out vec3 point,albedo;
 out vec2 texcoord;
@@ -33,6 +37,11 @@ void main(){
     gl_Position=projection*vec4(position,1.);
     lightClip=lightTransform*vec4(position,1.);
     point=position; eyeDepth=gl_Position.w; albedo=color; texcoord=uv;
+    if(litTerrain && dot(normal,normal)>.01){
+        float direct=max(0.,dot(normal,sun.xyz))*sun.w;
+        float ambient=solarAmbient+.055*max(0.,normal.y);
+        albedo*=vec3(ambient+.32*direct,ambient+.29*direct,ambient+.04+.21*direct);
+    }
     textureKind=kind; tileId=tile;
 }
 )";
@@ -151,9 +160,13 @@ avp::Matrix lampProjection(iron::Vec3 p,iron::Vec3 axis) {
     proj[14]=-2*reach*near/(reach-near);
     return avp::multiply(proj,view);
 }
-void drawMesh(const Headlights::Mesh& mesh) {
-    if(!mesh.count) return;
-    glBindVertexArray(mesh.vao); glDrawArrays(GL_TRIANGLES,0,mesh.count);
+void drawSlices(std::span<const Headlights::Slice> slices) {
+    GLuint bound=0;
+    for(const auto& part:slices) {
+        if(!part.count) continue;
+        if(bound!=part.vao) {bound=part.vao; glBindVertexArray(bound);}
+        glDrawArrays(GL_TRIANGLES,part.first,part.count);
+    }
 }
 }
 Headlights::Headlights() {
@@ -166,6 +179,8 @@ Headlights::Headlights() {
     intensity=glGetUniformLocation(colorProgram,"strength"); ambient=glGetUniformLocation(colorProgram,"ambient");
     fog=glGetUniformLocation(colorProgram,"fog"); tint=glGetUniformLocation(colorProgram,"tint");
     hasAtlas=glGetUniformLocation(colorProgram,"hasGameplayAtlas");
+    litTerrain=glGetUniformLocation(colorProgram,"litTerrain");
+    sun=glGetUniformLocation(colorProgram,"sun"); solarAmbient=glGetUniformLocation(colorProgram,"solarAmbient");
     contactCount=glGetUniformLocation(colorProgram,"contactCount"); centers=glGetUniformLocation(colorProgram,"centers[0]");
     facings=glGetUniformLocation(colorProgram,"facings[0]"); receivesContacts=glGetUniformLocation(colorProgram,"receivesContacts");
     glUseProgram(colorProgram);
@@ -205,7 +220,19 @@ void Headlights::setContacts(const std::array<Contact,maxContacts>& contacts,int
     glUniform4fv(centers,count,positions.data());
     glUniform2fv(facings,count,axes.data());
 }
-void Headlights::prepare(const iron::MeshFrame& frame,const Mesh& terrain,const Mesh& actors) {
+void Headlights::setSun(iron::Vec3 direction,float direct,float ambient) {
+    glUseProgram(colorProgram);
+    glUniform4f(sun,direction.x,direction.y,direction.z,direct); glUniform1f(solarAmbient,ambient);
+}
+void Headlights::prepare(const iron::MeshFrame& f,const Mesh& t,const Mesh& a) {
+    const Slice terrain{t.vao,0,t.count},actors{a.vao,0,a.count};
+    prepare(f,std::span(&terrain,1),std::span(&actors,1));
+}
+void Headlights::draw(const iron::MeshFrame& f,float strength,const Mesh& t,const Mesh& a) {
+    const Slice terrain{t.vao,0,t.count},actors{a.vao,0,a.count};
+    draw(f,strength,std::span(&terrain,1),std::span(&actors,1));
+}
+void Headlights::prepare(const iron::MeshFrame& frame,std::span<const Slice> terrain,std::span<const Slice> actors) {
     lampMatrix=lampProjection(frame.lampOrigin,frame.lampAxis);
     GLint target{};
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&target);
@@ -215,11 +242,11 @@ void Headlights::prepare(const iron::MeshFrame& frame,const Mesh& terrain,const 
     glDisable(GL_CULL_FACE); glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2.f,3.f);
     glClear(GL_DEPTH_BUFFER_BIT);
     glUseProgram(depthProgram); glUniformMatrix4fv(depthProjection,1,GL_FALSE,lampMatrix.data());
-    drawMesh(terrain); drawMesh(actors);
+    drawSlices(terrain); drawSlices(actors);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,target);
 }
-void Headlights::draw(const iron::MeshFrame& frame,float strength,const Mesh& terrain,const Mesh& actors) {
+void Headlights::draw(const iron::MeshFrame& frame,float strength,std::span<const Slice> terrain,std::span<const Slice> actors) {
     glUseProgram(colorProgram);
     glUniformMatrix4fv(projection,1,GL_FALSE,frame.viewProjection.data());
     glUniformMatrix4fv(lightProjection,1,GL_FALSE,lampMatrix.data());
@@ -233,7 +260,7 @@ void Headlights::draw(const iron::MeshFrame& frame,float strength,const Mesh& te
     glUniform4f(fog,frame.fog.x,frame.fog.y,frame.fog.z,frame.fogDensity);
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D,frame.psxAtlas);
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D,shadowTexture);
-    glUniform1i(receivesContacts,1); drawMesh(terrain);
-    glUniform1i(receivesContacts,0); drawMesh(actors);
+    glUniform1i(receivesContacts,1); glUniform1i(litTerrain,1); drawSlices(terrain);
+    glUniform1i(receivesContacts,0); glUniform1i(litTerrain,0); drawSlices(actors);
 }
 }

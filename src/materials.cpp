@@ -38,7 +38,7 @@ Pigment texel(Material material,int x,int y,float wet,float snow) {
         const bool bolt=y%14==1 && x%7==1;
         return {white*(bolt?.49f:corrugation[x%4]+.08f*fleck)};
     }
-    case Material::Concrete:
+    case Material::Plaster: case Material::Concrete:
         return {white*(.90f+.13f*fleck-(y==0?.14f:0)-(noise<.03f?.22f:0))};
     case Material::Glass: case Material::LitGlass: {
         if(x==0||x==27||y==0||y==27||x==13||x==14||y==13) return {{.16f,.21f,.22f}};
@@ -73,6 +73,19 @@ Pigment texel(Material material,int x,int y,float wet,float snow) {
     case Material::Lamp:
         if(x<2||x>25||y<3||y>24) return {{.48f,.51f,.48f}};
         return {Vec3{1.f,.85f,.60f}*(x%4==0?.89f:.98f),.84f};
+    case Material::Masonry: {
+        const int row=y/4, column=(x+5*(row%2))/9;
+        float stone=.88f+.12f*grain(column,row,19)+.1f*fleck;
+        if (y%4==0 || (x+5*(row%2))%9==0) stone*=.77f;
+        return {white*stone};
+    }
+    case Material::Slate: {
+        const int row=y/4, col=(x+3*(row%2))%7;
+        float tile=.8f+.17f*grain((x+3*(row%2))/7,row,33);
+        return {white*tile*(y%4==0?.58f:col==0?.82f:1.f)+Vec3{0,.006f,.014f}};
+    }
+    case Material::Checkers:
+        return {white*(((x/7 + y/7) % 2) ? .13f : .96f)};
     case Material::Flame: case Material::Smoke: {
         float u=x/28.f,v=y/28.f,warp=billow(u,v,3,44)*.35f;
         float density=.70f*billow(u+warp,v,4,236)+.23f*billow(u,v+warp,7,643)+.07f*noise;

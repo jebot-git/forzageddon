@@ -1,9 +1,11 @@
 #include "game.hpp"
+#include "region.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <set>
 
 namespace {
 using namespace fz;
@@ -75,7 +77,7 @@ void verifyTotalledRecovery() {
     const int checkpoint=g.checkpoint;
     const auto build=g.car.modelIndex;
     // Drive into the eastern world wall at normal highway speed.
-    g.car.x=worldLimit-2.1f; g.car.z=15; g.car.y=driveHeight(g.car.x,g.car.z);
+    g.car.x=regionBounds().maxX-2.1f; g.car.z=15; g.car.y=driveHeight(g.car.x,g.car.z);
     g.car.yaw=iron::pi/2; g.car.vx=42; g.car.vz=0;
     g.step({.throttle=1.f,.boost=true},tick);
     require(g.car.damage.totalled && g.car.damage.integrity==0 && !g.nitro.active && !g.nitro.charge &&
@@ -107,6 +109,183 @@ void verifyTotalledRecovery() {
             near(g.nitro.charge,1),"Restart resets wreck state, explosion effects and per-run stats");
 }
 
+void verifyRegionalCollisions() {
+    Game g;
+    // Drive through the old perimeter on the connecting road.
+    bool crossed=false;
+    for (const auto& network:{&regionRoads(),&roads()}) {
+        for (const Road& road:*network) {
+            for (size_t j=1;j<road.points.size() && !crossed;++j) {
+                RoadPoint a=road.points[j-1],b=road.points[j];
+                auto inside=[](RoadPoint p){return std::max(std::abs(p.x),std::abs(p.z))<worldLimit;};
+                if (inside(a)==inside(b)) continue;
+                if (!inside(a)) std::swap(a,b);
+                const float dx=b.x-a.x,dz=b.z-a.z,len=std::hypot(dx,dz);
+                float t=1;
+                if (dx) t=std::min(t,(std::copysign(worldLimit,dx)-a.x)/dx);
+                if (dz) t=std::min(t,(std::copysign(worldLimit,dz)-a.z)/dz);
+                const float x=a.x+t*dx,z=a.z+t*dz;
+                g.car={}; g.car.x=x-2.f*dx/len; g.car.z=z-2.f*dz/len; g.car.y=driveHeight(g.car.x,g.car.z);
+                g.car.yaw=std::atan2(dx,dz); g.car.vx=14*dx/len; g.car.vz=14*dz/len;
+                for (int k=0;k<52;++k) g.step({.throttle=.6f},tick);
+                crossed=std::max(std::abs(g.car.x),std::abs(g.car.z))>worldLimit+.5f && !g.mayhem.score.wallCrashes;
+            }
+        }
+        if (crossed) break;
+    }
+    require(crossed,"The playable connector crosses the former Foundry boundary without a collision");
+
+    bool hit=false;
+    for (const auto& town:regionSettlements()) {
+        const int cx=int(std::floor(town.center.x/regionChunkSize)),cz=int(std::floor(town.center.z/regionChunkSize));
+        for (int dz=-1;dz<=1 && !hit;++dz) for (int dx=-1;dx<=1 && !hit;++dx)
+            for (const auto& box:regionColliders(cx+dx,cz+dz)) {
+                if (box.maxX-box.minX<3.f || box.maxZ-box.minZ<4.f) continue;
+                g.car={}; g.car.x=box.minX-2.04f; g.car.z=(box.minZ+box.maxZ)*.5f;
+                g.car.y=driveHeight(g.car.x,g.car.z); g.car.yaw=iron::pi/2; g.car.vx=18;
+                const int before=g.mayhem.score.wallCrashes;
+                g.step({},tick);
+                hit=g.mayhem.score.wallCrashes>before && g.car.damage.front>0 && g.car.x<box.minX;
+                if (hit) break;
+            }
+        if (hit) break;
+    }
+    require(hit,"A real regional building stops a car after its physics cell is loaded");
+
+    Game traffic;
+    auto patrol=std::find_if(traffic.mayhem.actors.begin(),traffic.mayhem.actors.end(),[](const Actor& a) {
+        return a.kind==ActorKind::Traffic && std::max(std::abs(a.x),std::abs(a.z))>worldLimit+120.f;
+    });
+    require(patrol!=traffic.mayhem.actors.end(),"Mapped regional roads carry traffic");
+    const auto distance=patrol->patrolDistance;
+    idle(traffic,30);
+    require(near(patrol->patrolDistance,distance),"Remote traffic is dormant outside the simulation cells");
+    traffic.car.x=patrol->x+18; traffic.car.z=patrol->z+12; traffic.car.y=driveHeight(traffic.car.x,traffic.car.z);
+    idle(traffic,20);
+    require(patrol->patrolDistance>distance+.2f,"Approaching a region wakes its road traffic");
+}
+
+// Keep the stock car under pedal and steering control while it crosses real
+// streamed cells. This exercises contacts, hills, traffic and gate timing
+// together from the grid without setting the car's pose or velocity.
+void verifyRegionalDrive() {
+    const auto& sites=raceSites();
+    const auto site=std::find_if(sites.begin(),sites.end(),[](const RaceSite& s) {
+        return s.name=="Tal-y-llyn Pass";
+    });
+    require(site!=sites.end(),"Tal-y-llyn circuit is present");
+    Game game;
+    game.start(site->mode,site->routeIndex);
+    const auto& path=regionRoutes().at(site->regionIndex).path;
+    std::set<std::pair<int,int>> cells;
+    size_t segment=1;
+    for (int step=0;step<120*220 && game.checkpoint<4 && !game.car.damage.totalled;++step) {
+        const auto& car=game.car;
+        const auto a=path[segment-1],b=path[segment];
+        float dx=b.x-a.x,dz=b.z-a.z,length=std::hypot(dx,dz);
+        const float distance=((car.x-a.x)*dx+(car.z-a.z)*dz)/length;
+        if (segment+1<path.size() && distance>length-2) {
+            ++segment;
+            continue;
+        }
+        const float ahead=std::clamp(distance+4.f,0.f,length);
+        const float yaw=std::atan2(a.x+dx*ahead/length-car.x,a.z+dz*ahead/length-car.z);
+        const float error=std::remainder(yaw-car.yaw,2*iron::pi);
+        const float speed=std::hypot(car.vx,car.vz),desired=8.f/(1.f+1.4f*std::abs(error));
+        Controls pedals;
+        pedals.throttle=std::clamp(.24f+.65f*(desired-speed),0.f,1.f);
+        pedals.brake=std::clamp(.4f*(speed-desired-.25f),0.f,1.f);
+        pedals.steer=std::clamp(2.7f*error-.1f*car.yawRate,-1.f,1.f);
+        game.step(pedals,tick);
+        cells.emplace(int(std::floor(car.x/regionChunkSize)),int(std::floor(car.z/regionChunkSize)));
+    }
+    require(game.checkpoint==4 && cells.size()>=3,"Pedal and steering input reaches four regional gates across several streamed chunks");
+}
+
+void verifyRegionalGameplay() {
+    Game g;
+    const auto& sites=raceSites();
+    const auto& routes=regionRoutes();
+    require(sites.size()==2+routes.size(),"Legacy courses and every regional course appear in the event catalogue");
+    int circuitCount=0,rallyCount=0;
+    for (size_t id=2;id<sites.size();++id) {
+        const auto& site=sites[id];
+        const auto& authored=routes.at(site.regionIndex);
+        g.start(site.mode,site.routeIndex);
+        require(g.activeRaceSite()==int(id) && g.routeIndex()==site.routeIndex && &g.gates()==&authored.gates &&
+                near(g.car.x,site.start.x) && near(g.car.z,site.start.z) && near(g.car.y,driveHeight(g.car.x,g.car.z)),
+                "Selected event starts on its physical grid and uses its own gate sequence");
+        require(!g.best() && std::string(g.eventName())==site.name,"Each new course has independent timing");
+        require(surfaceAt(g.car.x,g.car.z)!=Surface::Grass,"Regional grid lies on a drivable road");
+        for (Gate gate:g.gates())
+            require(surfaceAt(gate.x,gate.z)!=Surface::Grass,"Regional course gates lie on mapped roads");
+        cross(g,g.gates().front(),-1);
+        require(g.checkpoint==0,"A reversed regional start gate grants no credit");
+        cross(g,*g.target());
+        const auto reached=g.gates().front();
+        const auto before=g.elapsed;
+        g.recover();
+        require(g.checkpoint==1 && near(g.elapsed,before+3.f) && near(g.car.x,reached.x) && near(g.car.z,reached.z),
+                "Regional recovery places the car at its own last timed gate");
+        finish(g);
+        const float best=g.best();
+        require(g.finished && best>0,"Complete regional event through the live checkpoint transitions");
+        site.mode==Mode::Circuit?++circuitCount:++rallyCount;
+        g.start(site.mode);
+        GhostSample ghost;
+        require(g.activeRaceSite()==int(id) && near(g.best(),best) && g.ghostAt(0,ghost) &&
+                near(ghost.x,site.start.x) && near(ghost.z,site.start.z),
+                "Restart retains the selected route, record and matching ghost");
+    }
+    require(circuitCount>=2 && rallyCount>=2 && g.career.circuits==circuitCount && g.career.rallies==rallyCount,
+            "Several circuit and rally finishes each grant one career completion");
+    g.start(Mode::Circuit,0);
+    require(!g.best(),"Regional circuit times stay out of the Foundry record book");
+    g.start(Mode::Rally,0);
+    require(!g.best(),"Regional rally times stay out of the Switchback record book");
+
+    // Stop at each start and choose the on-site event with no menu or teleport.
+    for (size_t i=0;i<sites.size();++i) {
+        const auto& s=sites[i];
+        g.start(Mode::Roam); g.car.x=s.start.x; g.car.z=s.start.z; g.car.y=driveHeight(g.car.x,g.car.z);
+        g.car.vz=9;
+        require(g.interact()==SiteAction::None,"Passing a physical site at road speed cannot activate it");
+        g.car.vz=0;
+        require(g.nearbyRaceSite()==int(i) && g.sitePrompt().find(s.name)!=std::string::npos &&
+                g.interact()==SiteAction::Race && g.activeRaceSite()==int(i),
+                "A parked driver can start the named race from its physical marker");
+    }
+    const auto& garages=regionGarages();
+    require(garages.size()>=2,"Region contains multiple functional service points");
+    for (size_t i=0;i<garages.size();++i) {
+        const auto& garage=garages[i];
+        g.start(Mode::Roam); g.car.x=garage.spawn.x; g.car.z=garage.spawn.z; g.car.y=driveHeight(g.car.x,g.car.z);
+        g.car.damage.front=3; g.car.damage.totalled=true; g.car.damage.integrity=0; g.nitro.charge=.1f;
+        g.garagePage=Game::GaragePage::Guide;
+        require(g.nearbyGarage()==int(i) && g.sitePrompt().find(garage.name)!=std::string::npos &&
+                g.interact()==SiteAction::Garage && !g.car.damage.totalled && g.car.damage.integrity==1 &&
+                g.nitro.charge==1 && g.garagePage==Game::GaragePage::Workshop,
+                "Parking at the named garage repairs, refills and opens its workshop");
+        g.car.x+=12; g.car.z+=7;
+        g.recover();
+        require(near(g.car.x,garage.spawn.x) && near(g.car.z,garage.spawn.z),"Free-drive recovery uses the local workshop");
+    }
+    g.start(Mode::Rally,1);
+    const auto points=g.career.points;
+    require(!g.travelToGarage(-1) && !g.travelToGarage(int(garages.size())) && g.racing(),
+            "Invalid map travel leaves the active race untouched");
+    const auto& remote=garages.back().spawn;
+    require(g.travelToGarage(int(garages.size())-1) && g.mode==Mode::Roam &&
+            near(g.car.x,remote.x) && near(g.car.z,remote.z) && near(g.car.y,driveHeight(remote.x,remote.z)) &&
+            !g.car.damage.totalled && !g.checkpoint && g.career.points==points &&
+            g.nearbyGarage()==int(garages.size())-1,
+            "Map travel starts free drive parked at the chosen service point and keeps the career");
+    g.start(Mode::Roam);
+    for (size_t i=0;i<sites.size();++i) { g.nextEvent(); require(g.activeRaceSite()==int(i),"Event cycle reaches each course"); }
+    g.nextEvent(); require(g.mode==Mode::Junction,"Event cycle includes Crash Junction");
+    g.nextEvent(); require(g.mode==Mode::Roam,"Event cycle returns to free drive");
+}
+
 void verifyCourse(const std::vector<Gate>& gates, Surface surface) {
     for (const Gate& gate : gates) {
         for (float distance : {-2.f, 0.f, 2.f}) {
@@ -123,6 +302,9 @@ void verifyCourse(const std::vector<Gate>& gates, Surface surface) {
 }
 
 int main() {
+    verifyRegionalDrive();
+    verifyRegionalGameplay();
+    verifyRegionalCollisions();
     verifyTotalledRecovery();
     verifyTrafficTotalLoss();
     using namespace fz;

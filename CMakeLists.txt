@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(forzageddon VERSION 0.5.0 LANGUAGES C CXX)
+project(forzageddon VERSION 0.6.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(CTest)
@@ -16,24 +16,31 @@ if(NOT TARGET xrengine-xr64)
   message(FATAL_ERROR "XR64 requires SDL2, desktop OpenGL and EGL development packages.")
 endif()
 
-add_library(forza_game STATIC src/environment.cpp src/materials.cpp src/game.cpp src/roster.cpp src/career.cpp src/garage.cpp src/nitro.cpp src/world.cpp src/mayhem.cpp src/driving.cpp)
+add_library(forza_game STATIC src/region.cpp src/region_props.cpp src/regional_buildings.cpp src/map_navigation.cpp src/map_guidance.cpp src/streaming.cpp src/environment.cpp src/materials.cpp src/game.cpp src/roster.cpp src/career.cpp src/garage.cpp src/nitro.cpp src/world.cpp src/mayhem.cpp src/driving.cpp)
 target_include_directories(forza_game PUBLIC src)
 target_link_libraries(forza_game PUBLIC xrengine)
 target_compile_options(forza_game PRIVATE -Wall -Wextra -Wpedantic)
 
-add_executable(forzageddon src/main.cpp src/world_renderer.cpp src/headlights.cpp src/atmosphere.cpp src/crash_effects.cpp src/render.cpp src/dashboard.cpp src/audio.cpp src/engine_sound.cpp src/wheel.cpp src/desktop_xr.cpp)
+add_executable(forzageddon src/main.cpp src/world_renderer.cpp src/headlights.cpp src/atmosphere.cpp src/crash_effects.cpp src/render.cpp src/dashboard.cpp src/region_map.cpp src/audio.cpp src/engine_sound.cpp src/wheel.cpp src/desktop_xr.cpp)
 target_link_libraries(forzageddon PRIVATE forza_game xrengine-xr64)
 target_compile_options(forzageddon PRIVATE -Wall -Wextra -Wpedantic)
 
 # Keep the executable and its models together in both the build and install tree.
 add_custom_target(forza_assets ALL
-  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "${CMAKE_CURRENT_BINARY_DIR}/assets")
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "${CMAKE_CURRENT_BINARY_DIR}/assets"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/assets/map-source"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/src/region_data.inc"
+          "${CMAKE_CURRENT_BINARY_DIR}/assets/map-source/region_data.inc"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/region/ODbL-1.0.txt"
+          "${CMAKE_CURRENT_BINARY_DIR}/assets/licenses/ODbL-1.0.txt")
 add_dependencies(forzageddon forza_assets)
 install(TARGETS forzageddon RUNTIME DESTINATION bin)
 install(DIRECTORY assets DESTINATION bin)
+install(FILES src/region_data.inc DESTINATION bin/assets/map-source)
+install(FILES data/region/ODbL-1.0.txt DESTINATION bin/assets/licenses)
 
 if(BUILD_TESTING)
-  foreach(suite scenery environment driving mayhem game nitro garage career)
+  foreach(suite region streaming navigation scenery environment driving mayhem game nitro garage career)
     add_executable(forza_test_${suite} tests/${suite}.cpp)
     target_link_libraries(forza_test_${suite} PRIVATE forza_game)
     add_test(NAME forza_${suite} COMMAND forza_test_${suite})
@@ -48,6 +55,8 @@ if(BUILD_TESTING)
   add_executable(forza_test_models tests/models.cpp)
   target_link_libraries(forza_test_models PRIVATE forza_game)
   add_test(NAME forza_models COMMAND forza_test_models "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+  add_test(NAME forza_region_map COMMAND forzageddon --offscreen --map --verify-frame)
+  add_test(NAME forza_regional_rally COMMAND forzageddon --offscreen --mode rally --route 1 --frames 45 --verify-frame)
   add_test(NAME forza_service COMMAND forzageddon --offscreen --service --verify-frame)
   add_executable(forza_test_wheel tests/wheel.cpp src/wheel.cpp)
   target_include_directories(forza_test_wheel PRIVATE src)

@@ -1,12 +1,12 @@
 # Forzageddon
 
-A single-player, seated OpenXR racing prototype for Quest 3. Cinder Vale is a 490 × 490 m industrial district with a paved street grid and a gravel quarry road. You can race the clock, set up traffic pileups, or leave the course and explore. The game uses the XR64 renderer, Gouraud-shaded scenery, and native MD3 models.
+A single-player open-world racing and rally game for desktop and seated OpenXR on Quest 3. Explore 238 km of paved roads and forest tracks in Wales, from Corris village to the Dyfi valleys. The fictional Cinder Vale industrial district connects to the Welsh road network and retains its crash junction, traffic and quarry. The game uses XR64, Gouraud-shaded scenery and native MD3 vehicles.
 
-![Foundry Circuit, seen from the chase camera](docs/foundry-circuit.png)
+![Dyfi Forest region map with circuits, rally starts and service garages](docs/dyfi-map.png)
 
 ## Play on Linux desktop
 
-The v0.5.0 release includes an x86-64 build tested on Ubuntu 26.04 with SDL2, OpenGL, EGL, GLX, X11 and the OpenXR loader installed. Extract the archive and launch the game. Press **G** for the service park or **V** for the cockpit. [Download the Linux build](https://github.com/jebot-git/forzageddon/releases/download/v0.5.0/forzageddon-linux-x86_64.tar.gz)
+The v0.6.0 release includes an x86-64 build tested on Ubuntu 26.04 with SDL2, OpenGL, EGL, GLX, X11 and the OpenXR loader installed. Extract the archive and launch the game. Press **B** for the region map, **G** for the workshop or **V** for the cockpit. [Download the Linux build](https://github.com/jebot-git/forzageddon/releases/download/v0.6.0/forzageddon-linux-x86_64.tar.gz)
 
 ```sh
 tar -xzf forzageddon-linux-x86_64.tar.gz
@@ -15,7 +15,7 @@ tar -xzf forzageddon-linux-x86_64.tar.gz
 
 ## Play on Quest 3
 
-Download the development APK from the [prototype release](https://github.com/jebot-git/forzageddon/releases/tag/v0.5.0). With developer mode enabled and the headset authorized for USB debugging, install and launch it with Android platform tools.
+Download the development APK from the [prototype release](https://github.com/jebot-git/forzageddon/releases/tag/v0.6.0). With developer mode enabled and the headset authorized for USB debugging, install and launch it with Android platform tools.
 
 ```sh
 adb install -r forzageddon-quest3.apk
@@ -29,19 +29,32 @@ Sit at the wheel before launch. The cockpit anchors to your initial seated pose.
 | Steer | Left stick | A / D or ← / → |
 | Throttle / brake (automatic reverses at a stop) | Right / left trigger, or right stick up / down | W / S or ↑ / ↓ |
 | Handbrake / nitro | A / B | Space / Shift |
-| Choose an event | X cycles the four modes | 1 circuit, 2 rally, 3 junction, F free drive |
+| Choose an event | X cycles all race starts, the junction and free drive | N cycles all events, 1 circuit, 2 rally, 3 junction, F free drive |
 | Recover car | Y | R |
-| Replay | Right stick click | Enter |
+| Start at a race marker, service at a garage, or replay the current event | Right stick click | Enter |
+| Open region map | Menu, then left stick click to the map page | B |
+| Pin previous / next destination on the map | A / B or grips | ↑ / ↓ |
+| Start selected race or travel to selected garage from the map | Right stick click | Enter |
 | Center seat | Left stick click | C in desktop OpenXR |
 | Service park and pause | Menu | G or H |
 | In service park, browse cars / stage setup / paint | X / Y / right stick click | 1 or 4 / 2 / 3 |
 | Select part / fit part in service park | A or B / left or right grip | ↑ or ↓ / ← or → |
-| Cycle workshop, career roster and driver guide | Left stick click | Tab |
+| Cycle workshop, career roster, driver guide and region map | Left stick click | Tab |
 | Select automatic / manual | Service park → Shift mode | M or service park → Shift mode |
 | Manual downshift / upshift | Left grip / right grip | Q / E |
 | Advance time / cycle weather while driving | Driver guide | T / Y |
 | Set time / weather with the driver guide open | Left / right grip | Q / E or wheel paddles |
 | Toggle cockpit and chase view | Seated cockpit | V in desktop window |
+
+## Explore Dyfi Forest
+
+The playable region spans 8.45 × 9.22 km. Roads, settlement locations, building sites and waterways come from an offline OpenStreetMap extract, with hills sampled from NASA/USGS SRTM elevations. The four regional tarmac circuits and three gravel stages use connected roads at real-world scale. The longest rally runs just over 12 km. Cinder Vale adds Foundry Circuit and Switchback Run. [Map data and provenance](data/region/README.md)
+
+Open the region map and select a start or garage. The highlighted approach follows the road network from your car and updates as you drive. The map also shows the selected regional race course. Press **B** to resume driving with the waypoint pinned, or **Enter** to go straight to the selected grid or garage. If you drive there yourself, slow down at the race flag or service canopy and press **Enter**. Garages repair the car and open the workshop. The race flags and canopies use models from Kenney’s CC0 Racing Kit. [Kenney Racing Kit](https://kenney.nl/assets/racing-kit)
+
+Terrain, road surfaces, trees, buildings and service props stream in 256 m chunks. Detail meshes are prepared off the render thread for a moving 5 × 5 neighborhood, with elevation geometry available while they load. Each eye tests which batches are in view and which are fully hidden by opaque scenery. Driving surfaces, race gates and building collisions are available independently of visual loading.
+
+![Driving on the regional road network in XR64](docs/dyfi-drive.jpg)
 
 ## Cars and service park
 
@@ -49,7 +62,7 @@ The garage has **16 cars**. You start with the **Cinder R4** hatch and the **Vel
 
 ![The 16-car roster, ordered as it appears in the garage](docs/vehicle-roster.png)
 
-Press **1 / 4** to browse the cars. An unlocked selection becomes your active car. A locked selection displays its model and the first outstanding requirement. **Tab** cycles between the workshop, career roster and driver guide. On Quest, use **X** to browse and **left stick click** to change pages. On the roster page, A and B step backward and forward.
+Press **1 / 4** to browse the cars. An unlocked selection becomes your active car. A locked selection displays its model and the first outstanding requirement. **Tab** cycles through the workshop, career roster, driver guide and region map. On Quest, use **X** to browse and **left stick click** to change pages. On the roster page, A and B step backward and forward.
 
 Career score and race results persist across launches. Earn 500 points for the Larch Estate, finish a circuit for the Meridian 1600, or land an 8 m jump for the Nomad 452. Mechanical and cosmetic upgrades also have unlock conditions. For example, a rally finish unlocks loose-surface tires. Changing to manual shifting is always available. [All car, part and achievement unlocks](docs/career.md)
 
@@ -63,7 +76,7 @@ A crash can crush the front, rear, left or right side through three damage stage
 
 ## Cinder Vale conditions
 
-The 18 workshops use brick, corrugated siding, shutters and glazed window bays from a single 256 × 256 texture atlas. The fixed valley uses 19,177 triangles, with 1,390 additional triangles for movable lamps and signs. The sky adds 412. Pavement, gravel, shoulders and paint share one ground mesh through intersections and quarry bends. At night, the low beams illuminate those same surfaces and cast shadows behind vehicles and roadside obstacles.
+The 18 workshops use brick, corrugated siding, shutters and glazed window bays from a single 256 × 256 texture atlas. Lamps and signs remain movable within the streamed district. Pavement, gravel, shoulders and paint share one ground mesh through intersections and quarry bends. At night, the low beams illuminate those same surfaces and cast shadows behind vehicles and roadside obstacles.
 
 A full day takes 16 minutes of driving. The sun and moon move over the valley, facades change shade and lighted workshop windows remain visible at night. Clear skies, rain, fog and snow move through the district. Water builds up and drains, and snow lingers after a storm. Each wheel samples the ground beneath it, so a car straddling a gravel verge and wet asphalt can pull to one side under braking. In a straight-line stop from 100 km/h the stock Cinder took 31.8 m on dry asphalt, 43.4 m on saturated asphalt and 71.6 m on snow-covered asphalt. [Handling measurements](docs/driving-references.md)
 
@@ -133,7 +146,7 @@ A deterministic offscreen drive runs through the same simulation and produces an
 
 ## Verification and references
 
-Fifteen automated tests cover destruction, blast audio, headlight occlusion, road geometry, nitro, shifting, garage saves, four-wheel handling, MD3s, pedestrians, wheel input, races and rendering. With traffic active, simulated drives completed all seven circuit gates in 70.45 s and all ten gravel gates in 67.66 s without a collision. A Vector PX run in Monado presented 100 stereo frames at 1120 × 1120 per eye. The standalone ARM64 package was built and its signature verified. Physical Quest 3 frame timing, tracking comfort, and particular wheel models still need hardware testing. Wheel support covers input. Force feedback is outside this version. The pinned desktop engine reports its upstream “Iron Soldier XR Foundation” application name in runtime logs. The Quest activity and OpenXR instance identify themselves as Forzageddon.
+The 20 automated tests cover regional road connectivity, terrain seams and tyre contact, chunk residency, occlusion, map navigation, destruction, nitro, gearing, career saves, wheel input and rendering. With live traffic, the stock car completed the seven regional races using steering and pedals. It crossed all 245 ordered checkpoints over 37.84 km. Glyn Forest Traverse crossed 48 physics chunks without a crash or recovery. A separate 1.03 km rendering sweep held 25 resident chunks and installed at most one detail mesh per frame during continuous travel. The region map and a rainy stage were tested in simulated OpenXR at 1120 × 1120 per eye. Frame timing on a physical Quest 3 remains unmeasured.
 
 The car bodies use CC0 meshes from the supplied OpenGameArt list. Both pedestrian meshes use pixiv’s CC0 VRoid hair samples. The authoring notes document sources, licenses, and the conversion to animated MD3. Gameplay and builds use the baked files in `assets/`. [Car sources and authoring](docs/model-references.md) · [Pedestrian sources and authoring](docs/pedestrian-models.md)
 

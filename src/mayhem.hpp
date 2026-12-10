@@ -77,6 +77,7 @@ public:
     std::string latest;
     float noticeTime{};
     float playerMass = 1200.f;
+    float simulationRadius{}; // Zero advances every actor; regional play uses nearby collision cells.
 
     Actor& add(ActorKind kind, float x, float z, float endX, float endZ, float speed);
     void step(Car& car, float previousX, float previousZ, float dt,

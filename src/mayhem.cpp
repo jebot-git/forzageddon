@@ -2,6 +2,7 @@
 #include "driving.hpp"
 #include "collision.hpp"
 #include "world.hpp"
+#include "region.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -157,7 +158,8 @@ void patrol(Actor& a, float dt) {
 }
 
 bool clearPath(V2 from,V2 to,std::span<const WorldBox> walls,float radius) {
-    if (std::abs(to.x)>worldLimit-radius || std::abs(to.z)>worldLimit-radius) return false;
+    const auto& bounds=regionBounds();
+    if (to.x<bounds.minX+radius || to.x>bounds.maxX-radius || to.z<bounds.minZ+radius || to.z>bounds.maxZ-radius) return false;
     for (const auto& w:walls) {
         if (std::max(from.x,to.x)<w.minX-radius || std::min(from.x,to.x)>w.maxX+radius ||
             std::max(from.z,to.z)<w.minZ-radius || std::min(from.z,to.z)>w.maxZ+radius) continue;
@@ -594,9 +596,13 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
     if (!chainTime) score.chain=0;
     updateEffects(dt,ground);
     burnout(car,dt);
+    const auto local=[&](const Actor& a) {
+        return a.active && (simulationRadius<=0 ||
+            (std::abs(car.x-a.x)<=simulationRadius && std::abs(car.z-a.z)<=simulationRadius));
+    };
     for (Actor& a:actors) {
         a.previousX=a.x; a.previousZ=a.z;
-        if (!a.active) continue;
+        if (!local(a)) continue;
         if (!a.loose) {
             if (a.kind==ActorKind::Pedestrian && a.panicTime>0) flee(a,dt,walls);
             else patrol(a,dt);
@@ -617,6 +623,8 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
         Body moving=body(a);
         float extentX=moving.extent({1,0}),extentZ=moving.extent({0,1});
         for (const auto& w:walls) {
+            if (w.maxX<std::min(a.previousX,a.x)-extentX || w.minX>std::max(a.previousX,a.x)+extentX ||
+                w.maxZ<std::min(a.previousZ,a.z)-extentZ || w.minZ>std::max(a.previousZ,a.z)+extentZ) continue;
             const float cx=(w.minX+w.maxX)*.5f,cz=(w.minZ+w.maxZ)*.5f;
             Contact h=contact(a.previousX-cx,a.previousZ-cz,a.x-cx,a.z-cz,
                               (w.maxX-w.minX)*.5f+extentX,(w.maxZ-w.minZ)*.5f+extentZ);
@@ -708,15 +716,15 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
     };
 
     Body player=body(car,previousX,previousZ,playerMass);
-    for (Actor& a:actors) if (a.active) strike(player,a,true);
+    for (Actor& a:actors) if (local(a)) strike(player,a,true);
     // Only vehicles or objects set in motion by the player start scoring chains.
     // Once two bodies are loose, process the unordered pair once per tick.
     for (size_t i=0;i<actors.size();++i) {
         Actor& a=actors[i];
-        if (!a.active || !a.loose) continue;
+        if (!a.loose || !local(a)) continue;
         for (size_t j=0;j<actors.size();++j) {
             Actor& other=actors[j];
-            if (i==j || !other.active || (other.loose && j<i)) continue;
+            if (i==j || (other.loose && j<i) || !local(other)) continue;
             strike(body(a),other,false);
         }
     }

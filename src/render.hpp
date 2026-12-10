@@ -1,5 +1,7 @@
 #pragma once
 #include "game.hpp"
+#include "map_guidance.hpp"
+#include "streaming.hpp"
 #include "matrix.hpp"
 #include "xr64.hpp"
 #include <filesystem>
@@ -26,13 +28,15 @@ class Dashboard {
     struct Glyph { float advance{}; std::vector<std::array<float,2>> points; };
     using Face = std::array<Glyph,95>;
     Face normal, display;
+    mutable MapGuidance guidance;
     static Face load(const std::filesystem::path&);
 public:
     explicit Dashboard(const std::filesystem::path&);
     void append(iron::WorldMesh&,const Camera&,const Game&,HudOptions) const;
 };
 class Scene {
-    iron::WorldMesh scenery, vertices;
+    iron::WorldMesh vertices;
+    std::vector<DrawRange> movingRanges;
     ActorModels models;
     Dashboard hud;
     iron::WorldMesh skyMesh, overlayMesh, bonnet;
@@ -49,8 +53,9 @@ class Scene {
     void appendBonnet(const Game&);
 public:
     explicit Scene(const std::filesystem::path&);
-    const iron::WorldMesh& environment() const { return scenery; }
+    iron::WorldMesh environment() const { return staticWorld(); }
     const iron::WorldMesh& build(const Camera&, const Game&, HudOptions);
+    const std::vector<DrawRange>& actorRanges() const { return movingRanges; }
     const iron::WorldMesh& sky() const { return skyMesh; }
     const iron::WorldMesh& overlay() const { return overlayMesh; }
 };

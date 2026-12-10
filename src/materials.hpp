@@ -4,7 +4,7 @@
 #include <vector>
 
 namespace fz {
-enum class Material { Brick, Siding, Concrete, Glass, LitGlass, Shutter, Door, Tar, Steel, Asphalt, Gravel, Moor, Plate, Bark, Needles, Stone, Lamp, Flame, Smoke, Count };
+enum class Material { Brick, Siding, Concrete, Glass, LitGlass, Shutter, Door, Tar, Steel, Asphalt, Gravel, Moor, Plate, Bark, Needles, Stone, Lamp, Flame, Smoke, Checkers, Masonry, Slate, Plaster, Count };
 std::vector<unsigned char> materialAtlas(float wetness,float snowCover);
 iron::Vec3 horizonColor(const Environment&);
 }
