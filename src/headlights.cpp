@@ -1,92 +1,239 @@
 #include "headlights.hpp"
+#include "arms.hpp"
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
+#include <string>
 
 namespace fz {
 namespace {
+constexpr int shadowSize=512;
+constexpr float reach=60.f;
+constexpr char depthVertex[]=R"(#version 330 core
+layout(location=0) in vec3 position;
+uniform mat4 lightTransform;
+void main(){ gl_Position=lightTransform*vec4(position,1.); }
+)";
+constexpr char depthFragment[]=R"(#version 330 core
+void main(){}
+)";
 constexpr char vertex[]=R"(#version 330 core
 layout(location=0) in vec3 position;
 layout(location=1) in vec3 color;
 layout(location=2) in vec2 uv;
 layout(location=3) in float kind;
 layout(location=4) in float tile;
-uniform mat4 projection;
+uniform mat4 projection,lightTransform;
 out vec3 point,albedo;
 out vec2 texcoord;
+out vec4 lightClip;
+out float eyeDepth;
 flat out float textureKind,tileId;
 void main(){
-    gl_Position=projection*vec4(position,1);
-    point=position; albedo=color; texcoord=uv; textureKind=kind; tileId=tile;
-})";
+    gl_Position=projection*vec4(position,1.);
+    lightClip=lightTransform*vec4(position,1.);
+    point=position; eyeDepth=gl_Position.w; albedo=color; texcoord=uv;
+    textureKind=kind; tileId=tile;
+}
+)";
 constexpr char fragment[]=R"(#version 330 core
 in vec3 point,albedo;
 in vec2 texcoord;
+in vec4 lightClip;
+in float eyeDepth;
 flat in float textureKind,tileId;
-uniform vec3 origin,axis;
+uniform vec3 origin,axis,ambient,tint;
 uniform float strength;
-uniform vec3 ambient;
 uniform vec4 fog;
-uniform sampler2D atlas;
-out vec4 light;
-void main(){
-    vec3 delta=point-origin;
-    float ahead=dot(delta.xz,axis.xz);
-    if(ahead<0. || ahead>55.) discard;
-    float lateral=dot(delta.xz,vec2(axis.z,-axis.x));
-    float cone=(abs(lateral)-.68)/(1.25+.27*ahead);
-    float vertical=(delta.y+.035*ahead)/(.72+.075*ahead);
-    float beam=(1.-smoothstep(.48,1.,cone))*(1.-smoothstep(.35,1.,abs(vertical)));
-    float fade=smoothstep(0.,2.,ahead)*(1.-smoothstep(8.,55.,ahead));
-    vec3 surface=albedo;
+uniform sampler2D atlas,gameplayAtlas;
+uniform bool hasGameplayAtlas;
+uniform highp sampler2DShadow shadowMap;
+uniform int contactCount;
+uniform vec4 centers[16];
+uniform vec2 facings[16];
+uniform bool receivesContacts;
+out vec4 color;
+
+vec4 surface(){
+    // Match XR64's WorldVertex material selectors, including emission in alpha.
     if(textureKind>2.5 && textureKind<3.5){
         vec2 tile=vec2(mod(tileId,8.),floor(tileId/8.));
-        vec2 t=(tile*32.+2.5+fract(texcoord)*27.)/256.;
-        surface*=textureGrad(atlas,t,dFdx(texcoord)*27./256.,dFdy(texcoord)*27./256.).rgb;
+        vec2 uv=(tile*32.+2.5+fract(texcoord)*27.)/256.;
+        return textureGrad(atlas,uv,dFdx(texcoord)*27./256.,dFdy(texcoord)*27./256.)*vec4(albedo,1.);
     }
-    float power=beam*fade*strength;
-    if(power<.001) discard;
-    vec3 illuminated=surface*(ambient+vec3(1.,.88,.66)*power);
-    light=vec4(mix(illuminated,fog.rgb,clamp(fog.a*ahead,0.,1.)),1.);
-
-})";
+    if(textureKind>1.5 && textureKind<2.5) return texture(atlas,texcoord)*vec4(albedo,1.);
+    if(textureKind>.5 && textureKind<1.5)
+        return vec4(hasGameplayAtlas ? texture(gameplayAtlas,texcoord).rgb : vec3(1.),0.);
+    return vec4(albedo,0.);
+}
+float beam(){
+    vec3 delta=point-origin;
+    float ahead=dot(delta,axis);
+    if(ahead<=0. || ahead>=60.) return 0.;
+    vec3 right=normalize(vec3(axis.z,0.,-axis.x));
+    float side=dot(delta,right),height=dot(delta,cross(axis,right));
+    // Two dipped beams share a soft horizon cut-off. The lobes overlap at a distance.
+    float width=.38+.31*ahead;
+    float angle=abs(abs(side)-.66)/width;
+    float horizontal=1.-smoothstep(.38,1.,angle);
+    float upper=1.-smoothstep(.08+.015*ahead,.26+.042*ahead,height);
+    float lower=smoothstep(-.40-.44*ahead,-.26-.16*ahead,height);
+    float falloff=smoothstep(.15,1.35,ahead)*(1.-smoothstep(7.,60.,ahead))/(1.+.014*ahead);
+    float direct=horizontal*upper*lower*falloff;
+    if(direct<=0.) return 0.;
+    vec3 sc=lightClip.xyz/lightClip.w*.5+.5;
+    float visible=1.;
+    if(all(greaterThan(sc,vec3(0.))) && all(lessThan(sc,vec3(1.))))
+        visible=texture(shadowMap,vec3(sc.xy,sc.z-.00016));
+    return strength*direct*visible;
+}
+float contactShade() {
+    if(!receivesContacts) return 1.;
+    vec3 n=cross(dFdx(point),dFdy(point));
+    if(n.y*n.y<.35*dot(n,n)) return 1.;
+    float shade=1.;
+    for(int i=0;i<contactCount;++i) {
+        vec3 delta=point-centers[i].xyz;
+        if(abs(delta.y)>.68 || dot(delta.xz,delta.xz)>6.) continue;
+        vec2 f=facings[i];
+        vec2 local=vec2(dot(delta.xz,vec2(f.y,-f.x))/1.12,dot(delta.xz,f)/2.30);
+        shade=min(shade,1.-centers[i].w*(1.-smoothstep(.42,1.,dot(local,local))));
+    }
+    return shade;
+}
+void main(){
+    if(textureKind<2.5 && tileId>.5 && !gl_FrontFacing) discard;
+    vec4 paint=surface();
+    float power=strength>0. ? beam() : 0.;
+    vec3 base=textureKind>.5 && textureKind<1.5 ? tint : ambient;
+    vec3 lit=paint.rgb*(base+vec3(1.,.89,.71)*power)*contactShade();
+    if(paint.a>0.){
+        vec3 emitter=pow(max(paint.rgb,vec3(0)),vec3(2.2));
+        float peak=max(.02,max(emitter.r,max(emitter.g,emitter.b)));
+        lit=pow(pow(max(lit,vec3(0)),vec3(2.2))+emitter*(.85*paint.a/peak),vec3(1./2.2));
+    }
+    // Apply the same eye-space transmission to ambient, headlights and emissive paint.
+    float transmission=floor(clamp(1.-fog.a*max(0.,eyeDepth),0.,1.)*255.)/255.;
+    color=vec4(mix(fog.rgb,lit,transmission),1.);
+}
+)";
 GLuint compile(GLenum type,const char* text) {
     GLuint shader=glCreateShader(type);
     ironShaderSource(shader,text); glCompileShader(shader);
     GLint ok{}; glGetShaderiv(shader,GL_COMPILE_STATUS,&ok);
     if(!ok) {
-        char log[1024]{}; glGetShaderInfoLog(shader,sizeof(log),nullptr,log);
+        char log[4096]{}; glGetShaderInfoLog(shader,sizeof(log),nullptr,log);
         glDeleteShader(shader); throw std::runtime_error(std::string("Headlight shader: ")+log);
     }
     return shader;
 }
+GLuint link(const char* vs,const char* fs) {
+    const GLuint v=compile(GL_VERTEX_SHADER,vs);
+    GLuint f{};
+    try {f=compile(GL_FRAGMENT_SHADER,fs);} catch(...) {glDeleteShader(v); throw;}
+    const GLuint program=glCreateProgram(); glAttachShader(program,v); glAttachShader(program,f);
+    glLinkProgram(program); glDeleteShader(v); glDeleteShader(f);
+    GLint ok{};glGetProgramiv(program,GL_LINK_STATUS,&ok);
+    if(!ok) {
+        char log[4096]{}; glGetProgramInfoLog(program,sizeof(log),nullptr,log);
+        glDeleteProgram(program); throw std::runtime_error(std::string("Headlight program: ")+log);
+    }
+    return program;
+}
+avp::Matrix lampProjection(iron::Vec3 p,iron::Vec3 axis) {
+    const auto right=iron::Vec3{axis.z,0,-axis.x}*(1.f/std::hypot(axis.x,axis.z));
+    const auto up=iron::cross(axis,right);
+    const avp::Matrix view{right.x,up.x,axis.x,0,right.y,up.y,axis.y,0,right.z,up.z,axis.z,0,
+                          -iron::dot(right,p),-iron::dot(up,p),-iron::dot(axis,p),1};
+    constexpr float near=.40f;
+    avp::Matrix proj{};
+    proj[0]=1.20f; proj[5]=1.7f; proj[10]=(reach+near)/(reach-near); proj[11]=1;
+    proj[14]=-2*reach*near/(reach-near);
+    return avp::multiply(proj,view);
+}
+void drawMesh(const Headlights::Mesh& mesh) {
+    if(!mesh.count) return;
+    glBindVertexArray(mesh.vao); glDrawArrays(GL_TRIANGLES,0,mesh.count);
+}
 }
 Headlights::Headlights() {
-    GLuint vs=compile(GL_VERTEX_SHADER,vertex),fs=compile(GL_FRAGMENT_SHADER,fragment);
-    program=glCreateProgram(); glAttachShader(program,vs); glAttachShader(program,fs);
-    glLinkProgram(program); glDeleteShader(vs); glDeleteShader(fs);
-    GLint ok{};glGetProgramiv(program,GL_LINK_STATUS,&ok);
-    if(!ok) throw std::runtime_error("Headlight shader link failed");
-    projection=glGetUniformLocation(program,"projection"); origin=glGetUniformLocation(program,"origin");
-    axis=glGetUniformLocation(program,"axis"); intensity=glGetUniformLocation(program,"strength");
-    ambient=glGetUniformLocation(program,"ambient"); fog=glGetUniformLocation(program,"fog");
-    glUseProgram(program); glUniform1i(glGetUniformLocation(program,"atlas"),1);
+    colorProgram=link(vertex,fragment);
+    depthProgram=link(depthVertex,depthFragment);
+    projection=glGetUniformLocation(colorProgram,"projection");
+    lightProjection=glGetUniformLocation(colorProgram,"lightTransform");
+    depthProjection=glGetUniformLocation(depthProgram,"lightTransform");
+    origin=glGetUniformLocation(colorProgram,"origin"); axis=glGetUniformLocation(colorProgram,"axis");
+    intensity=glGetUniformLocation(colorProgram,"strength"); ambient=glGetUniformLocation(colorProgram,"ambient");
+    fog=glGetUniformLocation(colorProgram,"fog"); tint=glGetUniformLocation(colorProgram,"tint");
+    hasAtlas=glGetUniformLocation(colorProgram,"hasGameplayAtlas");
+    contactCount=glGetUniformLocation(colorProgram,"contactCount"); centers=glGetUniformLocation(colorProgram,"centers[0]");
+    facings=glGetUniformLocation(colorProgram,"facings[0]"); receivesContacts=glGetUniformLocation(colorProgram,"receivesContacts");
+    glUseProgram(colorProgram);
+    glUniform1i(glGetUniformLocation(colorProgram,"gameplayAtlas"),0);
+    glUniform1i(glGetUniformLocation(colorProgram,"atlas"),1);
+    glUniform1i(glGetUniformLocation(colorProgram,"shadowMap"),2);
+    glGenTextures(1,&shadowTexture); glBindTexture(GL_TEXTURE_2D,shadowTexture);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_DEPTH_COMPONENT24,shadowSize,shadowSize,0,GL_DEPTH_COMPONENT,GL_UNSIGNED_INT,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_COMPARE_MODE,GL_COMPARE_REF_TO_TEXTURE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_COMPARE_FUNC,GL_LEQUAL);
+    GLint oldDraw{},oldRead{};
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&oldDraw); glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&oldRead);
+    glGenFramebuffers(1,&shadowFbo); glBindFramebuffer(GL_FRAMEBUFFER,shadowFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,shadowTexture,0);
+    const GLenum noColor=GL_NONE; glDrawBuffers(1,&noColor); glReadBuffer(GL_NONE);
+    const bool ready=glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,oldDraw); glBindFramebuffer(GL_READ_FRAMEBUFFER,oldRead);
+    if(!ready) throw std::runtime_error("Incomplete headlight depth framebuffer");
 }
-Headlights::~Headlights() {glDeleteProgram(program);}
-void Headlights::draw(const iron::MeshFrame& frame,float strength,const iron::MeshRenderer::GpuMesh& terrain,const iron::MeshRenderer::GpuMesh& actors) {
-    if(strength<.02f) return;
-    glUseProgram(program);
+Headlights::~Headlights() {
+    glDeleteFramebuffers(1,&shadowFbo); glDeleteTextures(1,&shadowTexture);
+    glDeleteProgram(depthProgram); glDeleteProgram(colorProgram);
+}
+void Headlights::setContacts(const std::array<Contact,maxContacts>& contacts,int count) {
+    std::array<float,maxContacts*4> positions{};
+    std::array<float,maxContacts*2> axes{};
+    for(int i=0;i<count;++i) {
+        std::copy(contacts[i].center.begin(),contacts[i].center.end(),positions.begin()+4*i);
+        std::copy(contacts[i].facing.begin(),contacts[i].facing.end(),axes.begin()+2*i);
+    }
+    glUseProgram(colorProgram);
+    glUniform1i(contactCount,count);
+    glUniform4fv(centers,count,positions.data());
+    glUniform2fv(facings,count,axes.data());
+}
+void Headlights::prepare(const iron::MeshFrame& frame,const Mesh& terrain,const Mesh& actors) {
+    lampMatrix=lampProjection(frame.lampOrigin,frame.lampAxis);
+    GLint target{};
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&target);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,shadowFbo);
+    glViewport(0,0,shadowSize,shadowSize);
+    glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LEQUAL);
+    glDisable(GL_CULL_FACE); glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2.f,3.f);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glUseProgram(depthProgram); glUniformMatrix4fv(depthProjection,1,GL_FALSE,lampMatrix.data());
+    drawMesh(terrain); drawMesh(actors);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,target);
+}
+void Headlights::draw(const iron::MeshFrame& frame,float strength,const Mesh& terrain,const Mesh& actors) {
+    glUseProgram(colorProgram);
     glUniformMatrix4fv(projection,1,GL_FALSE,frame.viewProjection.data());
+    glUniformMatrix4fv(lightProjection,1,GL_FALSE,lampMatrix.data());
     glUniform3f(origin,frame.lampOrigin.x,frame.lampOrigin.y,frame.lampOrigin.z);
-    glUniform3f(axis,frame.lampAxis.x,0,frame.lampAxis.z);
+    glUniform3f(axis,frame.lampAxis.x,frame.lampAxis.y,frame.lampAxis.z);
     glUniform1f(intensity,strength);
+    glUniform3f(tint,frame.tint.x,frame.tint.y,frame.tint.z);
+    glUniform1i(hasAtlas,frame.atlas!=0);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D,frame.atlas);
     glUniform3f(ambient,frame.tint.x*frame.gain,frame.tint.y*frame.gain,frame.tint.z*frame.gain);
     glUniform4f(fog,frame.fog.x,frame.fog.y,frame.fog.z,frame.fogDensity);
-
-    glDepthMask(GL_FALSE); glDepthFunc(GL_EQUAL);
-    // Road junctions have coplanar strips. Brighten each visible texel once.
-    glEnable(GL_BLEND); glBlendEquation(GL_MAX);
-    for(const auto* mesh:{&terrain,&actors}) {
-        glBindVertexArray(mesh->vao); glDrawArrays(GL_TRIANGLES,0,mesh->count);
-    }
-    glBlendEquation(GL_FUNC_ADD); glDisable(GL_BLEND); glDepthMask(GL_TRUE); glDepthFunc(GL_LEQUAL);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D,frame.psxAtlas);
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D,shadowTexture);
+    glUniform1i(receivesContacts,1); drawMesh(terrain);
+    glUniform1i(receivesContacts,0); drawMesh(actors);
 }
 }

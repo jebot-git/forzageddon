@@ -43,6 +43,7 @@ struct Body {
     V2 old,right,front;
     float hw,hl,mass;
     Damage& damage;
+    float crushTolerance;
     float extent(V2 a) const { return hw*std::abs(dot(right,a))+hl*std::abs(dot(front,a)); }
     V2 center(float t) const { return old+(V2{x,z}-old)*t; }
     float invMass() const { return mass>0 ? 1.f/mass : 0.f; }
@@ -53,11 +54,11 @@ Body body(Actor& a) {
     const float yaw=a.yaw+(isRoadside(a.kind) && a.loose?a.bendYaw:0.f);
     float s=std::sin(yaw), c=std::cos(yaw);
     return {a.x,a.z,a.vx,a.vz,a.spin,{a.previousX,a.previousZ},{c,-s},{s,c},
-            a.halfWidth,a.halfLength,a.mass,a.damage};
+            a.halfWidth,a.halfLength,a.mass,a.damage,a.kind==ActorKind::Traffic?20.f:25.f};
 }
 Body body(Car& car,float px,float pz,float mass) {
     float s=std::sin(car.yaw),c=std::cos(car.yaw);
-    return {car.x,car.z,car.vx,car.vz,car.yawRate,{px,pz},{c,-s},{s,c},carWidth,carLength,mass,car.damage};
+    return {car.x,car.z,car.vx,car.vz,car.yawRate,{px,pz},{c,-s},{s,c},carWidth,carLength,mass,car.damage,25.f};
 }
 
 Contact sweep(const Body& a,const Body& b) {
@@ -96,6 +97,11 @@ void dent(Body b,V2 towardImpact,float deltaV) {
         : (side>0 ? &b.damage.right : &b.damage.left);
     int increment=deltaV>15 ? 3 : (deltaV>8 ? 2 : 1);
     *region=std::min(3,*region+increment);
+    // Loss follows the impulse delivered to this body, including off-centre
+    // rotation and mass ratio. Repeated hits still weaken a fully folded panel.
+    const float load=(deltaV-2.8f)/b.crushTolerance;
+    b.damage.integrity=std::max(0.f,b.damage.integrity-load*load);
+    if (b.damage.front+b.damage.rear+b.damage.left+b.damage.right>=10) b.damage.integrity=0;
 }
 
 float collide(Body a,Body b,Contact h,float dt) {
@@ -303,6 +309,8 @@ void Mayhem::burst(EffectKind kind, float x, float z, float vx, float vz, int co
 }
 
 void Mayhem::updateEffects(float dt,GroundSampler ground) {
+    for (Explosion& e:explosions) e.age+=dt;
+    std::erase_if(explosions,[](const Explosion& e){return e.age>=Explosion::duration;});
     for (Effect& p : effects) {
         p.life -= dt;
         p.x += p.vx * dt;
@@ -480,7 +488,7 @@ bool Mayhem::wall(Car& car, float oldX, float oldZ, float minX, float minZ, floa
 }
 
 void Mayhem::burnout(const Car& car, float dt) {
-    if (car.airborne || car.wheelspin < .65f || std::hypot(car.vx, car.vz) > 8.f) {
+    if (car.damage.integrity<=0 || car.airborne || car.wheelspin < .65f || std::hypot(car.vx, car.vz) > 8.f) {
         burning = false;
         burnoutClock = smokeClock = 0.f;
         return;
@@ -500,6 +508,81 @@ void Mayhem::burnout(const Car& car, float dt) {
         score.burnoutPoints += 25;
         announce("BURNOUT", 25);
     }
+}
+
+void Mayhem::resolveExplosions(Car& car,GroundSampler ground,std::span<const WorldBox> walls) {
+    // Process only newly emitted blasts. A neighbouring weakened car can append
+    // another blast this tick. Each chassis latches once, bounding the cascade.
+    const size_t firstNew=explosions.size();
+    int trafficBonus=0;
+    bool playerLost=false;
+    auto detonate=[&](Damage& damage,float x,float y,float z,bool player) {
+        if (damage.totalled || damage.integrity>0.f) return;
+        damage.totalled=true;
+        explosions.push_back({x,y,z,0,8.f,player});
+        ++score.explosions;
+        if (!player) {
+            ++score.trafficTotalled;
+            const int bonus=300*std::max(1,score.chain);
+            score.crashPoints+=bonus;
+            trafficBonus+=bonus;
+        } else {
+            playerLost=true;
+        }
+    };
+    auto trafficLoss=[&](Actor& a) {
+        if (a.damage.integrity>0 || a.damage.totalled) return;
+        if (!a.wrecked) {
+            ++score.takedowns;
+            crash(a.x,a.z,8.f,"TAKEDOWN");
+        }
+        a.loose=a.wrecked=true;
+        detonate(a.damage,a.x,floorAt(ground,a.x,a.z)+.75f,a.z,false);
+    };
+    detonate(car.damage,car.x,car.y+.75f,car.z,true);
+    for (Actor& a:actors)
+        if (a.active && a.kind==ActorKind::Traffic) trafficLoss(a);
+
+    for (size_t i=firstNew;i<explosions.size();++i) {
+        const Explosion e=explosions[i];
+        auto impulse=[&](Body b,float y) {
+            const float dx=b.x-e.x,dz=b.z-e.z,dy=y-e.y;
+            const float horizontal=std::hypot(dx,dz),distance=std::hypot(horizontal,dy);
+            if (distance>=e.radius || !clearPath({e.x,e.z},{b.x,b.z},walls,0)) return 0.f;
+            const V2 away=horizontal>.01f?V2{dx/horizontal,dz/horizontal}:V2{0,1};
+            const float kick=12.f*(1-distance/e.radius)*std::clamp(1200.f/b.mass,.65f,1.8f);
+            b.vx+=away.x*kick; b.vz+=away.z*kick;
+            b.spin=std::clamp(b.spin+dot(b.right,away)*kick*.16f,-7.f,7.f);
+            dent(b,away*-1.f,kick);
+            return kick;
+        };
+        if (!car.damage.totalled) {
+            impulse(body(car,car.x,car.z,playerMass),car.y+.75f);
+            detonate(car.damage,car.x,car.y+.75f,car.z,true);
+        }
+        for (Actor& a:actors) {
+            if (!a.active || a.damage.totalled ||
+                (a.kind!=ActorKind::Traffic && a.kind!=ActorKind::Breakable && a.kind!=ActorKind::Obstacle)) continue;
+            const float kick=impulse(body(a),floorAt(ground,a.x,a.z)+a.height*.5f);
+            if (kick<=0) continue;
+            a.loose=true;
+            if (a.kind==ActorKind::Breakable && kick>=2.4f) {
+                a.active=false;
+                crash(a.x,a.z,kick,"BLAST SMASH");
+            } else if (kick>=6.f && !a.wrecked) {
+                a.wrecked=true;
+                if (a.kind==ActorKind::Traffic) ++score.takedowns;
+                crash(a.x,a.z,kick,"BLAST PILEUP");
+            }
+            if (a.kind==ActorKind::Traffic) trafficLoss(a);
+        }
+    }
+    // A secondary smashed crate must not hide the total-loss result this tick.
+    if(playerLost) { latest="CAR TOTALLED"; noticeTime=2.2f; }
+    else if(trafficBonus) announce("TRAFFIC TOTALLED",trafficBonus);
+    // Preserve all physical impulses even if a custom district detonates many
+    // vehicles together. Rendering needs at most the most recent 32 fireballs.
+    if (explosions.size()>32) explosions.erase(explosions.begin(),explosions.end()-32);
 }
 
 void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
@@ -637,6 +720,7 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
             strike(body(a),other,false);
         }
     }
+    resolveExplosions(car,ground,walls);
     tireBlood(car,previousX,previousZ,dt,ground);
 }
 }

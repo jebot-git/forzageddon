@@ -215,8 +215,7 @@ int play(const Options& opts) {
                 accumulator-=tick;
             }
         }
-        if (sound) sound->update(game.car.rpm,std::hypot(game.car.vx,game.car.vz),hud.help?0:controls.throttle,
-            hud.help?0:game.car.wheelspin,!hud.help && game.nitro.active,game.mayhem.score.crashes,game.mayhem.score.kills,engineCylinders(game.car.tune,game.car.modelIndex));
+        if (sound) sound->update(game,controls,!hud.help);
         const float aspect=float(std::max(width,1))/std::max(height,1);
         cam=seated?seatCamera(game):chaseCamera(game,cameraYaw,aspect);
         cam.aspect=aspect;

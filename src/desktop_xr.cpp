@@ -191,6 +191,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
             else if (tracking.headValid) seat.recenter(headset.headPose());
         }
         int crashes=game.mayhem.score.crashes;
+        bool wasTotalled=game.car.damage.totalled;
         if (active && !hud.help && lastDisplayTime) {
             accumulator += std::clamp(double(timing.predictedDisplayTime-lastDisplayTime)*1.e-9,0.,.125);
             while (accumulator >= tick) {
@@ -202,10 +203,10 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         }
         previous=tracking;
         lastDisplayTime=timing.predictedDisplayTime;
-        if (game.mayhem.score.crashes > crashes) headset.haptic(.4f,65);
+        if (!wasTotalled && game.car.damage.totalled) headset.haptic(.7f,120);
+        else if (game.mayhem.score.crashes > crashes) headset.haptic(.4f,65);
         bool driving = active && !hud.help;
-        audio.update(game.car.rpm,std::hypot(game.car.vx,game.car.vz),driving?input.throttle:0,
-                     driving?game.car.wheelspin:0,driving && game.nitro.active,game.mayhem.score.crashes,game.mayhem.score.kills,engineCylinders(game.car.tune,game.car.modelIndex));
+        audio.update(game,input,driving);
         const auto cockpit=seatCamera(game);
         if (tracking.headValid) geometry.update(scene,cockpit,game,hud);
         int eyes = 0;

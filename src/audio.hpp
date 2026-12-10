@@ -12,8 +12,7 @@ public:
     DriveAudio(const DriveAudio&) = delete;
     DriveAudio& operator=(const DriveAudio&) = delete;
 
-    void update(float engineRpm,float speedMps, float throttle, float wheelspin, bool boosting,
-                int cumulativeCrashes, int cumulativeKills,int cylinders);
+    void update(const Game&,const Controls&,bool driving);
 
 private:
     static void SDLCALL callback(void* self, Uint8* bytes, int length);

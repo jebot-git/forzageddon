@@ -73,13 +73,29 @@ void WorldRenderer::update(Scene& scene,const Camera& cam,const Game& game,HudOp
     worldFrame.fogDensity=1.f/visibility;
     worldFrame.tint={1.f-.26f*night,.98f-.11f*night-.12f*sunset,1.f-.20f*sunset};
     worldFrame.gain=(.39f+.65f*env.daylight)*(1.f-.18f*env.cloud);
-    worldFrame.visibilityBase=visibility;
-    // The XR64 shader reduces linear fog density by visibilityBase/lampRange
-    // within the forward headlight cone. Daylight leaves the cone disabled.
-    headlightStrength=.85f*night+.19f*env.fog+.12f*env.rain;
-    worldFrame.lampRange=night+env.fog>.55f ? visibility+84.f : 0.f;
-    worldFrame.lampAxis={std::sin(game.car.yaw),.015f,std::cos(game.car.yaw)};
-    worldFrame.lampOrigin={game.car.x+1.6f*worldFrame.lampAxis.x,game.car.y+.65f,game.car.z+1.6f*worldFrame.lampAxis.z};
+    headlightStrength=game.car.damage.totalled ? 0.f : std::clamp(.85f*night+.19f*env.fog+.12f*env.rain,0.f,1.f);
+    const float pitch=game.car.pitch-.027f;
+    worldFrame.lampAxis={std::sin(game.car.yaw)*std::cos(pitch),std::sin(pitch),std::cos(game.car.yaw)*std::cos(pitch)};
+    const float height=.65f+carSpec(game.car.modelIndex).cgHeight-.49f;
+    worldFrame.lampOrigin={game.car.x+2.35f*std::sin(game.car.yaw),game.car.y+height+2.35f*std::sin(game.car.pitch),
+                           game.car.z+2.35f*std::cos(game.car.yaw)};
+    if(headlightStrength>=.02f) headlights.prepare(worldFrame,terrain,actors);
+    else headlightStrength=0.f;
+    std::array<Headlights::Contact,Headlights::maxContacts> contacts{};
+    int count=0;
+    auto contact=[&](float x,float z,float yaw,float ground,float strength) {
+        contacts[count++]={{x,ground,z,strength},{std::sin(yaw),std::cos(yaw)}};
+    };
+    float ground=driveHeight(game.car.x,game.car.z);
+    if(ground>game.car.y+.65f) ground=groundHeight(game.car.x,game.car.z);
+    const float heightAbove=std::max(0.f,game.car.y-ground);
+    contact(game.car.x,game.car.z,game.car.yaw,ground,.58f*std::exp(-.85f*heightAbove*heightAbove));
+    for(const auto& actor:game.mayhem.actors) {
+        if(count==Headlights::maxContacts) break;
+        if(actor.active && actor.kind==ActorKind::Traffic)
+            contact(actor.x,actor.z,actor.yaw,groundHeight(actor.x,actor.z),.56f);
+    }
+    headlights.setContacts(contacts,count);
     worldFrame.psxAtlas=atlas;
 }
 void WorldRenderer::draw(const avp::Matrix& projection,int width,int height) {
@@ -98,8 +114,6 @@ void WorldRenderer::draw(const avp::Matrix& projection,int width,int height) {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     worldFrame.viewProjection=projection;
-    renderer.draw(terrain,worldFrame);
-    renderer.draw(actors,worldFrame);
     headlights.draw(worldFrame,headlightStrength,terrain,actors);
     // The geometric HUD and service preview retain their own internal depth.
     if(overlay.count) {

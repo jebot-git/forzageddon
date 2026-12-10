@@ -22,10 +22,8 @@ DriveAudio::~DriveAudio() {
     if (initialized) SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
 
-void DriveAudio::update(float engineRpm,float speedMps, float throttle, float wheelspin, bool boosting,
-                        int cumulativeCrashes, int cumulativeKills,int cylinders) {
-    if (!device) return;
-    synth.update(engineRpm,speedMps,throttle,wheelspin,boosting,cumulativeCrashes,cumulativeKills,cylinders);
+void DriveAudio::update(const Game& game,const Controls& input,bool driving) {
+    if (device) synth.update(game,input,driving);
 }
 
 void SDLCALL DriveAudio::callback(void* self, Uint8* bytes, int length) {

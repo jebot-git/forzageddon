@@ -42,6 +42,7 @@ class Scene {
         VehicleTune tune;
         unsigned paint;
         int kit,front,left,right,rear;
+        bool totalled;
         bool operator==(const BonnetKey&) const = default;
     };
     std::optional<BonnetKey> bonnetKey;

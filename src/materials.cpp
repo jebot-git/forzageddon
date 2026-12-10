@@ -12,6 +12,16 @@ float grain(int x,int y,int seed) {
     h^=h>>16; h*=0x85ebca6bu; h^=h>>13;
     return (h&255)/255.f;
 }
+// Periodic, smooth noise for the rolling knots of hot gas and soot.
+float billow(float x,float y,int frequency,int seed) {
+    x*=frequency; y*=frequency;
+    int ix=int(std::floor(x)),iy=int(std::floor(y));
+    float fx=x-ix,fy=y-iy;
+    fx=fx*fx*(3-2*fx); fy=fy*fy*(3-2*fy);
+    auto tap=[&](int a,int b){return grain(((ix+a)%frequency+frequency)%frequency,
+                                           ((iy+b)%frequency+frequency)%frequency,seed);};
+    return std::lerp(std::lerp(tap(0,0),tap(1,0),fx),std::lerp(tap(0,1),tap(1,1),fx),fy);
+}
 struct Pigment { Vec3 color; float emission{}; };
 Pigment texel(Material material,int x,int y,float wet,float snow) {
     const float noise=grain(x,y,int(material)), fleck=noise-.5f;
@@ -63,6 +73,15 @@ Pigment texel(Material material,int x,int y,float wet,float snow) {
     case Material::Lamp:
         if(x<2||x>25||y<3||y>24) return {{.48f,.51f,.48f}};
         return {Vec3{1.f,.85f,.60f}*(x%4==0?.89f:.98f),.84f};
+    case Material::Flame: case Material::Smoke: {
+        float u=x/28.f,v=y/28.f,warp=billow(u,v,3,44)*.35f;
+        float density=.70f*billow(u+warp,v,4,236)+.23f*billow(u,v+warp,7,643)+.07f*noise;
+        if(material==Material::Smoke) return {white*(.42f+.58f*density)};
+        float t=std::clamp((density-.25f)*2.1f,0.f,1.f);
+        Vec3 paint=t<.45f?blend({.24f,.079f,.034f},{.93f,.25f,.055f},t/.45f):
+                          blend({.93f,.25f,.055f},{1,.96f,.78f},(t-.45f)/.55f);
+        return {paint,.04f+.90f*t*t};
+    }
     case Material::Tar:
         return {white*((x==0 || y==0?.53f:.80f)+.12f*fleck)};
     default: {

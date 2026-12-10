@@ -6,7 +6,7 @@ A single-player, seated OpenXR racing prototype for Quest 3. Cinder Vale is a 49
 
 ## Play on Linux desktop
 
-The v0.4.1 release includes an x86-64 build tested on Ubuntu 26.04 with SDL2, OpenGL, EGL, GLX, X11 and the OpenXR loader installed. Extract the archive and launch the game. Press **G** for the service park or **V** for the cockpit. [Download the Linux build](https://github.com/jebot-git/forzageddon/releases/download/v0.4.1/forzageddon-linux-x86_64.tar.gz)
+The v0.5.0 release includes an x86-64 build tested on Ubuntu 26.04 with SDL2, OpenGL, EGL, GLX, X11 and the OpenXR loader installed. Extract the archive and launch the game. Press **G** for the service park or **V** for the cockpit. [Download the Linux build](https://github.com/jebot-git/forzageddon/releases/download/v0.5.0/forzageddon-linux-x86_64.tar.gz)
 
 ```sh
 tar -xzf forzageddon-linux-x86_64.tar.gz
@@ -15,7 +15,7 @@ tar -xzf forzageddon-linux-x86_64.tar.gz
 
 ## Play on Quest 3
 
-Download the development APK from the [prototype release](https://github.com/jebot-git/forzageddon/releases/tag/v0.4.1). With developer mode enabled and the headset authorized for USB debugging, install and launch it with Android platform tools.
+Download the development APK from the [prototype release](https://github.com/jebot-git/forzageddon/releases/tag/v0.5.0). With developer mode enabled and the headset authorized for USB debugging, install and launch it with Android platform tools.
 
 ```sh
 adb install -r forzageddon-quest3.apk
@@ -57,13 +57,13 @@ Choose one of four paint colors and a stage setup. Tarmac has slicks and stiff s
 
 Automatic controls use the brake pedal for reverse at a stop. In manual, shift sequentially through reverse, neutral and six forward gears. The throttle powers the selected gear, and the brake pedal slows the car in either direction. The HUD shows shift mode, gear and RPM. The transmission protects against over-revving on a downshift. The engine sound follows the selected cylinder count and RPM.
 
-A crash can crush the front, rear, left or right side through three damage stages. Several sides can deform at once. The service park shows each panel’s condition. Recovery retains damage, and starting a new event repairs the car. The workshop saves a separate build for each car across events and launches.
+A crash can crush the front, rear, left or right side through three damage stages. Several sides can deform at once. The service park shows each panel’s condition. Ordinary recovery retains dents. Recovering a totalled car replaces the chassis. Starting a new event repairs the car. The workshop saves a separate build for each car across events and launches.
 
 ![Blue Vela S2 in the workshop with a Sport body kit](docs/service-park.png)
 
 ## Cinder Vale conditions
 
-The 18 workshops use brick, corrugated siding, shutters and glazed window bays from a single 256 × 256 texture atlas. The fixed valley uses 18,001 triangles, with 1,390 additional triangles for movable lamps and signs. The sky adds 412.
+The 18 workshops use brick, corrugated siding, shutters and glazed window bays from a single 256 × 256 texture atlas. The fixed valley uses 19,177 triangles, with 1,390 additional triangles for movable lamps and signs. The sky adds 412. Pavement, gravel, shoulders and paint share one ground mesh through intersections and quarry bends. At night, the low beams illuminate those same surfaces and cast shadows behind vehicles and roadside obstacles.
 
 A full day takes 16 minutes of driving. The sun and moon move over the valley, facades change shade and lighted workshop windows remain visible at night. Clear skies, rain, fog and snow move through the district. Water builds up and drains, and snow lingers after a storm. Each wheel samples the ground beneath it, so a car straddling a gravel verge and wet asphalt can pull to one side under braking. In a straight-line stop from 100 km/h the stock Cinder took 31.8 m on dry asphalt, 43.4 m on saturated asphalt and 71.6 m on snow-covered asphalt. [Handling measurements](docs/driving-references.md)
 
@@ -79,6 +79,16 @@ Press **T** to advance to the next time of day and **Y** to change the forecast.
 - **Free Drive** starts on Foundry Boulevard. Hold throttle and handbrake at low speed to score a standing burnout. Release the handbrake to launch. Tire spin earns nitro.
 
 ![Switchback Run, captured from the left OpenXR eye on a simulated headset](docs/switchback-openxr.png)
+
+## Total losses
+
+A hard impact can total the player car or a traffic vehicle. Several smaller hits can also exhaust the chassis, even after a panel reaches its final deformation stage. A light traffic check can still send a rival spinning with enough momentum to cause a pileup.
+
+A total loss produces a fireball, sparks, flying bodywork and trailing smoke. The scorched wreck keeps its momentum. The blast can push nearby vehicles and cargo or finish off another damaged car. Each destroyed traffic car earns a one-time 300-point bonus multiplied by the current crash chain.
+
+When **CAR TOTALLED** appears, use **R**, Touch **Y**, or the wheel’s recover button to get moving again. In timed races recovery returns you to the last checkpoint and adds three seconds. The driver guide and workshop show remaining body integrity after damage.
+
+![A stock Cinder totals oncoming traffic on Foundry Circuit](docs/total-loss.webp)
 
 ## Nitro
 
@@ -123,7 +133,7 @@ A deterministic offscreen drive runs through the same simulation and produces an
 
 ## Verification and references
 
-Eleven automated tests cover nitro and chain refills, manual and automatic shifting, saved builds, four-wheel handling, jumps, collision damage, MD3s, pedestrian effects, wheel input, races, and rendering. With traffic active, simulated drives completed all seven circuit gates in 70.45 s and all ten gravel gates in 67.66 s without a collision. A Vector PX run in Monado presented 100 stereo frames at 1120 × 1120 per eye. The standalone ARM64 package was built and its signature verified. Physical Quest 3 frame timing, tracking comfort, and particular wheel models still need hardware testing. Wheel support covers input. Force feedback is outside this version. The pinned desktop engine reports its upstream “Iron Soldier XR Foundation” application name in runtime logs. The Quest activity and OpenXR instance identify themselves as Forzageddon.
+Fifteen automated tests cover destruction, blast audio, headlight occlusion, road geometry, nitro, shifting, garage saves, four-wheel handling, MD3s, pedestrians, wheel input, races and rendering. With traffic active, simulated drives completed all seven circuit gates in 70.45 s and all ten gravel gates in 67.66 s without a collision. A Vector PX run in Monado presented 100 stereo frames at 1120 × 1120 per eye. The standalone ARM64 package was built and its signature verified. Physical Quest 3 frame timing, tracking comfort, and particular wheel models still need hardware testing. Wheel support covers input. Force feedback is outside this version. The pinned desktop engine reports its upstream “Iron Soldier XR Foundation” application name in runtime logs. The Quest activity and OpenXR instance identify themselves as Forzageddon.
 
 The car bodies use CC0 meshes from the supplied OpenGameArt list. Both pedestrian meshes use pixiv’s CC0 VRoid hair samples. The authoring notes document sources, licenses, and the conversion to animated MD3. Gameplay and builds use the baked files in `assets/`. [Car sources and authoring](docs/model-references.md) · [Pedestrian sources and authoring](docs/pedestrian-models.md)
 

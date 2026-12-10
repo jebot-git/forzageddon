@@ -129,7 +129,7 @@ void Game::recover() {
     if (racing() && checkpoint > 0) pose = gates().at(checkpoint-1);
     const auto damage=car.damage;
     positionCar(pose);
-    car.damage=damage;
+    if (!damage.totalled) car.damage=damage;
     mayhem.resetVehicleEffects();
     nitro.interrupt();
     airborneTime=airDistance=jumpDistance=landingNotice=0;
@@ -139,6 +139,7 @@ void Game::step(Controls input, float dt) {
     const float x = car.x, z = car.z;
     input.shiftUp|=pendingUp; input.shiftDown|=pendingDown;
     pendingUp=pendingDown=false;
+    if (car.damage.totalled) input={};
     const Score previous=mayhem.score;
     input.boost=nitro.engage(input.boost && input.throttle>.05f && car.gear>0 && !input.handbrake,dt);
     mayhem.playerMass=vehicleMass(car.setup,car.modelIndex);
@@ -168,10 +169,17 @@ void Game::step(Controls input, float dt) {
         mayhem.wall(car,x,z,-outer,lim,outer,outer);
     }
     mayhem.step(car,x,z,dt,groundHeight,colliders());
-    const int chainBefore=nitro.chain;
-    nitro.update(car,mayhem,x,z,dt,mayhem.score.takedowns-previous.takedowns,
-                 mayhem.score.wallCrashes-previous.wallCrashes,mayhem.score.burnoutPoints-previous.burnoutPoints);
-    if (nitro.chain>chainBefore) mayhem.score.burnoutPoints+=100*std::min(nitro.chain,8);
+    if (car.damage.totalled) {
+        nitro.interrupt();
+        nitro.charge=0;
+        car.rpm=0;
+        car.gear=0;
+    } else {
+        const int chainBefore=nitro.chain;
+        nitro.update(car,mayhem,x,z,dt,mayhem.score.takedowns-previous.takedowns,
+                     mayhem.score.wallCrashes-previous.wallCrashes,mayhem.score.burnoutPoints-previous.burnoutPoints);
+        if (nitro.chain>chainBefore) mayhem.score.burnoutPoints+=100*std::min(nitro.chain,8);
+    }
     crashFlash = mayhem.score.crashes > previous.crashes ? 1.f : std::max(0.f,crashFlash - dt*2.7f);
     landingNotice=std::max(0.f,landingNotice-dt);
     if (car.airborne) {
@@ -192,7 +200,7 @@ void Game::step(Controls input, float dt) {
     if (racing()) {
         if (recording.empty() || elapsed-recording.back().time >= .095f)
             recording.push_back(captureGhost());
-        if (!crossedGate(*target(), mode == Mode::Rally ? 5.5f : 7.5f, x,z,car.x,car.z)) return;
+        if (car.damage.totalled || !crossedGate(*target(), mode == Mode::Rally ? 5.5f : 7.5f, x,z,car.x,car.z)) return;
         ++checkpoint;
         if (checkpoint < int(gates().size())) return;
         if (recording.back().time != elapsed)

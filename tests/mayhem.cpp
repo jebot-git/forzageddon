@@ -84,6 +84,62 @@ void verifyImpacts() {
             junction.actors[1].damage.front>0 && rebound,"An obstacle knocks traffic into a solid wall and it rebounds");
 }
 
+void verifyTotalLoss() {
+    using namespace fz;
+    constexpr WorldBox wall{-4,9,4,10};
+    Car player;
+    Mayhem city;
+    auto frontHit=[&](float speed) {
+        player.x=0; player.z=8; player.vz=speed; player.vx=0;
+        city.wall(player,0,5,wall.minX,wall.minZ,wall.maxX,wall.maxZ);
+        city.step(player,0,player.z,tick);
+    };
+    frontHit(18);
+    require(player.damage.front==2 && player.damage.integrity<1.f &&
+            !player.damage.totalled && city.explosions.empty(),"Moderate hit dents the car without an explosion");
+    int hits=1;
+    while (!player.damage.totalled && hits<9) {
+        for (int i=0;i<90;++i) city.step(player,player.x,player.z,tick);
+        frontHit(18); ++hits;
+    }
+    require(hits>2 && player.damage.front==3 && player.damage.integrity==0 &&
+            player.damage.totalled && city.score.explosions==1 && city.explosions.size()==1 &&
+            city.explosions[0].player && city.explosions[0].age==0,
+            "Repeated same-panel blows total the player and emit one located blast");
+    const auto points=city.score.total();
+    player.vx=player.vz=0; player.wheelspin=1;
+    for (int i=0;i<240;++i) city.step(player,player.x,player.z,tick);
+    require(city.explosions.empty() && city.score.explosions==1 && city.score.total()==points,
+            "Wreck does not earn stationary burnout points or explode again after FX expire");
+
+    Mayhem junction; junction.playerMass=2400;
+    junction.add(ActorKind::Traffic,0,6,0,6,0).mass=650;
+    junction.add(ActorKind::Traffic,4.2f,6,4.2f,6,0).damage.integrity=.002f;
+    junction.add(ActorKind::Breakable,9.3f,6,9.3f,6,0);
+    junction.add(ActorKind::Traffic,0,12,0,12,0).damage.integrity=.001f;
+    const WorldBox fence{-4,9,3.8f,9.4f};
+    player={}; player.vz=39; player.z=2.6f;
+    junction.step(player,0,0,tick,nullptr,{&fence,1});
+    require(junction.actors[0].damage.totalled && junction.actors[0].loose && junction.actors[0].active &&
+            !player.damage.totalled,"A heavy car totals light traffic while the wreck remains physical");
+    require(junction.actors[1].damage.totalled && junction.actors[1].vx>0 && !junction.actors[2].active &&
+            !junction.actors[3].loose && !junction.actors[3].damage.totalled,
+            "Blast pushes and totals weakened traffic; second blast reaches cargo and walls shield traffic");
+    require(junction.score.explosions==2 && junction.score.trafficTotalled==2 && junction.score.takedowns==2 &&
+            junction.score.crashes==3 && junction.score.crashPoints>=900 && !junction.score.burnoutPoints,
+            "Pileup credits each total, takedown and crate once in crash scoring");
+    player.x=80; player.vz=0;
+    for (int i=0;i<15;++i) junction.step(player,80,player.z,tick,nullptr,{&fence,1});
+    require(junction.score.explosions==2 && junction.score.trafficTotalled==2 && junction.actors[0].vz< -3.f &&
+            junction.explosions[0].age>0,"Sliding remains rebound from the fence without replaying the detonation");
+
+    Mayhem crowded;
+    for(int i=0;i<40;++i) crowded.add(ActorKind::Traffic,float(i*5),0,float(i*5),0,0).damage.integrity=0;
+    player={}; player.z=80; crowded.step(player,0,80,tick);
+    require(crowded.score.explosions==40 && crowded.score.trafficTotalled==40 && crowded.explosions.size()==32,
+            "All total losses resolve even when simultaneous fireballs exceed the visual limit");
+}
+
 void verifyWitnessesAndBodies() {
     using namespace fz;
     auto strike=[](Mayhem& m, std::span<const WorldBox> walls) {
@@ -327,6 +383,7 @@ int main() {
     require(!wall.wall(car, 11,0, -3,8,3,9), "Parallel pass");
     verifyImpacts();
     verifyRunovers();
+    verifyTotalLoss();
     verifyWitnessesAndBodies();
     verifyRoadside();
     return 0;

@@ -23,7 +23,7 @@ aaudio_data_callback_result_t QuestAudio::callback(AAudioStream*,void* user,void
 }
 void QuestAudio::update(const Game& g,const Controls& input,bool focused) {
     if (!stream) return;
-    synth.update(g.car.rpm,std::hypot(g.car.vx,g.car.vz),input.throttle,g.car.wheelspin,g.nitro.active,g.mayhem.score.crashes,g.mayhem.score.kills,engineCylinders(g.car.tune,g.car.modelIndex));
+    synth.update(g,input,focused);
     if (focused && !playing) playing=AAudioStream_requestStart(stream)==AAUDIO_OK;
     if (!focused && playing) {AAudioStream_requestPause(stream);playing=false;}
 }

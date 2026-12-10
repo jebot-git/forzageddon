@@ -29,6 +29,12 @@ struct Actor {
     float bend{}, bendYaw{}, poleHeight{}, baseWidth{};
 };
 
+struct Explosion {
+    float x{}, y{}, z{}, age{}, radius{}; // World metres, seconds since impact, final shock radius.
+    bool player{};
+    static constexpr float duration=1.3f;
+};
+
 enum class EffectKind { Spark, Shard, Smoke, Gore, Splat };
 struct Effect {
     EffectKind kind{};
@@ -53,6 +59,7 @@ struct GlassSplash {
 
 struct Score {
     int kills{}, crashes{}, burnouts{}, chain{}, takedowns{}, wallCrashes{};
+    int explosions{}, trafficTotalled{};
     int killPoints{}, crashPoints{}, burnoutPoints{}, gorePoints{};
     int total() const { return killPoints + crashPoints + burnoutPoints + gorePoints; }
 };
@@ -62,6 +69,7 @@ class Mayhem {
 public:
     std::vector<Actor> actors;
     std::vector<Effect> effects;
+    std::vector<Explosion> explosions;
     std::vector<Gib> gibs;
     std::vector<TireTrack> tracks;
     std::vector<GlassSplash> windshield;
@@ -92,6 +100,7 @@ private:
     void splashGlass(float across);
     void tireBlood(const Car&, float previousX, float previousZ, float dt, GroundSampler);
     void updateEffects(float dt, GroundSampler);
+    void resolveExplosions(Car&,GroundSampler,std::span<const WorldBox>);
     void burnout(const Car& car, float dt);
 };
 }

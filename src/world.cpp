@@ -3,6 +3,7 @@
 #include "gouraud.hpp"
 #include "md3.hpp"
 #include "materials.hpp"
+#include "road_mesh.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -104,152 +105,248 @@ Vec3 terrainColor(float x,float z) {
     auto dirt=mix(rgb(0xaf7755),rgb(0xcf9d75),heat);
     return mix(grass,dirt,clamp01((x-75)/61));
 }
-void terrain(WorldMesh& m) {
-    for(int iz=-21;iz<21;++iz) for(int ix=-21;ix<21;++ix) {
-        float x=ix*grid,z=iz*grid;
-        auto vertex=[](float x,float z) -> iron::WorldVertex {
-            auto c=terrainColor(x,z);
-            return {{x,elevation(x,z)-.06f,z},mix(c,{1,1,1},.33f),x/4.f,z/4.f,3,float(Material::Moor)};
-        };
-        auto a=vertex(x,z), b=vertex(x,z+grid), c=vertex(x+grid,z+grid), d=vertex(x+grid,z);
-        m.insert(m.end(),{a,b,c,a,c,d});
-    }
-}
 float segmentDist(float x,float z,Point a,Point b) {
     float dx=b.x-a.x,dz=b.z-a.z;
     float t=clamp01(((x-a.x)*dx+(z-a.z)*dz)/(dx*dx+dz*dz));
     return std::hypot(x-a.x-t*dx,z-a.z-t*dz);
 }
 
-// Clip a ground decal to each terrain triangle beneath it. The resulting overlay
-// follows the same plane even where the shoulder straddles a steep grid diagonal.
-using Polygon = std::vector<Point>;
-Polygon clip(const Polygon& polygon,Point a,Point b) {
-    Polygon result;
-    if(polygon.empty()) return result;
-    auto side=[&](Point p){return (b.x-a.x)*(p.z-a.z)-(b.z-a.z)*(p.x-a.x);};
-    Point last=polygon.back();
-    float d0=side(last);
-    for(auto next:polygon) {
-        float d1=side(next);
-        if((d0<0)!=(d1<0)) {
-            float t=d0/(d0-d1);
-            result.push_back({mix(last.x,next.x,t),mix(last.z,next.z,t)});
-        }
-        if(d1>=0) result.push_back(next);
-        last=next;
-        d0=d1;
-    }
-    return result;
-}
-void groundPolygon(WorldMesh& m,const Polygon& outline,float lift,Vec3 color) {
-    float x0=outline[0].x,x1=x0,z0=outline[0].z,z1=z0;
-    for(auto p:outline) {
-        x0=std::min(x0,p.x); x1=std::max(x1,p.x);
-        z0=std::min(z0,p.z); z1=std::max(z1,p.z);
-    }
-    auto vertex=[&](Point p){return Vec3{p.x,groundHeight(p.x,p.z)+lift,p.z};};
-    for(float x=grid*std::floor(x0/grid);x<x1;x+=grid) {
-        for(float z=grid*std::floor(z0/grid);z<z1;z+=grid) {
-            Point a{x,z},b{x+grid,z},c{x+grid,z+grid},d{x,z+grid};
-            for(auto corners:{std::array{a,b,c},std::array{a,c,d}}) {
-                auto p=clip(outline,corners[0],corners[1]);
-                p=clip(p,corners[1],corners[2]);
-                p=clip(p,corners[2],corners[0]);
-                for(size_t k=2;k<p.size();++k) tri(m,vertex(p[0]),vertex(p[k-1]),vertex(p[k]),color);
+const std::vector<std::array<bool,2>>& roundRoadEnds() {
+    // At a connecting road the asphalt ends on the transverse seam. Free
+    // dead ends keep a round turning apron. The grip query uses the same caps.
+    static const auto ends=[] {
+        const auto& network=roads();
+        std::vector<std::array<bool,2>> result(network.size(),{true,true});
+        for(size_t i=0;i<network.size();++i) if(network[i].surface==Surface::Asphalt) {
+            for(int end=0;end<2;++end) {
+                auto p=end?network[i].points.back():network[i].points.front();
+                for(size_t j=0;j<network.size();++j) if(i!=j) {
+                    const auto& other=network[j];
+                    for(size_t k=1;k<other.points.size();++k)
+                        if(segmentDist(p.x,p.z,other.points[k-1],other.points[k])<=other.halfWidth+2.f)
+                            result[i][end]=false;
+                }
             }
         }
-    }
+        return result;
+    }();
+    return ends;
 }
 
-void ribbon(WorldMesh& m,Point a,Point b,float left,float right,float lift,Vec3 color) {
-    float dx=b.x-a.x,dz=b.z-a.z,len=std::hypot(dx,dz);
-    if(len<.001f) return;
-    float nx=dz/len,nz=-dx/len;
-    auto vertex=[&](float t,float side) {
-        float x=mix(a.x,b.x,t)+nx*side,z=mix(a.z,b.z,t)+nz*side;
-        return Vec3{x,groundHeight(x,z)+lift,z};
-    };
-    if(std::max(a.x,b.x)+std::max(std::abs(left),std::abs(right))>90) {
-        Polygon q;
-        for(auto p:{vertex(0,left),vertex(1,left),vertex(1,right),vertex(0,right)}) q.push_back({p.x,p.z});
-        groundPolygon(m,q,lift,color);
-        return;
+using paving::Polygon;
+using GroundPoint=paving::Point;
+struct GroundFinish {
+    Material material;
+    Vec3 color;
+    float scale;
+};
+enum class Layer { Yard,Joint,Shoulder,Gravel,Track,Asphalt,Repair,Seam,Lane,StartingGrid };
+struct GroundPatch { Polygon polygon; paving::Bounds box; Layer layer; GroundFinish finish; };
+struct RoadSegment {
+    GroundPoint a,b;
+    double width,length,dx,dz;
+    size_t route;
+    Surface surface;
+    GroundPoint point(double along,double side) const {
+        return {a.x+dx*along+dz*side,a.z+dz*along-dx*side};
     }
-    const int steps=std::max(1,int(std::ceil(len/6.f)));
-    for(int i=0;i<steps;++i) {
-        float t=float(i)/steps,u=float(i+1)/steps;
-        quad(m,vertex(t,left),vertex(u,left),vertex(u,right),vertex(t,right),color);
+    Polygon band(double start,double end,double left,double right) const {
+        return {point(start,left),point(start,right),point(end,right),point(end,left)};
     }
+};
+Polygon cap(GroundPoint center,double radius) {
+    Polygon p;
+    constexpr int sides=20;
+    for(int k=0;k<sides;++k) {
+        double angle=k*2*3.141592653589793/sides;
+        p.push_back({center.x+radius*std::cos(angle),center.z+radius*std::sin(angle)});
+    }
+    return p;
 }
-void roadsMesh(WorldMesh& m) {
+std::vector<GroundPatch> roadPatches() {
+    std::vector<GroundPatch> patches;
+    auto add=[&](Polygon p,Layer layer,GroundFinish finish) {
+        auto box=paving::bounds(p);
+        patches.push_back({std::move(p),box,layer,finish});
+    };
+    auto paint=[](unsigned color){return GroundFinish{Material::Count,rgb(color),1};};
+    const GroundFinish asphalt{Material::Asphalt,rgb(0xf8fbff),1.8f};
+    const GroundFinish gravel{Material::Gravel,rgb(0xfff0d7),2};
+    const GroundFinish tracks{Material::Gravel,rgb(0xdfccb6),2};
+    // The yard paving and its joints belong to the same ground surface.
+    for(float side:{-1.f,1.f}) for(auto range:{std::pair{-64.f,29.f},std::pair{47.f,100.f}}) {
+        double edge=side*8.42;
+        add(paving::rectangle(std::min(edge,side*35.),range.first,std::max(edge,side*35.),range.second),
+            Layer::Yard,{Material::Concrete,rgb(0xb7af99),3.8f});
+        for(double z=range.first+2;z<range.second;z+=4)
+            add(paving::rectangle(std::min(edge,side*13.),z-.028,std::max(edge,side*13.),z+.028),
+                Layer::Joint,paint(0x85867c));
+    }
+
+    std::vector<RoadSegment> segments;
     const auto& network=roads();
-    for(const auto& road:network) {
+    for(size_t route=0;route<network.size();++route) {
+        const auto& road=network[route];
         const bool sealed=road.surface==Surface::Asphalt;
+        GroundFinish shoulder{Material::Gravel,rgb(sealed?0xa6a198:0x987558),1.8f};
         for(size_t j=1;j<road.points.size();++j) {
-            const Point a=road.points[j-1],b=road.points[j];
-            float dx=b.x-a.x,dz=b.z-a.z,len=std::hypot(dx,dz),w=road.halfWidth;
-            // Thicker gravel beds track the small undulations of the quarry.
-            constexpr float y=.025f;
-            Vec3 verge=sealed?rgb(0xa6a198):rgb(0x987558);
-            auto shoulder=m.size();
-            ribbon(m,a,b,-w-.88f,w+.88f,y-.025f,verge);
-            tile(m,shoulder,Material::Gravel,1.8f);
-            size_t start=m.size();
-            Vec3 pavement=sealed?rgb(0xf8fbff):rgb(0xfff0d7);
-            ribbon(m,a,b,-w,w,y,pavement);
-            tile(m,start,sealed?Material::Asphalt:Material::Gravel,sealed?1.8f:2.f);
-            auto at=[&](float s) { return Point{a.x+dx*s/len,a.z+dz*s/len}; };
-            if(sealed) {
-                for(float s=2;s<len-2;s+=8) {
-                    const auto mid=at(s+1.5f);
-                    bool crossing=false;
-                    for(const auto& other:network) {
-                        if(&other==&road || other.surface!=Surface::Asphalt) continue;
-                        if(segmentDist(mid.x,mid.z,other.points.front(),other.points.back())<other.halfWidth+2)
-                            crossing=true;
-                    }
-                    if(crossing) continue;
-                    ribbon(m,at(s),at(std::min(s+3.f,len)), -.10f,.10f,y+.021f,rgb(0xf1d296));
-                    for(float sign:{-1.f,1.f}) {
-                        float edge=sign*(w-.38f);
-                        ribbon(m,at(s-2),at(std::min(s+6,len)),edge-.075f,edge+.075f,y+.015f,rgb(0xc3bfb0));
-                    }
-                }
-            } else {
-                // Wheel tracks and gravel shoulders widen at the switchbacks.
-                auto tracks=m.size();
-                for(float s:{-2.f,2.f})
-                    ribbon(m,a,b,s-.28f,s+.28f,y+.038f,rgb(0xdfccb6));
-                tile(m,tracks,Material::Gravel,2.f);
-                Polygon cap;
-                for(int k=0;k<12;++k) {
-                    float t=tau*k/12;
-                    cap.push_back({b.x+w*std::sin(t),b.z+w*std::cos(t)});
-                }
-                start=m.size();
-                groundPolygon(m,cap,y-.012f,pavement);
-                tile(m,start,Material::Gravel,2.f);
-            }
+            auto a=road.points[j-1],b=road.points[j];
+            double dx=b.x-a.x,dz=b.z-a.z,len=std::hypot(dx,dz),w=road.halfWidth;
+            RoadSegment s{{a.x,a.z},{b.x,b.z},w,len,dx/len,dz/len,route,road.surface};
+            segments.push_back(s);
+            add(s.band(0,len,-w-.88,w+.88),Layer::Shoulder,shoulder);
+            add(s.band(0,len,-w,w),sealed?Layer::Asphalt:Layer::Gravel,sealed?asphalt:gravel);
+            if(!sealed)
+                for(double offset:{-2.,2.}) add(s.band(0,len,offset-.28,offset+.28),Layer::Track,tracks);
+        }
+        // Rounded endpoints and bends match the distance-to-segment grip sampler.
+        for(size_t k=0;k<road.points.size();++k) {
+            if((k==0&&!roundRoadEnds()[route][0])||(k+1==road.points.size()&&!roundRoadEnds()[route][1])) continue;
+            const auto point=road.points[k];
+            add(cap({point.x,point.z},road.halfWidth+.88),Layer::Shoulder,shoulder);
+            add(cap({point.x,point.z},road.halfWidth),sealed?Layer::Asphalt:Layer::Gravel,sealed?asphalt:gravel);
         }
     }
-    for(auto offset:{Point{-4.5f,-11},Point{2.8f,15},Point{-3.1f,76}}) {
-        float x=offset.x,z=offset.z;
-        auto patch=m.size();
-        ribbon(m,{x,z},{x,z+4.4f},-1.10f,1.32f,.048f,rgb(0xd7d8da));
-        tile(m,patch,Material::Asphalt,2.4f);
-        for(int i=0;i<4;i++)
-            ribbon(m,{x+.65f,z+1.f+i*.23f},{x+.65f,z+1.09f+i*.23f},
-                   -.32f,.32f,.058f,rgb(0x545b60));
+    for(const auto& s:segments) {
+        if(s.surface!=Surface::Asphalt) continue;
+        // Terminate paint at the full width of every crossing, including the
+        // unsealed quarry entries. Adjacent aligned road paint shares one edge.
+        std::vector<Polygon> obstructions;
+        auto envelope=paving::bounds(s.band(0,s.length,-s.width,s.width));
+        for(const auto& other:segments) if(s.route!=other.route) {
+            double w=other.width+.55;
+            auto corridor=other.band(-.55,other.length+.55,-w,w);
+            if(paving::overlaps(envelope,paving::bounds(corridor))) obstructions.push_back(std::move(corridor));
+        }
+        auto stripe=[&](Polygon stripe,unsigned color) {
+            std::vector<Polygon> pieces{std::move(stripe)};
+            for(const auto& blocker:obstructions) {
+                std::vector<Polygon> next;
+                for(auto& piece:pieces) {
+                    if(paving::overlaps(paving::bounds(piece),paving::bounds(blocker)))
+                        paving::partition(piece,blocker,next);
+                    else next.push_back(std::move(piece));
+                }
+                pieces=std::move(next);
+            }
+            for(auto& piece:pieces) add(std::move(piece),Layer::Lane,paint(color));
+        };
+        for(double side:{-1.,1.}) {
+            double edge=side*(s.width-.38);
+            stripe(s.band(0,s.length,edge-.075,edge+.075),0xc3bfb0);
+        }
+        for(double along=2;along<s.length-2;along+=8)
+            stripe(s.band(along,std::min(s.length,along+3),-.1,.1),0xf1d296);
     }
-    // Painted grid boxes and the black/white start stripe on the launch straight.
-    for(int i=-7;i<7;++i) for(int row=0;row<2;++row)
-        ribbon(m,{float(i)+.5f,9.f+row},{float(i)+.5f,10.f+row},-.50f,.50f,.06f,
-               rgb((i+row)%2==0?0xe8e0cd:0x333746));
-    for(float z:{-14.f,-5.f,1.f}) for(float x:{-3.1f,3.1f}) {
-        ribbon(m,{x,z},{x,z+.14f},-1.10f,1.10f,.06f,rgb(0xd0cec1));
-        for(float side:{-1.f,1.f})
-            ribbon(m,{x+side*1.04f,z-1},{x+side*1.04f,z},-.065f,.065f,.06f,rgb(0xd0cec1));
+
+    for(auto p:{Point{-4.5f,-11},Point{2.8f,15},Point{-3.1f,76}}) {
+        add(paving::rectangle(p.x-1.10,p.z,p.x+1.32,p.z+4.4),Layer::Repair,{Material::Asphalt,rgb(0xd7d8da),2.4f});
+        for(int i=0;i<4;i++) {
+            double z=p.z+1+i*.23;
+            add(paving::rectangle(p.x+.33,z,p.x+.97,z+.09),Layer::Seam,paint(0x545b60));
+        }
+    }
+    for(int i=-7;i<7;i++) for(int row=0;row<2;row++)
+        add(paving::rectangle(i,9+row,i+1,10+row),Layer::StartingGrid,paint((i+row)%2==0?0xe8e0cd:0x333746));
+    for(double z:{-14.,-5.,1.}) for(double x:{-3.1,3.1}) {
+        add(paving::rectangle(x-1.10,z,x+1.10,z+.14),Layer::StartingGrid,paint(0xd0cec1));
+        for(double side:{-1.,1.}) {
+            double edge=x+side*1.04;
+            add(paving::rectangle(edge-.065,z-1,edge+.065,z),Layer::StartingGrid,paint(0xd0cec1));
+        }
+    }
+    std::stable_sort(patches.begin(),patches.end(),[](auto& a,auto& b){return a.layer<b.layer;});
+    return patches;
+}
+void groundMesh(WorldMesh& mesh) {
+    const auto patches=roadPatches();
+    const GroundFinish moor{Material::Moor,{},4};
+    auto emit=[&](const Polygon& p,const GroundFinish& f) {
+        if(p.size()<3) return;
+        auto vertex=[&](GroundPoint q) {
+            float x=float(q.x),z=float(q.z);
+            Vec3 pos{x,groundHeight(x,z),z};
+            if(f.material==Material::Count) return iron::WorldVertex{pos,f.color};
+            auto c=f.material==Material::Moor?mix(terrainColor(x,z),{1,1,1},.33f):f.color;
+            return iron::WorldVertex{pos,c,x/f.scale,z/f.scale,3,float(f.material)};
+        };
+        auto a=vertex(p[0]);
+        for(size_t k=2;k<p.size();++k) {
+            auto b=vertex(p[k]),c=vertex(p[k-1]);
+            if(iron::cross(b.position-a.position,c.position-a.position).y>1e-6f)
+                mesh.insert(mesh.end(),{a,b,c});
+        }
+    };
+    // The foundry floor is exactly level over many physics cells. Tile those
+    // areas together without carrying unused 12-metre diagonals through paint.
+    constexpr int extent=42;
+    std::array<std::array<bool,extent>,extent> consumed{};
+    for(int iz=0;iz<extent;++iz) for(int ix=0;ix<extent;++ix) {
+        if(consumed[iz][ix]) continue;
+        double x=(ix-21)*grid,z=(iz-21)*grid;
+        int span=1;
+        for(int size:{8,4,2}) {
+            if(ix+size>extent||iz+size>extent) continue;
+            bool flat=true;
+            for(int j=0;j<=size&&flat;++j) for(int i=0;i<=size;++i) {
+                if(elevation(float(x+i*grid),float(z+j*grid))!=0.f ||
+                   (i<size&&j<size&&consumed[iz+j][ix+i])) {flat=false;break;}
+            }
+            if(flat) {span=size;break;}
+        }
+        for(int j=0;j<span;++j) for(int i=0;i<span;++i) consumed[iz+j][ix+i]=true;
+        double step=span*grid;
+        paving::Bounds cell{x,x+step,z,z+step};
+        std::vector<const GroundPatch*> visible;
+        for(auto& patch:patches) if(paving::overlaps(cell,patch.box)) visible.push_back(&patch);
+        GroundPoint a{x,z},b{x+step,z},c{x+step,z+step},d{x,z+step};
+        // Clip each higher finish out of the existing lower surface. Paint
+        // inside a lane never introduces cuts into the verge beyond it.
+        for(auto triangle:{Polygon{a,b,c},Polygon{a,c,d}}) {
+            struct Piece {Polygon polygon; const GroundFinish* finish;};
+            std::vector<Piece> pieces{{triangle,&moor}};
+            for(const auto* patch:visible) {
+                std::vector<Polygon> offTerrain;
+                auto top=paving::partition(triangle,patch->polygon,offTerrain);
+                if(top.empty()) continue;
+                top=paving::hull(std::move(top));
+                auto box=paving::bounds(top);
+                std::vector<Piece> next;
+                for(auto& piece:pieces) {
+                    if(!paving::overlaps(paving::bounds(piece.polygon),box)) {
+                        next.push_back(std::move(piece));
+                        continue;
+                    }
+                    std::vector<Polygon> rest;
+                    paving::partition(piece.polygon,top,rest);
+                    for(auto& part:rest) next.push_back({std::move(part),piece.finish});
+                }
+                next.push_back({std::move(top),&patch->finish});
+                pieces=std::move(next);
+            }
+            // Road shoulders have the same finish on both sides of a
+            // segment junction. Remove interior seams whenever their union is
+            // convex. Area equality prevents closing a gap or filling a hole.
+            for(size_t i=0;i<pieces.size();++i) {
+                auto& lhs=pieces[i];
+                for(size_t j=i+1;j<pieces.size();) {
+                    auto& rhs=pieces[j];
+                    const auto& x=*lhs.finish;const auto& y=*rhs.finish;
+                    if(x.material!=y.material || x.scale!=y.scale ||
+                       x.color.x!=y.color.x || x.color.y!=y.color.y || x.color.z!=y.color.z) {++j;continue;}
+                    auto l=paving::bounds(lhs.polygon),r=paving::bounds(rhs.polygon);
+                    if(l.left>r.right+1e-8||r.left>l.right+1e-8||l.bottom>r.top+1e-8||r.bottom>l.top+1e-8) {++j;continue;}
+                    auto pts=lhs.polygon;
+                    pts.insert(pts.end(),rhs.polygon.begin(),rhs.polygon.end());
+                    auto merged=paving::hull(std::move(pts));
+                    if(std::abs(paving::area(merged)-paving::area(lhs.polygon)-paving::area(rhs.polygon))>.0000001) {++j;continue;}
+                    lhs.polygon=std::move(merged);
+                    pieces.erase(pieces.begin()+j);
+                    j=i+1;
+                }
+            }
+            for(const auto& part:pieces) emit(part.polygon,*part.finish);
+        }
     }
 }
 
@@ -397,17 +494,6 @@ void quarryFurniture(WorldMesh& m) {
     }
 }
 void fixtures(WorldMesh& m) {
-    // Two logistics yards come up to the verge. Their paving and joints define the street edge.
-    for(float side:{-1.f,1.f}) for(auto range:{std::pair{-64.f,29.f},std::pair{47.f,100.f}}) {
-        float l=std::min(side*8.42f,side*35.f),r=std::max(side*8.42f,side*35.f);
-        auto pavement=m.size();
-        quad(m,{l,.003f,range.first},{l,.003f,range.second},{r,.003f,range.second},{r,.003f,range.first},
-             rgb(0xb7af99));
-        tile(m,pavement,Material::Concrete,3.8f);
-        for(float z=range.first+2;z<range.second;z+=4) {
-            ribbon(m,{side*8.42f,z},{side*13.f,z},-.028f,.028f,.012f,rgb(0x85867c));
-        }
-    }
     for(const auto& b:buildings) workshop(m,b);
     quarryFurniture(m);
     chimney(m,-27,146,44); chimney(m,-17,153,37);
@@ -553,8 +639,17 @@ float groundHeight(float x,float z) {
     return dz>dx?a+(b-a)*dz+(c-b)*dx:a+(d-a)*dx+(c-d)*dz;
 }
 Surface surfaceAt(float x,float z) {
-    for(const auto& road:roads()) for(size_t i=1;i<road.points.size();++i)
-        if(segmentDist(x,z,road.points[i-1],road.points[i])<=road.halfWidth) return road.surface;
+    const auto& network=roads();
+    for(size_t route=0;route<network.size();++route) {
+        const auto& road=network[route];
+        for(size_t i=1;i<road.points.size();++i) {
+            auto a=road.points[i-1],b=road.points[i];
+            float dx=b.x-a.x,dz=b.z-a.z;
+            if(i==1&&!roundRoadEnds()[route][0]&&(x-a.x)*dx+(z-a.z)*dz<0) continue;
+            if(i+1==road.points.size()&&!roundRoadEnds()[route][1]&&(x-b.x)*dx+(z-b.z)*dz>0) continue;
+            if(segmentDist(x,z,a,b)<=road.halfWidth) return road.surface;
+        }
+    }
     return Surface::Grass;
 }
 const std::array<Ramp,2>& ramps() {
@@ -688,11 +783,11 @@ const std::vector<WorldBox>& colliders() {
     }();
     return list;
 }
+void paving::appendGround(WorldMesh& mesh) { groundMesh(mesh); }
 WorldMesh staticWorld() {
     WorldMesh mesh;
     mesh.reserve(95000);
-    terrain(mesh);
-    roadsMesh(mesh);
+    paving::appendGround(mesh);
     fixtures(mesh);
     launchDecks(mesh);
     horizon(mesh);
@@ -844,7 +939,14 @@ void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,flo
             }
             for(size_t j=0;j<count;++j) p=p+part.deltas[samples[j]][i];
             if(!part.wheel) p.y+=lift;
-            out.push_back({pose.world(p),part.paint?colored(vertex.color,livery):vertex.color});
+            Vec3 color=part.paint?colored(vertex.color,livery):vertex.color;
+            if(damage.totalled) {
+                // Heat strips the paint on the upper body, leaving muted metal and sooted glass.
+                const float luminance=.30f*color.x+.53f*color.y+.17f*color.z;
+                const float ash=.065f+(.14f+.09f*std::clamp(p.y,0.f,1.f))*luminance;
+                color=Vec3{ash,ash*.87f,ash*.78f}+color*.09f;
+            }
+            out.push_back({pose.world(p),color});
         }
     }
 }

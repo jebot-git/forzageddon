@@ -178,6 +178,8 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         }
         if (!roster) {
             const auto& d=g.car.damage;
+            if(d.integrity<1.f)
+                label(right,y+369,d.totalled?"TOTAL LOSS":"BODY INTEGRITY   "+std::to_string(int(std::ceil(d.integrity*100)))+"%",11,orange,true);
             float col=0;
             for (auto [name,level]:std::array<std::pair<const char*,int>,4>{{{"FRONT",d.front},{"REAR",d.rear},{"LEFT",d.left},{"RIGHT",d.right}}}) {
                 float px=right+col++*settingsWidth*.25f;
@@ -215,7 +217,8 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
             const char* dir=ahead<0?"BACK":(across>6?"RIGHT":(across< -6?"LEFT":"AHEAD"));
             info="G"+std::to_string(g.checkpoint+1)+"/"+std::to_string(g.gates().size())+"  "+dir+" "+std::to_string(int(iron::length(delta)))+"M";
         } else if (g.mode==Mode::Junction) info=timeLabel(Game::junctionDuration-g.elapsed)+" LEFT";
-        if (g.finished) info=g.racing()?("FINISH "+timeLabel(g.elapsed)):("FINISH "+std::to_string(g.resultScore)+" PTS");
+        if (g.car.damage.totalled) info=opt.touch?"TOTALLED   Y  RECOVER":"TOTALLED   R  RECOVER";
+        else if (g.finished) info=g.racing()?("FINISH "+timeLabel(g.elapsed)):("FINISH "+std::to_string(g.resultScore)+" PTS");
         label(x+116,y+48,info,12,yellow);
         label(x+116,y+62,conditions,9,muted);
         label(x+302,y+25,"MAYHEM",10,muted,false,1.3f);
@@ -340,6 +343,12 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         label(x+16,y+62,g.racing()?timeLabel(g.elapsed):std::to_string(g.resultScore)+" PTS",28,white,true);
         label(x+16,y+86,"BEST "+(g.racing()?timeLabel(g.best()):std::to_string(int(g.best()))),11,yellow);
         label(x+186,y+86,"ENTER  REPLAY",11,white);
+    } else if (g.car.damage.totalled) {
+        float x=c.w/2-106;
+        c.box(x,585,212,56,ink);
+        c.box(x,585,4,56,orange,.85f);
+        label(x+14,611,"CAR TOTALLED",19,orange,true);
+        label(x+14,631,"R   RECOVER CAR",12,white,true);
     } else if (g.mode==Mode::Roam && g.worldTime<10 && c.w>830) {
         float x=c.w/2-150;
         c.box(x,642,300,57,ink);

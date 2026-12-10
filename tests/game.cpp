@@ -1,5 +1,6 @@
 #include "game.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -46,6 +47,66 @@ void finish(Game& game) {
     require(game.finished && !game.target(), "Final checkpoint finishes the stage");
 }
 
+void verifyTrafficTotalLoss() {
+    Game g; g.start(Mode::Circuit);
+    // From the stock grid, ease left into the oncoming lane and hold boost.
+    // Traffic, car mass, damage, gear selection and velocities all arise in play.
+    const auto incoming=std::find_if(g.mayhem.actors.begin(),g.mayhem.actors.end(),[](const Actor& a) {
+        return a.kind==ActorKind::Traffic && std::abs(a.x)<5.f && a.vz< -5.f;
+    });
+    require(incoming!=g.mayhem.actors.end(),"Oncoming boulevard traffic is moving at the circuit start");
+    bool headOn=false;
+    for (int i=0;i<600 && !incoming->damage.totalled;++i) {
+        const float vz=g.car.vz,trafficVz=incoming->vz;
+        const float relative=std::hypot(g.car.vx-incoming->vx,vz-trafficVz);
+        g.step({.throttle=1.f,.steer=i<90?-.08f:0.f,.boost=true},tick);
+        if (incoming->damage.totalled)
+            headOn=vz>15.f && trafficVz< -5.f && relative<40.f &&
+                std::hypot(incoming->x-g.car.x,incoming->z-g.car.z)<5.f;
+    }
+    require(headOn && g.mayhem.score.trafficTotalled==1 && g.mayhem.score.takedowns==1 &&
+            g.mayhem.score.explosions==1 && !g.car.damage.totalled && g.career.points==g.mayhem.score.total(),
+            "Stock circuit start totals oncoming moving traffic at an attainable speed and credits it once");
+}
+
+void verifyTotalledRecovery() {
+    Game g; g.start(Mode::Circuit);
+    cross(g,*g.target());
+    const int checkpoint=g.checkpoint;
+    const auto build=g.car.modelIndex;
+    // Drive into the eastern world wall at normal highway speed.
+    g.car.x=worldLimit-2.1f; g.car.z=15; g.car.y=driveHeight(g.car.x,g.car.z);
+    g.car.yaw=iron::pi/2; g.car.vx=42; g.car.vz=0;
+    g.step({.throttle=1.f,.boost=true},tick);
+    require(g.car.damage.totalled && g.car.damage.integrity==0 && !g.nitro.active && !g.nitro.charge &&
+            g.mayhem.score.explosions==1 && g.mayhem.explosions.front().player,
+            "Fatal wall hit disables the player and ends boost in the impact tick");
+    const auto gate=*g.target();
+    const float s=std::sin(gate.yaw),c=std::cos(gate.yaw);
+    g.car.x=gate.x-.07f*s; g.car.z=gate.z-.07f*c; g.car.y=groundHeight(g.car.x,g.car.z);
+    g.car.yaw=gate.yaw; g.car.vx=18*s; g.car.vz=18*c;
+    g.step({.throttle=1.f,.boost=true},tick);
+    require(g.checkpoint==checkpoint && g.car.rpm==0 && !g.car.gear && !g.nitro.active,
+            "A coasting totalled chassis cannot take a checkpoint or engage the engine");
+    g.car.x=35; g.car.z=38; g.car.y=driveHeight(g.car.x,g.car.z);
+    g.car.vx=g.car.vz=g.car.yawRate=0; g.car.wheels={}; g.car.initialized=false;
+    for(int i=0;i<90;++i) g.step({.throttle=1.f,.boost=true,.shiftUp=true},tick);
+    require(std::hypot(g.car.vx,g.car.vz)<.15f && !g.nitro.active && g.car.rpm==0,
+            "Accelerator, boost and paddles cannot power a total loss");
+    float time=g.elapsed;
+    g.recover();
+    const auto pose=g.gates().at(checkpoint-1);
+    require(!g.car.damage.totalled && near(g.car.damage.integrity,1) && g.car.damage.front==0 &&
+            near(g.car.x,pose.x) && near(g.car.z,pose.z) && near(g.elapsed,time+3) &&
+            g.career.points==g.mayhem.score.total() && g.car.modelIndex==build,
+            "Recovery replaces the totalled chassis at the earned checkpoint with the usual penalty");
+    for(int i=0;i<90;++i) g.step({.throttle=1.f},tick);
+    require(std::hypot(g.car.vx,g.car.vz)>2 && g.mayhem.score.explosions==1,"Recovered engine drives without another blast");
+    g.start(Mode::Junction);
+    require(!g.car.damage.totalled && g.mayhem.explosions.empty() && !g.mayhem.score.explosions &&
+            near(g.nitro.charge,1),"Restart resets wreck state, explosion effects and per-run stats");
+}
+
 void verifyCourse(const std::vector<Gate>& gates, Surface surface) {
     for (const Gate& gate : gates) {
         for (float distance : {-2.f, 0.f, 2.f}) {
@@ -62,6 +123,8 @@ void verifyCourse(const std::vector<Gate>& gates, Surface surface) {
 }
 
 int main() {
+    verifyTotalledRecovery();
+    verifyTrafficTotalLoss();
     using namespace fz;
     verifyCourse(asphaltGates(), Surface::Asphalt);
     verifyCourse(gravelGates(), Surface::Gravel);

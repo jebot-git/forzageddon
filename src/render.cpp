@@ -1,5 +1,6 @@
 #include "render.hpp"
 #include "atmosphere.hpp"
+#include "crash_effects.hpp"
 #include "materials.hpp"
 #include <algorithm>
 #include <cmath>
@@ -34,26 +35,7 @@ void beacon(iron::WorldMesh& m,const Gate& g,float width,float time) {
     Vec3 tip=center+Vec3{0,4.25f+std::sin(time*3)*.18f,0};
     triangle(m,tip,tip-right*.55f+Vec3{0,.75f,0},tip+right*.55f+Vec3{0,.75f,0},cream);
 }
-void shadow(iron::WorldMesh& m,float x,float z,float yaw,float w,float l) {
-    const Vec3 r{std::cos(yaw)*w,0,-std::sin(yaw)*w}, f{std::sin(yaw)*l,0,std::cos(yaw)*l};
-    auto surface=driveSurface(x,z);
-    Material mat=surface==Surface::Asphalt?Material::Asphalt:surface==Surface::Gravel?Material::Gravel:Material::Moor;
-    float span=surface==Surface::Asphalt?1.8f:surface==Surface::Gravel?2.f:4.f;
-    auto vertex=[&](Vec3 offset,float shade) {
-        float px=x+offset.x,pz=z+offset.z;
-        return iron::WorldVertex{{px,driveHeight(px,pz)+.058f,pz},{shade,shade,shade},px/span,pz/span,3,float(mat)};
-    };
-    constexpr int sides=12;
-    auto edge=[&](int i,float scale,float shade) {
-        float a=i*2.f*iron::pi/sides;
-        return vertex((r*std::cos(a)+f*std::sin(a))*scale,shade);
-    };
-    auto center=vertex({},.30f);
-    for(int i=0;i<sides;++i) {
-        auto a=edge(i,.78f,.36f),b=edge(i+1,.78f,.36f),c=edge(i+1,1.10f,.79f),d=edge(i,1.10f,.79f);
-        m.insert(m.end(),{center,a,b,a,d,c,a,c,b});
-    }
-}
+
 }
 
 avp::Matrix Camera::projection() const {
@@ -300,7 +282,7 @@ Scene::Scene(const std::filesystem::path& assets):scenery(staticWorld()),models(
 }
 void Scene::appendBonnet(const Game& g) {
     const auto& d=g.car.damage;
-    const BonnetKey key{g.body,g.car.setup,g.car.tune,g.paint,g.bodyKit,d.front,d.left,d.right,d.rear};
+    const BonnetKey key{g.body,g.car.setup,g.car.tune,g.paint,g.bodyKit,d.front,d.left,d.right,d.rear,d.totalled};
     if (!bonnetKey || *bonnetKey!=key) {
         iron::WorldMesh shell;
         models.appendCar(shell,g.body,{},0,0,0,g.paintColor(),g.car.setup,d,0,std::array<float,4>{},g.car.tune,g.bodyKit);
@@ -351,7 +333,6 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
         const Vec3 p{actor.x,groundHeight(actor.x,actor.z),actor.z};
         if (actor.kind==ActorKind::Traffic) {
             static constexpr Vec3 colors[]={{.46f,.8f,1.f},{.96f,.86f,.42f},{.48f,1,.72f},{.63f,.68f,.9f}};
-            shadow(vertices,p.x,p.z,actor.yaw,1.02f,2.1f);
             models.appendCar(vertices,i%2?ModelKind::Car:ModelKind::Coupe,p,actor.yaw,0,actor.wrecked?.08f:0.f,
                              colors[i%4],i%3?RallySetup::Tarmac:RallySetup::Gravel,actor.damage);
         } else if (actor.kind==ActorKind::Pedestrian) {
@@ -363,6 +344,7 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
         else if (actor.kind==ActorKind::Obstacle) crashObstacle(vertices,actor);
         else models.append(vertices,ModelKind::Crate,p,actor.yaw);
     }
+    for(const auto& blast:g.mayhem.explosions) appendExplosion(vertices,blast,cam.eye);
     for (const auto& e:g.mayhem.effects) {
         Vec3 p{e.x,groundHeight(e.x,e.z)+e.y+.065f,e.z}, col{e.r,e.g,e.b};
         float r=e.size;
@@ -378,7 +360,6 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
     if (g.ghostAt(g.elapsed,ghost) && std::hypot(ghost.x-g.car.x,ghost.z-g.car.z)>2.7f)
         models.appendCar(vertices,ghost.body,{ghost.x,ghost.y,ghost.z},ghost.yaw,ghost.pitch,ghost.roll,
                          {.32f,.84f,1},ghost.setup,ghost.damage,0,std::array<float,4>{},ghost.tune,ghost.bodyKit);
-    shadow(vertices,g.car.x,g.car.z,g.car.yaw,1.04f,2.18f);
     if (options.vr) { appendBonnet(g); cockpit(vertices,g); }
     else models.appendCar(vertices,g.body,{g.car.x,g.car.y,g.car.z},g.car.yaw,g.car.pitch,g.car.roll,g.paintColor(),g.car.setup,g.car.damage,g.car.steeringAngle,
                           g.car.wheelAngles(),g.car.tune,g.bodyKit);
