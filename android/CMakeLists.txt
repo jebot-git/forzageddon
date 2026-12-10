@@ -1,0 +1,19 @@
+cmake_minimum_required(VERSION 3.20)
+project(forzageddon_quest LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set(GLUE "${ANDROID_NDK}/sources/android/native_app_glue")
+add_library(openxr_loader SHARED IMPORTED)
+set_target_properties(openxr_loader PROPERTIES IMPORTED_LOCATION "${OPENXR_AAR}/jni/arm64-v8a/libopenxr_loader.so")
+add_library(forzageddon SHARED
+  "${GLUE}/android_native_app_glue.c"
+  "${ROOT}/engine/src/collision.cpp" "${ROOT}/engine/src/md3.cpp" "${ROOT}/engine/src/mesh_renderer.cpp"
+  "${ROOT}/src/quest_runtime.cpp" "${ROOT}/src/quest_audio.cpp" "${ROOT}/src/engine_sound.cpp" "${ROOT}/src/quest_wheel.cpp"
+  "${ROOT}/src/game.cpp" "${ROOT}/src/driving.cpp" "${ROOT}/src/mayhem.cpp"
+  "${ROOT}/src/world.cpp" "${ROOT}/src/render.cpp" "${ROOT}/src/dashboard.cpp")
+target_include_directories(forzageddon PRIVATE "${GLUE}" "${ROOT}/src" "${ROOT}/engine/include"
+  "${OPENXR_AAR}/prefab/modules/headers/include")
+target_link_libraries(forzageddon PRIVATE openxr_loader android log aaudio EGL GLESv3)
+target_link_options(forzageddon PRIVATE "-Wl,-u,ANativeActivity_onCreate" "-Wl,--no-undefined")
+install(TARGETS forzageddon LIBRARY DESTINATION .)

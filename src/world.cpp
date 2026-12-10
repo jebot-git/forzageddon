@@ -1,0 +1,607 @@
+#include "world.hpp"
+#include "gouraud.hpp"
+#include "md3.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <string_view>
+
+namespace fz {
+using iron::Vec3;
+using iron::WorldMesh;
+using iron::pi;
+namespace {
+constexpr float tau = 2*pi;
+using Point = RoadPoint;
+
+float clamp01(float a) { return std::clamp(a,0.f,1.f); }
+float mix(float a,float b,float t) { return a+(b-a)*t; }
+Vec3 mix(Vec3 a,Vec3 b,float t) { return a+(b-a)*t; }
+Vec3 rgb(unsigned c) { return {float((c>>16)&255)/255,float((c>>8)&255)/255,float(c&255)/255}; }
+
+void tri(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Vec3 color) {
+    m.insert(m.end(),{{a,color},{b,color},{c,color}});
+}
+void quad(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Vec3 d,Vec3 color) {
+    tri(m,a,b,c,color);
+    tri(m,a,c,d,color);
+}
+void gradient(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Vec3 d,Vec3 low,Vec3 high) {
+    m.insert(m.end(),{{a,low},{b,low},{c,high},{a,low},{c,high},{d,high}});
+}
+
+// Clockwise around the ground plane viewed from above; outward-facing sides.
+void box(WorldMesh& m,float x,float y,float z,float w,float h,float d,Vec3 color) {
+    const float l=x-w/2,r=x+w/2,n=z-d/2,f=z+d/2,top=y+h;
+    quad(m,{l,y,n},{l,top,n},{r,top,n},{r,y,n},color);
+    quad(m,{r,y,n},{r,top,n},{r,top,f},{r,y,f},color);
+    quad(m,{r,y,f},{r,top,f},{l,top,f},{l,y,f},color);
+    quad(m,{l,y,f},{l,top,f},{l,top,n},{l,y,n},color);
+    quad(m,{l,top,n},{l,top,f},{r,top,f},{r,top,n},color);
+}
+void drum(WorldMesh& m,Vec3 p,float h,float r,float top,Vec3 color,int sides=12) {
+    const auto ring=[&](int i,float radius,float dy) {
+        float a=tau*i/sides;
+        return p+Vec3{radius*std::sin(a),dy,radius*std::cos(a)};
+    };
+    for(int i=0;i<sides;++i) {
+        Vec3 a=ring(i,r,0),b=ring(i+1,r,0),c=ring(i+1,top,h),d=ring(i,top,h);
+        quad(m,a,b,c,d,color);
+        if(top>.01f) tri(m,p+Vec3{0,h,0},d,c,color);
+    }
+}
+void beam(WorldMesh& m,Vec3 a,Vec3 b,float r,Vec3 color) {
+    Vec3 along=b-a;
+    Vec3 side=iron::cross(along,std::abs(along.y)>.95f*iron::length(along)?Vec3{1,0,0}:Vec3{0,1,0});
+    side=side*(r/std::max(.0001f,iron::length(side)));
+    Vec3 up=iron::cross(along,side);
+    up=up*(r/std::max(.0001f,iron::length(up)));
+    for(int i=0;i<4;i++) {
+        Vec3 p=side+up,q=up-side;
+        quad(m,a+p,b+p,b+q,a+q,color);
+        Vec3 old=side;
+        side=up;
+        up=old*(-1.f);
+    }
+}
+
+// Grid triangles and the physics sampler share their diagonal and corner heights.
+constexpr float grid=12.f;
+float elevation(float x,float z) {
+    float quarry=clamp01((x-92)/68);
+    float moor=clamp01((std::max(std::abs(x),std::abs(z))-140)/70);
+    return quarry*(5.2f+4.0f*std::sin(.041f*z+.012f*x)+3.6f*std::sin(.046f*x-.022f*z))
+         + moor*(3.0f+2.6f*std::sin(.035f*x+.051f*z));
+}
+Vec3 terrainColor(float x,float z) {
+    float heat=.50f+.24f*std::sin(.056f*x+.019f*z)+.23f*std::cos(.028f*z-.031f*x);
+    auto grass=mix(rgb(0x68774e),rgb(0x92915c),heat);
+    auto dirt=mix(rgb(0xaf7755),rgb(0xcf9d75),heat);
+    return mix(grass,dirt,clamp01((x-75)/61));
+}
+void terrain(WorldMesh& m) {
+    for(int iz=-21;iz<21;++iz) for(int ix=-21;ix<21;++ix) {
+        float x=ix*grid,z=iz*grid;
+        auto vertex=[](float x,float z) -> iron::WorldVertex {
+            return {{x,elevation(x,z)-.06f,z},terrainColor(x,z)};
+        };
+        auto a=vertex(x,z), b=vertex(x,z+grid), c=vertex(x+grid,z+grid), d=vertex(x+grid,z);
+        m.insert(m.end(),{a,b,c,a,c,d});
+    }
+}
+float segmentDist(float x,float z,Point a,Point b) {
+    float dx=b.x-a.x,dz=b.z-a.z;
+    float t=clamp01(((x-a.x)*dx+(z-a.z)*dz)/(dx*dx+dz*dz));
+    return std::hypot(x-a.x-t*dx,z-a.z-t*dz);
+}
+
+// Clip a ground decal to each terrain triangle beneath it. The resulting overlay
+// follows the same plane even where the shoulder straddles a steep grid diagonal.
+using Polygon = std::vector<Point>;
+Polygon clip(const Polygon& polygon,Point a,Point b) {
+    Polygon result;
+    if(polygon.empty()) return result;
+    auto side=[&](Point p){return (b.x-a.x)*(p.z-a.z)-(b.z-a.z)*(p.x-a.x);};
+    Point last=polygon.back();
+    float d0=side(last);
+    for(auto next:polygon) {
+        float d1=side(next);
+        if((d0<0)!=(d1<0)) {
+            float t=d0/(d0-d1);
+            result.push_back({mix(last.x,next.x,t),mix(last.z,next.z,t)});
+        }
+        if(d1>=0) result.push_back(next);
+        last=next;
+        d0=d1;
+    }
+    return result;
+}
+void groundPolygon(WorldMesh& m,const Polygon& outline,float lift,Vec3 color) {
+    float x0=outline[0].x,x1=x0,z0=outline[0].z,z1=z0;
+    for(auto p:outline) {
+        x0=std::min(x0,p.x); x1=std::max(x1,p.x);
+        z0=std::min(z0,p.z); z1=std::max(z1,p.z);
+    }
+    auto vertex=[&](Point p){return Vec3{p.x,groundHeight(p.x,p.z)+lift,p.z};};
+    for(float x=grid*std::floor(x0/grid);x<x1;x+=grid) {
+        for(float z=grid*std::floor(z0/grid);z<z1;z+=grid) {
+            Point a{x,z},b{x+grid,z},c{x+grid,z+grid},d{x,z+grid};
+            for(auto corners:{std::array{a,b,c},std::array{a,c,d}}) {
+                auto p=clip(outline,corners[0],corners[1]);
+                p=clip(p,corners[1],corners[2]);
+                p=clip(p,corners[2],corners[0]);
+                for(size_t k=2;k<p.size();++k) tri(m,vertex(p[0]),vertex(p[k-1]),vertex(p[k]),color);
+            }
+        }
+    }
+}
+
+void ribbon(WorldMesh& m,Point a,Point b,float left,float right,float lift,Vec3 color) {
+    float dx=b.x-a.x,dz=b.z-a.z,len=std::hypot(dx,dz);
+    if(len<.001f) return;
+    float nx=dz/len,nz=-dx/len;
+    auto vertex=[&](float t,float side) {
+        float x=mix(a.x,b.x,t)+nx*side,z=mix(a.z,b.z,t)+nz*side;
+        return Vec3{x,groundHeight(x,z)+lift,z};
+    };
+    if(std::max(a.x,b.x)+std::max(std::abs(left),std::abs(right))>90) {
+        Polygon q;
+        for(auto p:{vertex(0,left),vertex(1,left),vertex(1,right),vertex(0,right)}) q.push_back({p.x,p.z});
+        groundPolygon(m,q,lift,color);
+        return;
+    }
+    const int steps=std::max(1,int(std::ceil(len/6.f)));
+    for(int i=0;i<steps;++i) {
+        float t=float(i)/steps,u=float(i+1)/steps;
+        quad(m,vertex(t,left),vertex(u,left),vertex(u,right),vertex(t,right),color);
+    }
+}
+void roadsMesh(WorldMesh& m) {
+    const auto& network=roads();
+    for(const auto& road:network) {
+        const bool sealed=road.surface==Surface::Asphalt;
+        for(size_t j=1;j<road.points.size();++j) {
+            const Point a=road.points[j-1],b=road.points[j];
+            float dx=b.x-a.x,dz=b.z-a.z,len=std::hypot(dx,dz),w=road.halfWidth;
+            // Thicker gravel beds track the small undulations of the quarry.
+            constexpr float y=.025f;
+            Vec3 verge=sealed?rgb(0xa6a198):rgb(0x987558);
+            ribbon(m,a,b,-w-.88f,w+.88f,y-.025f,verge);
+            Vec3 pavement=sealed?rgb(0x424855):rgb(0xd0a17b);
+            ribbon(m,a,b,-w,w,y,pavement);
+            auto at=[&](float s) { return Point{a.x+dx*s/len,a.z+dz*s/len}; };
+            if(sealed) {
+                for(float s=2;s<len-2;s+=8) {
+                    const auto mid=at(s+1.5f);
+                    bool crossing=false;
+                    for(const auto& other:network) {
+                        if(&other==&road || other.surface!=Surface::Asphalt) continue;
+                        if(segmentDist(mid.x,mid.z,other.points.front(),other.points.back())<other.halfWidth+2)
+                            crossing=true;
+                    }
+                    if(crossing) continue;
+                    ribbon(m,at(s),at(std::min(s+3.f,len)), -.10f,.10f,y+.021f,rgb(0xf1d296));
+                    for(float sign:{-1.f,1.f}) {
+                        float edge=sign*(w-.38f);
+                        ribbon(m,at(s-2),at(std::min(s+6,len)),edge-.075f,edge+.075f,y+.015f,rgb(0xc3bfb0));
+                    }
+                }
+            } else {
+                // Wheel tracks and gravel shoulders widen at the switchbacks.
+                for(float s:{-2.f,2.f})
+                    ribbon(m,a,b,s-.28f,s+.28f,y+.038f,rgb(0xc19774));
+                Polygon cap;
+                for(int k=0;k<12;++k) {
+                    float t=tau*k/12;
+                    cap.push_back({b.x+w*std::sin(t),b.z+w*std::cos(t)});
+                }
+                groundPolygon(m,cap,y-.012f,pavement);
+            }
+        }
+    }
+    for(auto offset:{Point{-4.5f,-11},Point{2.8f,15},Point{-3.1f,76}}) {
+        float x=offset.x,z=offset.z;
+        ribbon(m,{x,z},{x,z+4.4f},-1.10f,1.32f,.048f,rgb(0x3c424d));
+        for(int i=0;i<4;i++)
+            ribbon(m,{x+.65f,z+1.f+i*.23f},{x+.65f,z+1.09f+i*.23f},
+                   -.32f,.32f,.058f,rgb(0x545b60));
+    }
+    // Painted grid boxes and the black/white start stripe on the launch straight.
+    for(int i=-7;i<7;++i) for(int row=0;row<2;++row)
+        ribbon(m,{float(i)+.5f,9.f+row},{float(i)+.5f,10.f+row},-.50f,.50f,.06f,
+               rgb((i+row)%2==0?0xe8e0cd:0x333746));
+    for(float z:{-14.f,-5.f,1.f}) for(float x:{-3.1f,3.1f}) {
+        ribbon(m,{x,z},{x,z+.14f},-1.10f,1.10f,.06f,rgb(0xd0cec1));
+        for(float side:{-1.f,1.f})
+            ribbon(m,{x+side*1.04f,z-1},{x+side*1.04f,z},-.065f,.065f,.06f,rgb(0xd0cec1));
+    }
+}
+
+// Brick workshops flank the central boulevard. The eastern side opens into a quarry.
+struct Building {float x,z,w,d,h; unsigned color;};
+constexpr Building buildings[]={
+    {-21,-38,18,29,6,0xb67e69},{21,-41,18,33,8,0x82918d},
+    {-21,7,18,25,6.1f,0xdb9474},{24,13,22,25,7.5f,0x769a99},
+    {-24,68,25,36,9,0xc18975},{21,75,18,40,6.5f,0xbf9779},
+    {-56,-38,23,30,8,0xb3a99a},{-55,8,22,26,13,0x95a3a3},
+    {-56,69,26,30,11,0xc8ad99},{59,-44,23,28,6.6f,0x97aaa4},
+    {58,5,21,26,9,0xc78971},{60,72,23,27,6,0x849e98},
+    {-110,6,22,32,8,0xae9b89},{-110,73,28,34,11,0x808f96},
+    {-26,147,32,23,14,0x989d9a},{-75,156,30,33,9.5f,0xcb967c},
+    {47,145,35,29,9,0xb8917a},{-38,-111,27,27,8,0xa1aaaa}
+};
+void workshop(WorldMesh& m,Building b) {
+    Vec3 c=rgb(b.color),navy=rgb(0x3e555d),sill=rgb(0xc6b5a2);
+    float x=b.x,z=b.z,w=b.w,d=b.d,h=b.h,y=groundHeight(x,z)-.03f;
+    box(m,x,y,z,w,h,d,c);
+    box(m,x,y,z,w+.08f,.48f,d+.08f,rgb(0x706f69));
+    box(m,x,y+h*.70f,z,w+.12f,.10f,d+.12f,sill);
+    box(m,x,y+h-.40f,z,w+.48f,.45f,d+.48f,navy);
+    box(m,x+w*.18f,y+h,z-d*.24f,3.8f,1.7f,3.f,rgb(0x809394));
+    for(float side:{-1.f,1.f}) {
+        float facade=x+side*(w*.5f+.026f);
+        for(float zz=z-d/2+2;zz<z+d/2-1;zz+=3.8f) {
+            float base=y+h*.50f;
+            quad(m,{facade,base,zz},{facade,base,zz+2.35f},
+                 {facade,base+1.7f,zz+2.35f},{facade,base+1.7f,zz},navy);
+            quad(m,{facade+side*.012f,base+.24f,zz+.12f},{facade+side*.012f,base+.24f,zz+1.f},
+                 {facade+side*.012f,base+1.50f,zz+1.f},{facade+side*.012f,base+1.50f,zz+.12f},rgb(0x92afb0));
+        }
+    }
+    if(b.color==0xdb9474 || b.color==0x769a99 || b.color==0xc18975) {
+        // Sawtooth skylights and corrugated roller shutters on street-facing workshops.
+        for(int i=0;i<4;i++) {
+            float zz=z-d*.42f+i*d*.21f;
+            float left=x-w*.39f,right=x+w*.39f;
+            float base=y+h+.05f,peak=base+1.15f;
+            quad(m,{left,base,zz},{right,base,zz},{right,peak,zz+1},
+                 {left,peak,zz+1},rgb(0x88a4a4));
+            quad(m,{left,peak,zz+1},{right,peak,zz+1},{right,base,zz+d*.18f},
+                 {left,base,zz+d*.18f},rgb(0x6d7f80));
+            for(float xx:{left,right}) tri(m,{xx,base,zz},{xx,peak,zz+1},
+                                          {xx,base,zz+d*.18f},navy);
+        }
+        float side=x<0?1.f:-1.f;
+        float xx=x+side*(w*.5f+.045f),zz=z+d*.19f;
+        quad(m,{xx,y,zz},{xx,y,zz+3.4f},{xx,y+2.7f,zz+3.4f},
+             {xx,y+2.7f,zz},navy);
+        for(int i=0;i<6;i++) {
+            float sy=y+.38f+i*.41f;
+            quad(m,{xx+side*.015f,sy,zz},{xx+side*.015f,sy,zz+3.4f},
+                 {xx+side*.015f,sy+.06f,zz+3.4f},{xx+side*.015f,sy+.06f,zz},sill);
+        }
+    }
+    box(m,x-w*.20f,y,z-d*.5f,4.6f,3.35f,.2f,navy);
+    for(int i=1;i<=5;i++)
+        box(m,x-w*.20f,y+.53f*i,z-d*.5f-.12f,4.45f,.055f,.025f,sill);
+    box(m,x+w*.23f,y,z-d*.5f,1.30f,2.4f,.12f,rgb(0x6d625a));
+}
+struct Trunk { float x,z,h,r; };
+const std::vector<Trunk>& pines() {
+    static const std::vector<Trunk> out=[] {
+        std::vector<Trunk> trees;
+        unsigned seed=471;
+        auto sample=[&] {seed=1664525u*seed+1013904223u; return float(seed>>8)/16777216.f;};
+        for(int i=0;i<190;++i) {
+            float x=mix(-237,230,sample()),z=mix(-237,235,sample());
+            if((x>-124 && x<100 && z>-125 && z<176) || surfaceAt(x,z)!=Surface::Grass) continue;
+            bool roadside=false;
+            for(const auto& road:roads()) for(size_t j=1;j<road.points.size();++j)
+                if(segmentDist(x,z,road.points[j-1],road.points[j])<road.halfWidth+3.f) roadside=true;
+            if(roadside) continue;
+            trees.push_back({x,z,mix(4.5f,11.f,sample()),mix(1.3f,2.4f,sample())});
+        }
+        return trees;
+    }();
+    return out;
+}
+void chimney(WorldMesh& m,float x,float z,float h) {
+    Vec3 p{x,groundHeight(x,z),z};
+    for(int i=0;i<8;i++) {
+        float a=float(i)/8,b=float(i+1)/8;
+        drum(m,p+Vec3{0,h*a,0},h/8,mix(2.6f,1.35f,a),mix(2.6f,1.35f,b),
+             rgb(i<3||i%2==1?0xae6653:0xe6d6bc));
+    }
+    drum(m,p+Vec3{0,h-.3f,0},.52f,1.58f,1.58f,rgb(0x696267));
+}
+constexpr float lampXs[]{-9.2f,9.2f};
+constexpr float lampZs[]{-57,-24,24,55,91};
+// Enamel wayfinding plates use a three-column industrial stencil.
+void sign(WorldMesh& m,float x,float y,float z,std::string_view word,Vec3 bg,float unit) {
+    constexpr std::string_view chars="CINDERQUAY>";
+    constexpr unsigned glyphs[]{
+        0b111'100'100'100'111, 0b111'010'010'010'111, 0b101'111'111'101'101,
+        0b110'101'101'101'110, 0b111'100'110'100'111, 0b110'101'110'101'101,
+        0b111'101'101'111'001, 0b101'101'101'101'111, 0b010'101'111'101'101,
+        0b101'101'010'010'010, 0b100'010'001'010'100
+    };
+    const float width=unit*(4*word.size()+1),height=7*unit;
+    box(m,x,y,z,width,height,.12f,bg);
+    float pen=x-width/2+unit;
+    for(char ch:word) {
+        auto slot=chars.find(ch);
+        if(slot!=std::string_view::npos) {
+            for(int row=0;row<5;row++) for(int col=0;col<3;col++) {
+                if(!(glyphs[slot] & (1u << (14-row*3-col)))) continue;
+                float px=pen+col*unit,py=y+(5-row)*unit;
+                quad(m,{px,py,z-.066f},{px,py+unit,z-.066f},
+                     {px+unit,py+unit,z-.066f},{px+unit,py,z-.066f},rgb(0xffe6bc));
+            }
+        }
+        pen+=4*unit;
+    }
+}
+void quarryFurniture(WorldMesh& m) {
+    auto& trail=roads().back().points;
+    for(size_t i=1;i<trail.size();++i) {
+        auto a=trail[i-1],b=trail[i];
+        float dx=b.x-a.x,dz=b.z-a.z,len=std::hypot(dx,dz);
+        for(float side:{-1.f,1.f}) {
+            float x=mix(a.x,b.x,.48f)+side*6.4f*dz/len;
+            float z=mix(a.z,b.z,.48f)-side*6.4f*dx/len;
+            float y=groundHeight(x,z);
+            box(m,x,y,z,.18f,1.14f,.18f,rgb(0xe4d5ba));
+            box(m,x,y+.82f,z,.19f,.20f,.19f,rgb(0xc15d43));
+        }
+    }
+    // Rock piles just outside the course make each crest readable at speed.
+    for(int k=0;k<52;k++) {
+        float a=k*2.39f, r=19.f+std::fmod(k*17.f,79.f);
+        float x=173+std::cos(a)*r,z=-39+std::sin(a)*r;
+        if(surfaceAt(x,z)!=Surface::Grass) continue;
+        float w=1.1f+.7f*std::sin(k*3.1f);
+        if(std::any_of(trail.begin(),trail.end(),[&](Point p){return std::hypot(x-p.x,z-p.z)<10;})) continue;
+        Vec3 base{x,groundHeight(x,z)-.1f,z};
+        drum(m,base,w*.85f,w,w*.46f,rgb(k%2?0xa78671:0x9b8071),5);
+    }
+    for(int side=0;side<4;side++) for(int k=0;k<40;k++) {
+        auto edge=[&](int i,float extra) {
+            float along=mix(-worldLimit,worldLimit,float(i)/40);
+            float radial=worldLimit+extra;
+            float x=side<2?along:(side==2?-radial:radial);
+            float z=side<2?(side==0?-radial:radial):along;
+            float y=groundHeight(x,z)-.16f;
+            if(extra>0) y+=3.8f+1.6f*std::sin(i*1.72f+side);
+            return Vec3{x,y,z};
+        };
+        Vec3 a=edge(k,0),b=edge(k+1,0),c=edge(k+1,3),d=edge(k,3);
+        quad(m,a,b,c,d,rgb(side%2?0xa48b7d:0x91857e));
+    }
+}
+void fixtures(WorldMesh& m) {
+    // Two logistics yards come up to the verge. Their paving and joints define the street edge.
+    for(float side:{-1.f,1.f}) for(auto range:{std::pair{-64.f,29.f},std::pair{47.f,100.f}}) {
+        float l=std::min(side*8.42f,side*35.f),r=std::max(side*8.42f,side*35.f);
+        quad(m,{l,.003f,range.first},{l,.003f,range.second},{r,.003f,range.second},{r,.003f,range.first},
+             rgb(0xb7af99));
+        for(float z=range.first+2;z<range.second;z+=4) {
+            ribbon(m,{side*8.42f,z},{side*13.f,z},-.028f,.028f,.012f,rgb(0x85867c));
+        }
+    }
+    for(const auto& b:buildings) workshop(m,b);
+    // Boulevard signs identify the turn into the rally stage.
+    sign(m,-10.7f,3.8f,16.3f,"CINDER",rgb(0xae543f),.17f);
+    beam(m,{-12.1f,4.8f,16.4f},{-9.0f,4.8f,16.4f},.07f,rgb(0x5c6664));
+    sign(m,10.6f,2.1f,29.8f,"QUARRY >",rgb(0x355d5e),.14f);
+    for(float x:{9.4f,11.8f}) box(m,x,0,29.91f,.1f,2.2f,.1f,rgb(0x5c6664));
+    quarryFurniture(m);
+    chimney(m,-27,146,44); chimney(m,-17,153,37);
+    for(float x:{16.f,28.f}) {
+        drum(m,{x,0,158},12,5,5,rgb(0xb7bbb4));
+        for(float h:{1.f,6.f,11.3f}) drum(m,{x,h,158},.24f,5.08f,5.08f,rgb(0x778783));
+        drum(m,{x,12,158},2.4f,5,.9f,rgb(0x839692));
+    }
+    // A tall water tank stands on four splayed legs, visible above the workshops.
+    const Vec3 steel=rgb(0x557178);
+    const float tx=40,tz=100;
+    for(float sx:{-1.f,1.f}) for(float sz:{-1.f,1.f}) {
+        beam(m,{tx+sx*3.1f,0,tz+sz*3.1f},{tx+sx*2.15f,13,tz+sz*2.15f},.17f,steel);
+        beam(m,{tx+sx*2.9f,3,tz+sz*2.9f},{tx-sx*2.4f,10,tz+sz*2.4f},.085f,steel);
+    }
+    drum(m,{tx,12,tz},2.6f,1,4.7f,rgb(0x859e9d));
+    drum(m,{tx,14.6f,tz},5.7f,4.7f,4.7f,rgb(0xb3bab1));
+    drum(m,{tx,16.9f,tz},.46f,4.74f,4.74f,rgb(0x4c8385));
+    drum(m,{tx,20.3f,tz},2.4f,5,.45f,rgb(0x587880));
+
+    for(float x:lampXs) for(float z:lampZs) {
+        float s=x<0?-1.f:1.f;
+        box(m,x,0,z,.21f,5.9f,.21f,steel);
+        beam(m,{x,5.8f,z},{x-s*1.65f,6.45f,z},.095f,steel);
+        box(m,x-s*1.70f,6.32f,z,.92f,.16f,.48f,rgb(0xf6d9a1));
+    }
+    // Striped line-side boards articulate the roadside leading into the first junction.
+    for(float z:{9.f,14.f,19.f}) {
+        box(m,-8.7f,0,z,.16f,1.17f,.18f,steel);
+        box(m,-8.7f,.73f,z,1.18f,.61f,.14f,rgb(0xf5c996));
+        quad(m,{-9.20f,.75f,z-.08f},{-8.76f,.75f,z-.08f},
+             {-8.39f,1.31f,z-.08f},{-8.83f,1.31f,z-.08f},rgb(0xd25f40));
+    }
+    // Quarry conveyor and its triangular truss frame.
+    for(float x:{153.f,164.f,175.f,186.f}) {
+        float y=groundHeight(x,-91),top=14.f+.21f*(x-153);
+        for(float z:{-93.f,-89.f}) {
+            beam(m,{x,y,z},{x,top,z},.14f,steel);
+            if(x<185) beam(m,{x,y+1,z},{x+11,top+2.3f,z},.10f,steel);
+        }
+    }
+    for(float z:{-93.f,-89.f}) beam(m,{151,13.6f,z},{188,21.4f,z},.24f,rgb(0xc38356));
+    for(auto tree:pines()) {
+        float h=tree.h,r=tree.r,y=groundHeight(tree.x,tree.z);
+        drum(m,{tree.x,y,tree.z},h*.44f,.24f,.16f,rgb(0x6a5948),5);
+        drum(m,{tree.x,y+h*.20f,tree.z},h*.56f,r,.02f,rgb(0x466759),6);
+        drum(m,{tree.x,y+h*.43f,tree.z},h*.57f,r*.76f,.02f,rgb(0x5e795e),6);
+    }
+}
+// Unlit horizon dome with layered ridgelines beyond the playable area.
+void horizon(WorldMesh& m) {
+    constexpr int n=64;
+    auto radial=[](float radius,float y,float a) {
+        return Vec3{radius*std::sin(a),y,radius*std::cos(a)};
+    };
+    constexpr float ys[]{-160,0,72,190,420,760};
+    constexpr unsigned colors[]{0xd29b93,0xf6b799,0xf5c2a0,0xadb9c4,0x6889ac,0x47678e};
+    for(int i=0;i<n;++i) {
+        float a=tau*i/n,b=tau*(i+1)/n;
+        for(int j=0;j<5;++j)
+            gradient(m,radial(720,ys[j],a),radial(720,ys[j],b),radial(720,ys[j+1],b),
+                     radial(720,ys[j+1],a),rgb(colors[j]),rgb(colors[j+1]));
+        tri(m,radial(720,760,a),radial(720,760,b),{0,770,0},rgb(colors[5]));
+    }
+    // The dusk sun sits above the smelter, behind the mountain silhouettes.
+    Vec3 sun{156,111,640};
+    for(int i=0;i<48;++i) {
+        auto edge=[&](int k) {
+            float a=tau*k/48;
+            return sun+Vec3{std::cos(a)*26,std::sin(a)*26,0};
+        };
+        tri(m,sun,edge(i),edge(i+1),rgb(0xffe6aa));
+    }
+    for(int layer=0;layer<2;layer++) {
+        int count=layer?84:72;
+        float radius=layer?389.f:510.f;
+        auto height=[&](int k) {
+            float a=tau*k/count + layer*.35f;
+            return (layer?33.f:53.f)+std::abs(std::sin(5*a+.6f))*(layer?27:40)
+                +std::cos(12*a)*11+std::sin(23*a+layer)*7;
+        };
+        for(int i=0;i<count;++i) {
+            float a=tau*i/count,b=tau*(i+1)/count;
+            gradient(m,radial(radius,-21,a),radial(radius,-21,b),radial(radius,height(i+1),b),
+                     radial(radius,height(i),a),rgb(layer?0x899490:0xc2a1a0),
+                     rgb(layer?0x9197a2:0xb39ba6));
+        }
+    }
+}
+
+void light(WorldMesh& mesh) {
+    vesper::vr::GouraudNormals smoothing;
+    const auto& normals=smoothing.build(mesh,true);
+    const Vec3 sun{-.50f,.77f,.39f};
+    for(size_t i=0;i<mesh.size();++i) {
+        const auto n=normals[i];
+        float diffuse=std::max(0.f,iron::dot(n,sun)/std::max(.0001f,iron::length(n)));
+        auto& c=mesh[i].color;
+        c={c.x*(.72f+.29f*diffuse),c.y*(.74f+.24f*diffuse),c.z*(.80f+.16f*diffuse)};
+    }
+}
+Vec3 paint(std::string_view name) {
+    constexpr std::pair<std::string_view,unsigned> palette[]{
+        {"enamel",0xf5794e},{"graphite",0x36434a},{"glass",0x629098},{"ivory",0xf1dfb8},
+        {"rubber",0x272d36},{"alloy",0xadb3af},{"tail",0xff453c},{"lamp",0xffe4a3},
+        {"plate",0xf4c472},{"denim",0x455b70},{"jacket",0xe4a95c},{"skin",0xb87e64},
+        {"glassline",0x43656c},{"reflector",0xe4dfac},{"timber",0xc89055},{"band",0x65594f}
+    };
+    for(auto [key,color]:palette) if(key==name) return rgb(color);
+    return {1,1,1};
+}
+} // namespace
+
+const std::vector<Road>& roads() {
+    static const std::vector<Road> network{
+        {{{0,-101},{0,125}},Surface::Asphalt,7.5f},
+        {{{-80,-75},{-80,110}},Surface::Asphalt,6.5f},
+        {{{85,-75},{85,110}},Surface::Asphalt,6.5f},
+        {{{-88,-75},{90,-75}},Surface::Asphalt,6.5f},
+        {{{-89,38},{91,38}},Surface::Asphalt,7.f},
+        {{{-88,110},{92,110}},Surface::Asphalt,7.f},
+        {{{90,38},{122,38},{157,56},{186,85},{209,81},{220,54},{207,30},
+           {175,10},{149,-12},{147,-31},{165,-46},{195,-58},{211,-81},
+           {206,-111},{179,-136},{146,-147},{119,-135},{105,-104},{90,-75}},
+         Surface::Gravel,5.5f}
+    };
+    return network;
+}
+float groundHeight(float x,float z) {
+    float x0=std::floor(x/grid)*grid,z0=std::floor(z/grid)*grid;
+    float dx=(x-x0)/grid,dz=(z-z0)/grid;
+    float a=elevation(x0,z0),b=elevation(x0,z0+grid);
+    float c=elevation(x0+grid,z0+grid),d=elevation(x0+grid,z0);
+    return dz>dx?a+(b-a)*dz+(c-b)*dx:a+(d-a)*dx+(c-d)*dz;
+}
+Surface surfaceAt(float x,float z) {
+    for(const auto& road:roads()) for(size_t i=1;i<road.points.size();++i)
+        if(segmentDist(x,z,road.points[i-1],road.points[i])<=road.halfWidth) return road.surface;
+    return Surface::Grass;
+}
+const std::vector<Gate>& asphaltGates() {
+    static const std::vector<Gate> gates{{0,24,0},{0,94,0},{-58,110,-pi/2},
+        {-80,51,pi},{-80,-56,pi},{-23,-75,pi/2},{0,10,0}};
+    return gates;
+}
+const std::vector<Gate>& gravelGates() {
+    static const std::vector<Gate> gates=[] {
+        std::vector<Gate> markers;
+        const auto& path=roads().back().points;
+        for(int end:{1,3,5,7,9,11,13,15,17,18}) {
+            auto a=path[end-1],b=path[end];
+            float t=end==1?.34f:.65f;
+            markers.push_back({mix(a.x,b.x,t),mix(a.z,b.z,t),std::atan2(b.x-a.x,b.z-a.z)});
+        }
+        return markers;
+    }();
+    return gates;
+}
+const std::vector<WorldBox>& colliders() {
+    static const auto list=[] {
+        std::vector<WorldBox> boxes;
+        auto add=[&](float x,float z,float rx,float rz) {
+            boxes.push_back({x-rx,z-rz,x+rx,z+rz});
+        };
+        for(const auto& b:buildings) add(b.x,b.z,b.w/2,b.d/2);
+        for(float x:{16.f,28.f}) add(x,158,4.5f,4.5f);
+        for(float sx:{-3.1f,3.1f}) for(float sz:{-3.1f,3.1f}) add(40+sx,100+sz,.23f,.23f);
+        for(float x:lampXs) for(float z:lampZs) add(x,z,.12f,.12f);
+        for(float x:{153.f,164.f,175.f,186.f}) for(float z:{-93.f,-89.f}) add(x,z,.17f,.17f);
+        for(auto tree:pines()) add(tree.x,tree.z,.24f,.24f);
+        return boxes;
+    }();
+    return list;
+}
+WorldMesh staticWorld() {
+    WorldMesh mesh;
+    mesh.reserve(95000);
+    terrain(mesh);
+    roadsMesh(mesh);
+    fixtures(mesh);
+    light(mesh);
+    horizon(mesh);
+    return mesh;
+}
+ActorModels::ActorModels(const std::filesystem::path& dir) {
+    constexpr const char* names[]{"rally.md3","marshal.md3","cargo.md3"};
+    for(size_t k=0;k<models_.size();++k) {
+        vesper::md3::Model model(dir/names[k]);
+        auto read=[&](float frame) {
+            WorldMesh mesh;
+            for(size_t i=0;i<model.surfaces().size();++i) {
+                const auto& s=model.surfaces()[i];
+                auto pose=model.sample(i,frame);
+                Vec3 color=paint(s.name);
+                for(const auto& face:s.triangles) for(auto v:face) {
+                    auto p=pose.positions[v];
+                    mesh.push_back({{p[0],p[1],p[2]},color});
+                }
+            }
+            light(mesh);
+            return mesh;
+        };
+        models_[k].first=read(0);
+        if(model.frameCount()>1) models_[k].last=read(float(model.frameCount()-1));
+    }
+}
+void ActorModels::append(WorldMesh& out,ModelKind kind,Vec3 pos,float yaw,float pitch,
+                         float roll,Vec3 tint,float pose) const {
+    const auto& frames=models_[size_t(kind)];
+    float cy=std::cos(yaw),sy=std::sin(yaw),cp=std::cos(pitch),sp=std::sin(pitch);
+    float cr=std::cos(roll),sr=std::sin(roll);
+    pose=clamp01(pose);
+    for(size_t i=0;i<frames.first.size();++i) {
+        const auto& v=frames.first[i];
+        Vec3 p=frames.last.empty()?v.position:mix(v.position,frames.last[i].position,pose);
+        float x=cr*p.x-sr*p.y,y=sr*p.x+cr*p.y;
+        float z=cp*p.z-sp*y;
+        out.push_back({pos+Vec3{cy*x+sy*z,cp*y+sp*p.z,-sy*x+cy*z},
+                       {v.color.x*tint.x,v.color.y*tint.y,v.color.z*tint.z}});
+    }
+}
+} // namespace fz

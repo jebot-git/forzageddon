@@ -1,0 +1,243 @@
+#include "desktop_xr.hpp"
+#include "xr64.hpp"
+
+#include <iostream>
+#include <stdexcept>
+
+#if XR64_HAS_XR
+#include "audio.hpp"
+#include "mesh_renderer.hpp"
+#include "wheel.hpp"
+#include "xr.hpp"
+#include "xr_view.hpp"
+#include <SDL.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+
+namespace fz {
+namespace {
+using Clock = std::chrono::steady_clock;
+
+struct Mirror {
+    SDL_Window* window{};
+    SDL_GLContext context{};
+    bool video{};
+
+    void open() {
+        if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) throw std::runtime_error(SDL_GetError());
+        video = true;
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+        window = SDL_CreateWindow("Forzageddon | OpenXR stereo mirror",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
+                                  1080,540,SDL_WINDOW_OPENGL|SDL_WINDOW_HIDDEN|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_RESIZABLE);
+        if (!window) throw std::runtime_error(SDL_GetError());
+        context = SDL_GL_CreateContext(window);
+        if (!context) throw std::runtime_error(SDL_GetError());
+        SDL_GL_SetSwapInterval(0); // xrWaitFrame already paces the headset.
+    }
+    ~Mirror() {
+        if (context) SDL_GL_DeleteContext(context);
+        if (window) SDL_DestroyWindow(window);
+        if (video) SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    }
+};
+
+struct Geometry {
+    iron::MeshRenderer draw;
+    iron::MeshRenderer::GpuMesh terrain, actors;
+    explicit Geometry(const Scene& scene) : terrain(draw.upload(scene.environment())) {}
+    ~Geometry() { draw.release(actors); draw.release(terrain); }
+
+    void update(const iron::WorldMesh& mesh) {
+        if (!actors.vao) {
+            actors = draw.upload(mesh);
+            return;
+        }
+        // Both eyes share the posed actor/HUD triangles for this display time.
+        glBindBuffer(GL_ARRAY_BUFFER,actors.vbo);
+        glBufferData(GL_ARRAY_BUFFER,GLsizeiptr(mesh.size()*sizeof(iron::WorldVertex)),mesh.data(),GL_STREAM_DRAW);
+        actors.count = GLsizei(mesh.size());
+    }
+
+    void eye(const avp::Matrix& projection, int width, int height) {
+        glViewport(0,0,width,height);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_CULL_FACE);
+        glClearColor(.55f,.70f,.77f,1);
+        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        iron::MeshFrame frame;
+        frame.viewProjection = projection;
+        draw.draw(terrain,frame);
+        draw.draw(actors,frame);
+    }
+};
+
+float axis(float value) {
+    constexpr float dead = .12f;
+    return std::copysign(std::clamp((std::abs(value)-dead)/(1.f-dead),0.f,1.f),value);
+}
+
+Mode nextMode(Mode mode) {
+    switch (mode) {
+    case Mode::Roam: return Mode::Circuit;
+    case Mode::Circuit: return Mode::Rally;
+    case Mode::Rally: return Mode::Junction;
+    default: return Mode::Roam;
+    }
+}
+
+int unavailable(bool strict, const std::string& reason) {
+    if (strict) throw std::runtime_error("OpenXR: "+reason);
+    std::cerr << "OpenXR unavailable (" << reason << "). Opening desktop mode.\n";
+    return -1;
+}
+}
+
+int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int frameLimit) {
+    Mirror mirror;
+    avp::XR headset;
+    try {
+        mirror.open();
+        headset.initialize(mirror.window);
+    } catch (const std::exception& e) {
+        return unavailable(strict,e.what());
+    }
+    SDL_ShowWindow(mirror.window);
+    std::cout << "Forzageddon stereo | " << headset.description() << '\n';
+    Scene scene(assets);
+    Geometry geometry(scene);
+    Game game;
+    game.start(mode);
+    Wheel wheel;
+    DriveAudio audio;
+    HudOptions hud{.vr=true};
+    SeatedView seat;
+    avp::Tracking previous{};
+    constexpr double tick = 1./120;
+    double accumulator = 0;
+    XrTime lastDisplayTime = 0;
+    const auto start = Clock::now();
+    int presented = 0;
+    bool centerRequested = false;
+    bool closing = false;
+    auto restart = [&](Mode m) { game.start(m); hud.help=false; accumulator=0; };
+    while (!closing && (!frameLimit || presented < frameLimit)) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_QUIT || (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE))
+                closing = true;
+            if (event.type != SDL_KEYDOWN || event.key.repeat) continue;
+            switch (event.key.keysym.scancode) {
+            case SDL_SCANCODE_ESCAPE: if (hud.help) hud.help=false; else closing=true; break;
+            case SDL_SCANCODE_H: hud.help=!hud.help; break;
+            case SDL_SCANCODE_TAB: hud.showScores=!hud.showScores; break;
+            case SDL_SCANCODE_C: centerRequested=true; break;
+            case SDL_SCANCODE_1: restart(Mode::Circuit); break;
+            case SDL_SCANCODE_2: restart(Mode::Rally); break;
+            case SDL_SCANCODE_3: restart(Mode::Junction); break;
+            case SDL_SCANCODE_F: restart(Mode::Roam); break;
+            case SDL_SCANCODE_RETURN: restart(game.mode); break;
+            case SDL_SCANCODE_R: if (!hud.help) game.recover(); break;
+            default: break;
+            }
+        }
+        if (closing) break;
+        bool running = false;
+        try {
+            running = headset.beginFrame();
+        } catch (const std::exception& e) {
+            if (!presented) return unavailable(strict,e.what());
+            throw;
+        }
+        if (!running) {
+            if (!presented) return unavailable(strict,"session ended before the first stereo frame");
+            break;
+        }
+        const auto& tracking = headset.tracking();
+        const auto timing = headset.frameTiming();
+        const bool active = headset.focused() && tracking.headValid;
+        if (active) {
+            if (tracking.menu && !previous.menu) hud.help=!hud.help;
+            if (tracking.facePrimary[0] && !previous.facePrimary[0]) restart(nextMode(game.mode));
+            if (tracking.faceSecondary[0] && !previous.faceSecondary[0] && !hud.help) game.recover();
+            if (tracking.inventory && !previous.inventory) restart(game.mode);
+            centerRequested |= tracking.recenter && !previous.recenter;
+        }
+        if (tracking.headValid && (!seat.ready() || centerRequested)) {
+            seat.recenter(headset.headPose());
+            centerRequested=false;
+        }
+        Controls input{};
+        if (active) {
+            const Uint8* keys=SDL_GetKeyboardState(nullptr);
+            input.steer = float(keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT])
+                        - float(keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]);
+            input.throttle = keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP] || tracking.triggerHeld[1];
+            input.brake = keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN] || tracking.triggerHeld[0];
+            float pedal = axis(tracking.turn.y);
+            input.throttle = std::max(input.throttle,pedal);
+            input.brake = std::max(input.brake,-pedal);
+            if (!input.steer) input.steer = axis(tracking.move.x);
+            input.handbrake = keys[SDL_SCANCODE_SPACE] || tracking.facePrimary[1];
+            input.boost = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT] || tracking.faceSecondary[1];
+        }
+        input = mergeControls(input,wheel.sample(active));
+        const auto buttons = wheel.commands();
+        if (buttons.guide) hud.help=!hud.help;
+        if (buttons.cycle) restart(nextMode(game.mode));
+        if (buttons.restart) restart(game.mode);
+        if (buttons.recover && !hud.help) game.recover();
+        if (buttons.recenter && tracking.headValid) seat.recenter(headset.headPose());
+        int crashes=game.mayhem.score.crashes;
+        if (active && !hud.help && lastDisplayTime) {
+            accumulator += std::clamp(double(timing.predictedDisplayTime-lastDisplayTime)*1.e-9,0.,.125);
+            while (accumulator >= tick) {
+                game.step(input,float(tick));
+                accumulator -= tick;
+            }
+        } else {
+            accumulator=0;
+        }
+        previous=tracking;
+        lastDisplayTime=timing.predictedDisplayTime;
+        if (game.mayhem.score.crashes > crashes) headset.haptic(.4f,65);
+        bool driving = active && !hud.help;
+        audio.update(std::hypot(game.car.vx,game.car.vz),driving?input.throttle:0,
+                     driving?game.car.wheelspin:0,driving && game.boosting,game.mayhem.score.crashes,game.mayhem.score.kills);
+        const auto cockpit=seatCamera(game);
+        if (tracking.headValid) geometry.update(scene.build(cockpit,game,hud));
+        int eyes = 0;
+        try {
+            headset.endFrame([&](const XrView& view,int,int width,int height) {
+                geometry.eye(seat.projection(cockpit,view),width,height);
+                ++eyes;
+            },true);
+        } catch (const std::exception& e) {
+            if (!presented) return unavailable(strict,e.what());
+            throw;
+        }
+        if (eyes == 2) {
+            SDL_GL_SwapWindow(mirror.window);
+            ++presented;
+        } else if (!presented && Clock::now()-start > std::chrono::seconds(10)) {
+            return unavailable(strict,"runtime supplied no tracked stereo views within ten seconds");
+        } else if (!timing.predictedDisplayTime) {
+            SDL_Delay(8); // Session startup and standby do not call xrWaitFrame.
+        }
+    }
+    return 0;
+}
+}
+#else
+namespace fz {
+int playOpenXR(const std::filesystem::path&, Mode, bool strict, int) {
+    if (strict) throw std::runtime_error("This build of XR64 lacks OpenXR support");
+    return -1;
+}
+}
+#endif

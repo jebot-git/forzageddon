@@ -1,0 +1,561 @@
+// Native Quest presenter for the shared XR64 game world.
+#ifndef XR_USE_PLATFORM_ANDROID
+#define XR_USE_PLATFORM_ANDROID
+#endif
+#ifndef XR_USE_GRAPHICS_API_OPENGL_ES
+#define XR_USE_GRAPHICS_API_OPENGL_ES
+#endif
+#include <jni.h>
+#include <android/asset_manager.h>
+#include <android/log.h>
+#include <android_native_app_glue.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+
+#include "mesh_renderer.hpp"
+#include "quest_audio.hpp"
+#include "quest_wheel.hpp"
+#include "render.hpp"
+#include "xr_view.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+constexpr auto stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+constexpr const char* logTag = "Forzageddon";
+void check(XrResult result,const char* operation) {
+    if(XR_FAILED(result))
+        throw std::runtime_error(std::string(operation)+" returned OpenXR "+std::to_string(result));
+}
+#define XR_CALL(expr) check((expr), #expr)
+
+template<class Function>
+Function extension(XrInstance instance,const char* name) {
+    PFN_xrVoidFunction address{};
+    check(xrGetInstanceProcAddr(instance,name,&address),name);
+    if(!address) throw std::runtime_error(std::string("OpenXR missing ")+name);
+    return reinterpret_cast<Function>(address);
+}
+
+std::filesystem::path copyAssets(ANativeActivity* activity) {
+    const auto root=std::filesystem::path(activity->internalDataPath)/"assets";
+    std::filesystem::create_directories(root/"type");
+    for(const char* item:{"rally.md3","marshal.md3","cargo.md3","type/display.fzm","type/instrument.fzm"}) {
+        using Asset=std::unique_ptr<AAsset,decltype(&AAsset_close)>;
+        Asset asset(AAssetManager_open(activity->assetManager,item,AASSET_MODE_STREAMING),AAsset_close);
+        if(!asset) throw std::runtime_error(std::string("Missing APK asset ")+item);
+        std::ofstream out(root/item,std::ios::binary|std::ios::trunc);
+        std::array<char,16384> data{};
+        int n{};
+        while((n=AAsset_read(asset.get(),data.data(),data.size()))>0) out.write(data.data(),n);
+        out.close();
+        if(n<0||!out) throw std::runtime_error(std::string("Could not extract ")+item);
+    }
+    return root;
+}
+
+class Graphics {
+public:
+    EGLDisplay display{EGL_NO_DISPLAY};
+    EGLConfig config{};
+    EGLContext context{EGL_NO_CONTEXT};
+    EGLSurface surface{EGL_NO_SURFACE};
+    GLuint framebuffer{};
+    std::unique_ptr<iron::MeshRenderer> renderer;
+    iron::MeshRenderer::GpuMesh environment{},actors{};
+
+    void open(const XrGraphicsRequirementsOpenGLESKHR& requirements,const iron::WorldMesh& world) {
+        display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
+        if(display==EGL_NO_DISPLAY||!eglInitialize(display,nullptr,nullptr)||!eglBindAPI(EGL_OPENGL_ES_API))
+            throw std::runtime_error("Cannot initialize EGL");
+        constexpr EGLint attributes[]{EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT_KHR,EGL_SURFACE_TYPE,EGL_WINDOW_BIT|EGL_PBUFFER_BIT,
+            EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
+        EGLint configs{};
+        if(!eglChooseConfig(display,attributes,&config,1,&configs)||configs<1)
+            throw std::runtime_error("Cannot choose an OpenGL ES 3 EGLConfig");
+        constexpr EGLint ctx[]{EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
+        context=eglCreateContext(display,config,EGL_NO_CONTEXT,ctx);
+        constexpr EGLint size[]{EGL_WIDTH,16,EGL_HEIGHT,16,EGL_NONE};
+        surface=eglCreatePbufferSurface(display,config,size);
+        if(context==EGL_NO_CONTEXT||surface==EGL_NO_SURFACE||!eglMakeCurrent(display,surface,surface,context))
+            throw std::runtime_error("Cannot bind the OpenGL ES 3 context");
+        GLint major{},minor{};
+        glGetIntegerv(GL_MAJOR_VERSION,&major);
+        glGetIntegerv(GL_MINOR_VERSION,&minor);
+        if(XR_MAKE_VERSION(major,minor,0)<requirements.minApiVersionSupported)
+            throw std::runtime_error("OpenGL ES version below the headset runtime minimum");
+        renderer=std::make_unique<iron::MeshRenderer>();
+        environment=renderer->upload(world);
+        glGenFramebuffers(1,&framebuffer);
+        glEnable(GL_DEPTH_TEST);
+    }
+    ~Graphics() {
+        if(renderer) {
+            renderer->release(actors);
+            renderer->release(environment);
+            renderer.reset();
+            glDeleteFramebuffers(1,&framebuffer);
+        }
+        if(display!=EGL_NO_DISPLAY) {
+            eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+            if(surface!=EGL_NO_SURFACE) eglDestroySurface(display,surface);
+            if(context!=EGL_NO_CONTEXT) eglDestroyContext(display,context);
+            eglTerminate(display);
+        }
+    }
+    void update(const iron::WorldMesh& mesh) {
+        if(!actors.vao) {
+            actors=renderer->upload(mesh);
+            return;
+        }
+        // Keep XR64's VAO layout and stream a single posed mesh for both eyes.
+        glBindBuffer(GL_ARRAY_BUFFER,actors.vbo);
+        glBufferData(GL_ARRAY_BUFFER,static_cast<GLsizeiptr>(mesh.size()*sizeof(iron::WorldVertex)),
+                     mesh.data(),GL_STREAM_DRAW);
+        actors.count=static_cast<GLsizei>(mesh.size());
+    }
+    void draw(GLuint color,GLuint depth,int width,int height,const avp::Matrix& projection) {
+        glBindFramebuffer(GL_FRAMEBUFFER,framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,color,0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depth);
+        if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)
+            throw std::runtime_error("Incomplete eye framebuffer");
+        glViewport(0,0,width,height);
+        glClearColor(.18f,.24f,.27f,1);
+        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        iron::MeshFrame frame;
+        frame.viewProjection=projection;
+        renderer->draw(environment,frame);
+        renderer->draw(actors,frame);
+        const GLenum unused=GL_DEPTH_ATTACHMENT;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER,1,&unused);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,0,0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,0);
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
+        glFlush();
+    }
+};
+
+struct Buttons {
+    fz::Controls car;
+    bool cycle{},recover{},menu{},recenter{},restart{};
+};
+class Touch {
+    XrActionSet actions{};
+    XrAction steer{},pedals{},throttle{},brake{},handbrake{},boost{},cycle{},recover{},menu{},recenter{},restart{};
+    XrSession session{};
+    bool boolean(XrAction action,bool press) const {
+        XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
+        info.action=action;
+        XrActionStateBoolean state{XR_TYPE_ACTION_STATE_BOOLEAN};
+        XR_CALL(xrGetActionStateBoolean(session,&info,&state));
+        return state.isActive&&state.currentState&&(!press||state.changedSinceLastSync);
+    }
+    float axis(XrAction action) const {
+        XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
+        info.action=action;
+        XrActionStateFloat state{XR_TYPE_ACTION_STATE_FLOAT};
+        XR_CALL(xrGetActionStateFloat(session,&info,&state));
+        return state.isActive?state.currentState:0.f;
+    }
+public:
+    void open(XrInstance instance,XrSession xrSession) {
+        session=xrSession;
+        XrActionSetCreateInfo create{XR_TYPE_ACTION_SET_CREATE_INFO};
+        std::snprintf(create.actionSetName,sizeof create.actionSetName,"drive");
+        std::snprintf(create.localizedActionSetName,sizeof create.localizedActionSetName,"Driving");
+        XR_CALL(xrCreateActionSet(instance,&create,&actions));
+        std::vector<XrActionSuggestedBinding> bindings;
+        auto path=[&](const char* name) {
+            XrPath id{};
+            XR_CALL(xrStringToPath(instance,name,&id));
+            return id;
+        };
+        auto bind=[&](XrAction& action,XrActionType type,const char* name,const char* title,const char* source) {
+            XrActionCreateInfo info{XR_TYPE_ACTION_CREATE_INFO};
+            info.actionType=type;
+            std::snprintf(info.actionName,sizeof info.actionName,"%s",name);
+            std::snprintf(info.localizedActionName,sizeof info.localizedActionName,"%s",title);
+            XR_CALL(xrCreateAction(actions,&info,&action));
+            bindings.push_back({action,path(source)});
+        };
+        const auto analog=XR_ACTION_TYPE_FLOAT_INPUT,button=XR_ACTION_TYPE_BOOLEAN_INPUT;
+        bind(steer,analog,"steer","Steering","/user/hand/left/input/thumbstick/x");
+        bind(pedals,analog,"pedals","Combined pedals","/user/hand/right/input/thumbstick/y");
+        bind(throttle,analog,"throttle","Accelerator","/user/hand/right/input/trigger/value");
+        bind(brake,analog,"brake","Brake and reverse","/user/hand/left/input/trigger/value");
+        bind(handbrake,button,"handbrake","Handbrake","/user/hand/right/input/a/click");
+        bind(boost,button,"boost","Boost","/user/hand/right/input/b/click");
+        bind(cycle,button,"cycle","Next event","/user/hand/left/input/x/click");
+        bind(recover,button,"recover","Recover car","/user/hand/left/input/y/click");
+        bind(menu,button,"menu","Pause and controls","/user/hand/left/input/menu/click");
+        bind(recenter,button,"recenter","Recenter seat","/user/hand/left/input/thumbstick/click");
+        bind(restart,button,"restart","Restart event","/user/hand/right/input/thumbstick/click");
+        XrInteractionProfileSuggestedBinding suggest{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+        suggest.interactionProfile=path("/interaction_profiles/oculus/touch_controller");
+        suggest.countSuggestedBindings=static_cast<uint32_t>(bindings.size());
+        suggest.suggestedBindings=bindings.data();
+        XR_CALL(xrSuggestInteractionProfileBindings(instance,&suggest));
+        XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
+        attach.countActionSets=1;
+        attach.actionSets=&actions;
+        XR_CALL(xrAttachSessionActionSets(session,&attach));
+    }
+    Buttons sample() const {
+        XrActiveActionSet active{actions,XR_NULL_PATH};
+        XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
+        sync.countActiveActionSets=1;
+        sync.activeActionSets=&active;
+        auto result=xrSyncActions(session,&sync);
+        if(result==XR_SESSION_NOT_FOCUSED) return {};
+        check(result,"xrSyncActions");
+        Buttons b;
+        auto stick=[](float v) { float m=std::max(0.f,(std::abs(v)-.10f)/.90f); return std::copysign(m,v); };
+        b.car.steer=stick(axis(steer));
+        float alt=stick(axis(pedals));
+        b.car.throttle=std::max(axis(throttle),alt);
+        b.car.brake=std::max(axis(brake),-alt);
+        b.car.handbrake=boolean(handbrake,false);
+        b.car.boost=boolean(boost,false);
+        b.cycle=boolean(cycle,true); b.recover=boolean(recover,true); b.menu=boolean(menu,true);
+        b.recenter=boolean(recenter,true); b.restart=boolean(restart,true);
+        return b;
+    }
+    void close() {
+        if(actions) xrDestroyActionSet(actions);
+        actions=XR_NULL_HANDLE;
+    }
+};
+
+struct Eye {
+    XrSwapchain chain{};
+    int32_t width{},height{};
+    GLuint depth{};
+    std::vector<XrSwapchainImageOpenGLESKHR> images;
+};
+
+class Quest {
+    android_app* app;
+    fz::QuestWheel wheel;
+    fz::Game game;
+    fz::QuestAudio audio;
+    fz::Scene scene;
+    Graphics graphics;
+    Touch touch;
+    fz::SeatedView seat;
+    XrInstance instance{};
+    XrSystemId system{};
+    XrSession session{};
+    XrSpace local{},head{};
+    XrSessionState state{XR_SESSION_STATE_UNKNOWN};
+    bool resumed{},windowFocused{true},running{},quit{},help{},recenterRequested{true};
+    bool touchNeedsNeutral{true};
+    XrTime lastTime{},spaceChange{};
+    double remainder{};
+    std::array<Eye,2> eyes{};
+
+    void quiet() {
+        wheel.clear();
+        touchNeedsNeutral=true;
+        audio.update(game,{},false);
+        lastTime=0;
+        remainder=0;
+    }
+    void command(int32_t cmd) {
+        if(cmd==APP_CMD_RESUME) resumed=true;
+        if(cmd==APP_CMD_PAUSE||cmd==APP_CMD_STOP) {resumed=false;quiet();}
+        if(cmd==APP_CMD_GAINED_FOCUS) windowFocused=true;
+        if(cmd==APP_CMD_LOST_FOCUS) {windowFocused=false;quiet();}
+    }
+    void androidEvents(int timeout) {
+        android_poll_source* source{};
+        for(;;) {
+            int fd{},events{};
+            int result=ALooper_pollOnce(timeout,&fd,&events,reinterpret_cast<void**>(&source));
+            if(result==ALOOPER_POLL_ERROR) throw std::runtime_error("Android event loop failed");
+            if(result<0) return;
+            if(source) source->process(app,source);
+            if(app->destroyRequested) return;
+            timeout=0;
+        }
+    }
+    void initialize() {
+        auto loader=extension<PFN_xrInitializeLoaderKHR>(XR_NULL_HANDLE,"xrInitializeLoaderKHR");
+        XrLoaderInitInfoAndroidKHR androidLoader{XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR};
+        androidLoader.applicationVM=app->activity->vm;
+        androidLoader.applicationContext=app->activity->clazz;
+        XR_CALL(loader(reinterpret_cast<XrLoaderInitInfoBaseHeaderKHR*>(&androidLoader)));
+
+        XrInstanceCreateInfoAndroidKHR androidInfo{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
+        androidInfo.applicationVM=app->activity->vm;
+        androidInfo.applicationActivity=app->activity->clazz;
+        const char* extensions[]{XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME};
+        XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
+        create.next=&androidInfo;
+        std::snprintf(create.applicationInfo.applicationName,XR_MAX_APPLICATION_NAME_SIZE,"Forzageddon");
+        std::snprintf(create.applicationInfo.engineName,XR_MAX_ENGINE_NAME_SIZE,"XR64");
+        create.applicationInfo.applicationVersion=1;
+        create.applicationInfo.engineVersion=1;
+        create.applicationInfo.apiVersion=XR_MAKE_VERSION(1,0,0);
+        create.enabledExtensionCount=2;
+        create.enabledExtensionNames=extensions;
+        XR_CALL(xrCreateInstance(&create,&instance));
+        XrSystemGetInfo info{XR_TYPE_SYSTEM_GET_INFO};
+        info.formFactor=XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+        XR_CALL(xrGetSystem(instance,&info,&system));
+        XrGraphicsRequirementsOpenGLESKHR req{XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_ES_KHR};
+        auto requirements=extension<PFN_xrGetOpenGLESGraphicsRequirementsKHR>(instance,"xrGetOpenGLESGraphicsRequirementsKHR");
+        XR_CALL(requirements(instance,system,&req));
+        graphics.open(req,scene.environment());
+        XrGraphicsBindingOpenGLESAndroidKHR binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR};
+        binding.display=graphics.display; binding.config=graphics.config; binding.context=graphics.context;
+        XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO};
+        sessionInfo.next=&binding;
+        sessionInfo.systemId=system;
+        XR_CALL(xrCreateSession(instance,&sessionInfo,&session));
+        XrReferenceSpaceCreateInfo space{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+        space.poseInReferenceSpace.orientation.w=1;
+        space.referenceSpaceType=XR_REFERENCE_SPACE_TYPE_LOCAL;
+        XR_CALL(xrCreateReferenceSpace(session,&space,&local));
+        space.referenceSpaceType=XR_REFERENCE_SPACE_TYPE_VIEW;
+        XR_CALL(xrCreateReferenceSpace(session,&space,&head));
+        touch.open(instance,session);
+        createEyes();
+        __android_log_print(ANDROID_LOG_INFO,logTag,"XR64 Quest stereo initialized, eyes %d x %d",eyes[0].width,eyes[0].height);
+    }
+    void createEyes() {
+        uint32_t count{};
+        XR_CALL(xrEnumerateSwapchainFormats(session,0,&count,nullptr));
+        std::vector<int64_t> formats(count);
+        XR_CALL(xrEnumerateSwapchainFormats(session,count,&count,formats.data()));
+        int64_t format{};
+        for(int64_t suggestion:{GL_RGBA8,GL_SRGB8_ALPHA8}) {
+            if(std::find(formats.begin(),formats.end(),suggestion)!=formats.end()) {
+                format=suggestion;
+                break;
+            }
+        }
+        if(!format) throw std::runtime_error("Headset has no RGBA8 eye swapchain format");
+        XR_CALL(xrEnumerateViewConfigurationViews(instance,system,stereo,0,&count,nullptr));
+        if(count!=2) throw std::runtime_error("Quest requires two primary stereo views");
+        std::array<XrViewConfigurationView,2> config;
+        config.fill({XR_TYPE_VIEW_CONFIGURATION_VIEW});
+        XR_CALL(xrEnumerateViewConfigurationViews(instance,system,stereo,2,&count,config.data()));
+        for(size_t i=0;i<eyes.size();i++) {
+            Eye& eye=eyes[i];
+            eye.width=static_cast<int32_t>(config[i].recommendedImageRectWidth);
+            eye.height=static_cast<int32_t>(config[i].recommendedImageRectHeight);
+            XrSwapchainCreateInfo sc{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+            sc.usageFlags=XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT|XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+            sc.format=format; sc.width=eye.width; sc.height=eye.height;
+            sc.sampleCount=sc.faceCount=sc.arraySize=sc.mipCount=1;
+            XR_CALL(xrCreateSwapchain(session,&sc,&eye.chain));
+            XR_CALL(xrEnumerateSwapchainImages(eye.chain,0,&count,nullptr));
+            eye.images.resize(count,{XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+            XR_CALL(xrEnumerateSwapchainImages(eye.chain,count,&count,
+                reinterpret_cast<XrSwapchainImageBaseHeader*>(eye.images.data())));
+            glGenRenderbuffers(1,&eye.depth);
+            glBindRenderbuffer(GL_RENDERBUFFER,eye.depth);
+            glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,eye.width,eye.height);
+        }
+    }
+    void xrEvents() {
+        XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
+        for(;;) {
+            XrResult result=xrPollEvent(instance,&event);
+            if(result==XR_EVENT_UNAVAILABLE) return;
+            check(result,"xrPollEvent");
+            if(event.type==XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {quit=true;return;}
+            if(event.type==XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+                auto& change=reinterpret_cast<const XrEventDataReferenceSpaceChangePending&>(event);
+                if(change.referenceSpaceType==XR_REFERENCE_SPACE_TYPE_LOCAL) spaceChange=change.changeTime;
+            }
+            if(event.type==XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
+                auto& change=reinterpret_cast<const XrEventDataSessionStateChanged&>(event);
+                state=change.state;
+                if(state==XR_SESSION_STATE_READY) {
+                    XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO};
+                    begin.primaryViewConfigurationType=stereo;
+                    XR_CALL(xrBeginSession(session,&begin));
+                    running=true;
+                } else if(state==XR_SESSION_STATE_STOPPING) {
+                    quiet();
+                    XR_CALL(xrEndSession(session));
+                    running=false;
+                } else if(state==XR_SESSION_STATE_EXITING||state==XR_SESSION_STATE_LOSS_PENDING) {
+                    quit=true;
+                    return;
+                } else if(state!=XR_SESSION_STATE_FOCUSED) quiet();
+            }
+            event={XR_TYPE_EVENT_DATA_BUFFER};
+        }
+    }
+    void advance(XrTime time) {
+        const bool focused=resumed&&windowFocused&&state==XR_SESSION_STATE_FOCUSED;
+        Buttons input{};
+        if(focused) {
+            input=touch.sample();
+            if(touchNeedsNeutral) {
+                if(input.car.throttle<.12f&&input.car.brake<.12f&&!input.car.handbrake&&!input.car.boost)
+                    touchNeedsNeutral=false;
+                input={};
+            }
+            wheel.poll();
+            input.car=fz::mergeControls(input.car,wheel.controls());
+            auto buttons=wheel.commands();
+            input.cycle|=buttons.cycle;
+            input.recover|=buttons.recover;
+            input.recenter|=buttons.recenter;
+            input.restart|=buttons.restart;
+            input.menu|=buttons.guide;
+            if(input.menu) help=!help;
+            if(input.recenter) recenterRequested=true;
+            if(!help) {
+                if(input.cycle) game.start(static_cast<fz::Mode>((int(game.mode)+1)%4));
+                else if(input.restart) game.start(game.mode);
+                else if(input.recover) game.recover();
+            }
+        }
+        constexpr double step=1./120.;
+        if(focused&&!help&&lastTime) {
+            remainder+=std::clamp(double(time-lastTime)*1.e-9,0.,.10);
+            while(remainder>=step) { game.step(input.car,static_cast<float>(step)); remainder-=step; }
+        } else remainder=0;
+        lastTime=focused&&!help?time:0;
+        audio.update(game,input.car,focused&&!help);
+    }
+    bool project(XrTime time,std::array<XrCompositionLayerProjectionView,2>& layers) {
+        XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
+        locate.viewConfigurationType=stereo; locate.displayTime=time; locate.space=local;
+        XrViewState validity{XR_TYPE_VIEW_STATE};
+        std::array<XrView,2> views;
+        views.fill({XR_TYPE_VIEW});
+        uint32_t count{};
+        XR_CALL(xrLocateViews(session,&locate,&validity,2,&count,views.data()));
+        constexpr auto valid=XR_VIEW_STATE_ORIENTATION_VALID_BIT|XR_VIEW_STATE_POSITION_VALID_BIT;
+        if(count!=2||(validity.viewStateFlags&valid)!=valid) {
+            quiet();
+            return false;
+        }
+        advance(time);
+        if(spaceChange&&time>=spaceChange) {recenterRequested=true;spaceChange=0;}
+        if(!seat.ready()||recenterRequested) {
+            XrSpaceLocation center{XR_TYPE_SPACE_LOCATION};
+            XR_CALL(xrLocateSpace(head,local,time,&center));
+            constexpr auto tracked=XR_SPACE_LOCATION_ORIENTATION_VALID_BIT|XR_SPACE_LOCATION_POSITION_VALID_BIT;
+            if((center.locationFlags&tracked)!=tracked) return false;
+            seat.recenter(center.pose);
+            recenterRequested=false;
+        }
+        auto camera=fz::seatCamera(game);
+        graphics.update(scene.build(camera,game,{help,false,true}));
+        for(size_t i=0;i<eyes.size();i++) {
+            const auto& eye=eyes[i];
+            uint32_t index{};
+            XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+            XR_CALL(xrAcquireSwapchainImage(eye.chain,&acq,&index));
+            XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+            wait.timeout=XR_INFINITE_DURATION;
+            XR_CALL(xrWaitSwapchainImage(eye.chain,&wait));
+            XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            try {
+                graphics.draw(eye.images.at(index).image,eye.depth,eye.width,eye.height,seat.projection(camera,views[i]));
+            } catch(...) {
+                xrReleaseSwapchainImage(eye.chain,&release);
+                throw;
+            }
+            XR_CALL(xrReleaseSwapchainImage(eye.chain,&release));
+            layers[i]={XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+            layers[i].pose=views[i].pose;
+            layers[i].fov=views[i].fov;
+            layers[i].subImage.swapchain=eye.chain;
+            layers[i].subImage.imageRect.extent={eye.width,eye.height};
+        }
+        return true;
+    }
+    void frame() {
+        XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
+        XrFrameState frame{XR_TYPE_FRAME_STATE};
+        XR_CALL(xrWaitFrame(session,&wait,&frame));
+        XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
+        XR_CALL(xrBeginFrame(session,&begin));
+        if(!frame.shouldRender) quiet();
+        std::array<XrCompositionLayerProjectionView,2> views{};
+        bool visible=frame.shouldRender&&project(frame.predictedDisplayTime,views);
+        XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+        layer.space=local;
+        layer.viewCount=2;
+        layer.views=views.data();
+        const auto* base=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
+        XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+        end.displayTime=frame.predictedDisplayTime;
+        end.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        end.layerCount=visible?1:0;
+        end.layers=visible?&base:nullptr;
+        XR_CALL(xrEndFrame(session,&end));
+    }
+public:
+    explicit Quest(android_app* app):app(app),wheel(app->activity),scene(copyAssets(app->activity)) {
+        app->userData=this;
+        app->onAppCmd=[](android_app* a,int32_t cmd){static_cast<Quest*>(a->userData)->command(cmd);};
+        app->onInputEvent=[](android_app* a,AInputEvent* e)->int32_t {
+            auto* runtime=static_cast<Quest*>(a->userData);
+            return runtime->resumed&&runtime->windowFocused&&runtime->state==XR_SESSION_STATE_FOCUSED&&runtime->wheel.event(e);
+        };
+    }
+    ~Quest() {
+        app->onAppCmd=nullptr; app->onInputEvent=nullptr; app->userData=nullptr;
+        for(auto& eye:eyes) {
+            if(eye.depth) glDeleteRenderbuffers(1,&eye.depth);
+            if(eye.chain) xrDestroySwapchain(eye.chain);
+        }
+        if(head) xrDestroySpace(head);
+        if(local) xrDestroySpace(local);
+        if(session) xrDestroySession(session);
+        touch.close();
+        if(instance) xrDestroyInstance(instance);
+    }
+    void run() {
+        while(!resumed&&!app->destroyRequested) androidEvents(-1);
+        if(app->destroyRequested) return;
+        initialize();
+        while(!app->destroyRequested&&!quit) {
+            androidEvents(running?0:30);
+            if(app->destroyRequested) break;
+            xrEvents();
+            if(running&&!quit) frame();
+        }
+    }
+};
+}
+
+void android_main(android_app* app) {
+    auto* vm=app->activity->vm;
+    JNIEnv* env{};
+    const bool attach=vm->GetEnv(reinterpret_cast<void**>(&env),JNI_VERSION_1_6)==JNI_EDETACHED;
+    if(attach&&vm->AttachCurrentThread(&env,nullptr)!=JNI_OK) {
+        __android_log_print(ANDROID_LOG_ERROR,logTag,"Cannot attach native game thread");
+        ANativeActivity_finish(app->activity);
+        return;
+    }
+    try {
+        Quest game(app);
+        game.run();
+    } catch(const std::exception& e) {
+        __android_log_print(ANDROID_LOG_ERROR,logTag,"%s",e.what());
+    }
+    if(!app->destroyRequested) ANativeActivity_finish(app->activity);
+    if(attach) vm->DetachCurrentThread();
+}
