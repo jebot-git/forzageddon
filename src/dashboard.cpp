@@ -75,6 +75,59 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         return x;
     };
     c.stereo=opt.vr;
+    const auto gear=g.car.vx*std::sin(g.car.yaw)+g.car.vz*std::cos(g.car.yaw)<-.5f
+                    ?std::string("R"):"G"+std::to_string(g.car.gear);
+    const std::string jump=g.car.airborne?"AIRBORNE":("JUMP  "+std::to_string(int(std::round(g.jumpDistance)))+" M");
+    if (opt.help) {
+        auto [x,y,w,split]=ServiceLayout::forAspect(cam.aspect);
+        float right=x+split+17;
+        c.layer=.86f;
+        c.box(x,y,w,436,ink);
+        c.box(x,y,w,5,orange,.85f);
+        c.box(x+12,y+62,split-14,150,panel,.86f);
+        label(x+16,y+43,"SERVICE PARK",29,white,true);
+        label(x+16,y+234,opt.touch?"X   BODY":"1   BODY",11,orange);
+        label(x+16,y+261,g.bodyName(),21,white,true);
+        label(x+16,y+285,opt.touch?"Y   SETUP":"2   SETUP",11,orange);
+        label(x+16,y+311,g.setupName(),20,white,true);
+        label(x+16,y+331,g.car.setup==RallySetup::Raid?"Long travel / all-terrain tires":
+              g.car.setup==RallySetup::Gravel?"Gravel tires / compliant springs":"Road tires / stiff springs",13,muted);
+        label(x+16,y+360,opt.touch?"RIGHT STICK CLICK   PAINT":"3   PAINT",11,orange);
+        c.box(x+17,y+373,17,17,g.paintColor(),.74f);
+        label(x+42,y+388,g.paintName(),15,white,true);
+        label(right,y+44,"DRIVER GUIDE",20,muted,true);
+        auto row=[&](int i,const char* key,const char* text) {
+            label(right,y+79+i*25,key,11,orange,true);
+            label(right+95,y+79+i*25,text,12,white);
+        };
+        if (opt.touch) {
+            row(0,"LEFT STICK","Steer / click to center seat");
+            row(1,"TRIGGERS","Right gas / left brake and reverse");
+            row(2,"A  /  B","Handbrake / boost");
+            row(3,"X  /  Y","Cycle events / recover on track");
+            row(4,"RIGHT CLICK","Restart event on track");
+            row(5,"WHEEL","Event / recover / replay tune the car");
+        } else {
+            row(0,"WASD","Drive / steer / brake / reverse");
+            row(1,"SPACE / SHIFT","Handbrake / boost");
+            row(2,"1 / 2 / 3 / F","Circuit / rally / junction / free drive");
+            row(3,"R / ENTER","Recover / restart");
+            row(4,"V / TAB","Cockpit camera / score breakdown");
+            row(5,"WHEEL","Event / recover / replay tune the car");
+        }
+        label(right,y+255,"BODY DAMAGE",15,white,true);
+        const auto& d=g.car.damage;
+        int idx=0;
+        for (auto [name,level]:std::array<std::pair<const char*,int>,4>{{{"FRONT",d.front},{"REAR",d.rear},{"LEFT",d.left},{"RIGHT",d.right}}}) {
+            float lineY=y+279+idx++*18;
+            label(right,lineY,name,10,muted);
+            for (int j=0;j<3;++j) c.box(right+70+j*20,lineY-7,16,6,j<level?orange:rail,.78f);
+        }
+        label(right,y+372,"KILL "+std::to_string(g.mayhem.score.killPoints)+"    CRASH "+std::to_string(g.mayhem.score.crashPoints),12,muted);
+        label(right,y+392,"BURNOUT "+std::to_string(g.mayhem.score.burnoutPoints)+"    GORE "+std::to_string(g.mayhem.score.gorePoints),12,muted);
+        label(x+16,y+423,opt.touch?"MENU  RESUME":"G / H / ESC  RESUME",12,yellow,true);
+        return;
+    }
     if (opt.vr) {
         const float x=c.w*.5f-218,y=430;
         c.box(x,y,436,64,ink);
@@ -97,6 +150,10 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         label(x+116,y+48,info,12,yellow);
         label(x+302,y+25,"MAYHEM",10,muted,false,1.3f);
         label(x+302,y+50,std::to_string(g.mayhem.score.total()),21,white,true);
+        if (g.landingNotice>0 || g.car.airborne) {
+            c.box(x,y-26,105,24,ink);
+            label(x+8,y-8,jump,14,yellow,true);
+        }
         if (g.racing() && !g.finished) {
             c.box(x+302,y-23,134,21,panel);
             label(x+309,y-7,timeLabel(g.elapsed),12,yellow,true);
@@ -107,29 +164,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         }
         if (g.mode==Mode::Roam && g.worldTime < 10 && !opt.help) {
             c.box(x+110,y-56,214,25,panel);
-            label(x+119,y-38,"MENU  DRIVER GUIDE",13,white);
-        }
-        if (opt.help) {
-            const float px=c.w/2-174,py=185;
-            c.box(px,py,348,245,ink);
-            c.box(px,py,348,4,orange,.84f);
-            label(px+15,py+34,"DRIVER GUIDE",20,white,true);
-            const std::array<std::pair<const char*,const char*>,8> rows={{
-                {"LEFT STICK","Steer  /  click to center seat"},
-                {"TRIGGERS","Right gas  /  left brake and reverse"},
-                {"RIGHT STICK","Alternate pedals  /  click to restart"},
-                {"A  /  B","Handbrake  /  boost"},
-                {"X  /  Y","Cycle events  /  recover"},
-                {"BURNOUT","Hold throttle and handbrake"},
-                {"WHEEL","Pedals to drive  /  mapped buttons to navigate"},
-                {"MENU","Close guide and resume"}}};
-            for (size_t i=0;i<rows.size();++i) {
-                label(px+15,py+57+i*21,rows[i].first,10,orange,true);
-                label(px+114,py+57+i*21,rows[i].second,12,white);
-            }
-            const auto& sc=g.mayhem.score;
-            label(px+15,py+232,"KILL "+std::to_string(sc.killPoints)+"    CRASH "+std::to_string(sc.crashPoints)
-                  +"    BURNOUT "+std::to_string(sc.burnoutPoints)+"    GORE "+std::to_string(sc.gorePoints),11,yellow);
+            label(x+119,y-38,opt.touch?"MENU  SERVICE PARK":"G  SERVICE PARK",13,white);
         }
         return;
     }
@@ -167,6 +202,11 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
     const auto surface=surfaceAt(g.car.x,g.car.z);
     const char* surfaceName=surface==Surface::Asphalt?"ASPHALT":(surface==Surface::Gravel?"GRAVEL":"GRASS");
     label(left+12,607,surfaceName,12,muted,false,1.2f);
+    label(left+127,607,gear,14,yellow,true);
+    if (g.landingNotice>0 || g.car.airborne) {
+        c.box(left,552,190,28,panel);
+        label(left+12,572,jump,14,yellow,true);
+    }
     char kmh[12];std::snprintf(kmh,sizeof(kmh),"%03d",int(std::round(speed*3.6f)));
     label(left+10,655,kmh,44,white,true);
     label(left+113,653,"KM/H",14,muted);
@@ -198,8 +238,8 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
     if (c.w>650) {
         const auto bx=left+199;
         c.box(bx,673,128,26,ink);
-        label(bx+8,691,"H",13,orange,true);
-        label(bx+25,691,"DRIVER GUIDE",11,white,false,.75f);
+        label(bx+8,691,"G",13,orange,true);
+        label(bx+25,691,"SERVICE PARK",11,white,false,.75f);
     }
     if (opt.showScores) {
         c.layer=.88f;
@@ -212,19 +252,6 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
             label(x+105,y+23+i*23,std::to_string(rows[i].second),15,white,true);
         }
         c.layer=1;
-    }
-    if (opt.help) {
-        c.layer=.59f;
-        float x=c.w/2-182,y=146;
-        c.box(x,y,364,402,ink);c.box(x,y,364,5,orange,.84f);
-        label(x+20,y+48,"DRIVER GUIDE",31,white,true);
-        const std::array<std::pair<const char*,const char*>,12> rows={{{"W / S","Throttle / brake / reverse"},{"A / D","Steer  (arrow keys also drive)"},{"SPACE","Handbrake  /  hold with W to burn out"},{"SHIFT","Boost"},{"1","Foundry Circuit"},{"2","Switchback Run"},{"3","Crash Junction  /  45 seconds"},{"F","Free drive"},{"R","Recover car  /  +3s during races"},{"TAB","Toggle score breakdown"},{"ENTER","Replay current event"},{"H / ESC","Close guide"}}};
-        for (size_t i=0;i<rows.size();++i) {
-            float base=y+82+i*26;
-            label(x+20,base,rows[i].first,13,orange,true);
-            label(x+103,base,rows[i].second,13,white);
-        }
-        return;
     }
     if (g.finished) {
         c.layer=.67f;

@@ -3,6 +3,7 @@
 #include "matrix.hpp"
 #include "xr64.hpp"
 #include <filesystem>
+#include <algorithm>
 
 namespace fz {
 struct Camera {
@@ -12,7 +13,14 @@ struct Camera {
 };
 Camera chaseCamera(const Game&, float yaw, float aspect);
 Camera seatCamera(const Game&);
-struct HudOptions { bool help{}; bool showScores{}; bool vr{}; };
+struct HudOptions { bool help{}; bool showScores{}; bool vr{}; bool touch{}; };
+struct ServiceLayout {
+    float x,y,width,split;
+    static ServiceLayout forAspect(float aspect) {
+        float width=std::min(736.f,720.f*aspect-32.f);
+        return {(720.f*aspect-width)*.5f,139.f,width,width*.48f};
+    }
+};
 class Dashboard {
     struct Glyph { float advance{}; std::vector<std::array<float,2>> points; };
     using Face = std::array<Glyph,95>;

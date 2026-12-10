@@ -1,6 +1,7 @@
 #include "mayhem.hpp"
 #include "driving.hpp"
 #include "collision.hpp"
+#include "world.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -28,25 +29,110 @@ Contact contact(float x0, float z0, float x1, float z1, float hw, float hl) {
     return {t, 0.f, std::copysign(1.f, z), std::max(0.f, dz)};
 }
 
-Contact actorContact(float oldX, float oldZ, float x, float z, float yaw, const Actor& actor) {
-    float s = std::sin(yaw), c = std::cos(yaw);
-    float dw = .32f, dl = .32f;
-    if (actor.kind == ActorKind::Traffic) {
-        float a = yaw - actor.yaw;
-        dw = std::abs(std::cos(a)) * carWidth + std::abs(std::sin(a)) * carLength;
-        dl = std::abs(std::sin(a)) * carWidth + std::abs(std::cos(a)) * carLength;
-    } else if (actor.kind == ActorKind::Breakable) {
-        dw = dl = .60f;
-    }
-    float dx = x - actor.x, dz = z - actor.z;
-    float ox = oldX - actor.previousX, oz = oldZ - actor.previousZ;
-    Contact hit = contact(ox*c - oz*s, ox*s + oz*c, dx*c - dz*s, dx*s + dz*c,
-                          carWidth + dw, carLength + dl);
-    float nx = hit.nx*c + hit.nz*s;
-    hit.nz = -hit.nx*s + hit.nz*c;
-    hit.nx = nx;
-    return hit;
+// A swept separating-axis test with both orientations retains the open gaps
+// between oblique cars. The contact normal points from the second body to the first.
+struct V2 { float x,z; };
+V2 operator+(V2 a,V2 b) { return {a.x+b.x,a.z+b.z}; }
+V2 operator-(V2 a,V2 b) { return {a.x-b.x,a.z-b.z}; }
+V2 operator*(V2 a,float s) { return {a.x*s,a.z*s}; }
+float dot(V2 a,V2 b) { return a.x*b.x+a.z*b.z; }
+float torque(V2 r,V2 j) { return r.z*j.x-r.x*j.z; }
+
+struct Body {
+    float &x,&z,&vx,&vz,&spin;
+    V2 old,right,front;
+    float hw,hl,mass;
+    Damage& damage;
+    float extent(V2 a) const { return hw*std::abs(dot(right,a))+hl*std::abs(dot(front,a)); }
+    V2 center(float t) const { return old+(V2{x,z}-old)*t; }
+    float invMass() const { return mass>0 ? 1.f/mass : 0.f; }
+    float invInertia() const { return 3.f*invMass()/std::max(.01f,hw*hw+hl*hl); }
+    V2 velocityAt(V2 offset) const { return {vx+spin*offset.z,vz-spin*offset.x}; }
+};
+Body body(Actor& a) {
+    float s=std::sin(a.yaw), c=std::cos(a.yaw);
+    return {a.x,a.z,a.vx,a.vz,a.spin,{a.previousX,a.previousZ},{c,-s},{s,c},
+            a.halfWidth,a.halfLength,a.mass,a.damage};
 }
+Body body(Car& car,float px,float pz,float mass) {
+    float s=std::sin(car.yaw),c=std::cos(car.yaw);
+    return {car.x,car.z,car.vx,car.vz,car.yawRate,{px,pz},{c,-s},{s,c},carWidth,carLength,mass,car.damage};
+}
+
+Contact sweep(const Body& a,const Body& b) {
+    const V2 start=a.old-b.old, travel=(V2{a.x-b.x,a.z-b.z}-start);
+    float entry=-1.e20f, exit=1.f, overlap=1.e20f;
+    V2 enterNormal{}, overlapNormal{};
+    for (V2 axis : {a.right,a.front,b.right,b.front}) {
+        float range=a.extent(axis)+b.extent(axis), x=dot(start,axis), dx=dot(travel,axis);
+        if (range-std::abs(x)<overlap) {
+            overlap=range-std::abs(x);
+            overlapNormal=axis*std::copysign(1.f,x);
+        }
+        if (std::abs(dx)<.000001f) {
+            if (std::abs(x)>range) return {2,0,0};
+            continue;
+        }
+        float first=(-range-x)/dx,last=(range-x)/dx;
+        if (first>last) std::swap(first,last);
+        if (first>entry) {
+            entry=first;
+            enterNormal=axis*-std::copysign(1.f,dx);
+        }
+        exit=std::min(exit,last);
+        if (entry>exit) return {2,0,0};
+    }
+    if (exit<0 || entry>1.f) return {2,0,0};
+    if (overlap>=0) return {0,overlapNormal.x,overlapNormal.z,overlap};
+    return {std::max(0.f,entry),enterNormal.x,enterNormal.z};
+}
+
+void dent(Body b,V2 towardImpact,float deltaV) {
+    if (deltaV<2.8f) return;
+    float front=dot(b.front,towardImpact),side=dot(b.right,towardImpact);
+    int* region=std::abs(front)>std::abs(side)
+        ? (front>0 ? &b.damage.front : &b.damage.rear)
+        : (side>0 ? &b.damage.right : &b.damage.left);
+    int increment=deltaV>15 ? 3 : (deltaV>8 ? 2 : 1);
+    *region=std::min(3,*region+increment);
+}
+
+float collide(Body a,Body b,Contact h,float dt) {
+    const V2 n{h.nx,h.nz}, t{n.z,-n.x};
+    const V2 ca=a.center(h.fraction),cb=b.center(h.fraction);
+    const float ta=dot(ca,t),tb=dot(cb,t);
+    const float low=std::max(ta-a.extent(t),tb-b.extent(t));
+    const float high=std::min(ta+a.extent(t),tb+b.extent(t));
+    const float middle=(low+high)*.5f;
+    const V2 ra=t*(middle-ta)-n*a.extent(n), rb=t*(middle-tb)+n*b.extent(n);
+    const V2 relative=a.velocityAt(ra)-b.velocityAt(rb);
+    const float ma=a.invMass(),mb=b.invMass(),ia=a.invInertia(),ib=b.invInertia();
+    float sum=ma+mb;
+    if (sum<=0) return 0;
+    float speed=std::max(0.f,-dot(relative,n));
+    auto inverseMass=[&](V2 axis) {
+        float aa=torque(ra,axis),bb=torque(rb,axis);
+        return sum+aa*aa*ia+bb*bb*ib;
+    };
+    float normalImpulse=1.28f*speed/inverseMass(n);
+    float friction=std::clamp(-dot(relative,t)/inverseMass(t),-.31f*normalImpulse,.31f*normalImpulse);
+    V2 impulse=n*normalImpulse+t*friction;
+    a.vx+=impulse.x*ma; a.vz+=impulse.z*ma;
+    b.vx-=impulse.x*mb; b.vz-=impulse.z*mb;
+    a.spin=std::clamp(a.spin+torque(ra,impulse)*ia,-7.f,7.f);
+    b.spin=std::clamp(b.spin-torque(rb,impulse)*ib,-7.f,7.f);
+    dent(a,n*-1,normalImpulse*ma);
+    dent(b,n,normalImpulse*mb);
+    float left=(1-h.fraction)*dt;
+    float push=(h.penetration+.015f)/sum;
+    a.x=ca.x+a.vx*left+n.x*push*ma;
+    a.z=ca.z+a.vz*left+n.z*push*ma;
+    b.x=cb.x+b.vx*left-n.x*push*mb;
+    b.z=cb.z+b.vz*left-n.z*push*mb;
+    return speed;
+}
+
+float floorAt(GroundSampler ground,float x,float z) { return ground ? ground(x,z) : 0.f; }
 
 void patrol(Actor& a, float dt) {
     float dx = a.endX - a.startX, dz = a.endZ - a.startZ;
@@ -75,7 +161,7 @@ void resolve(Car& car, const Contact& hit, float oldX, float oldZ,
 }
 }
 
-void Mayhem::add(ActorKind kind, float x, float z, float endX, float endZ, float speed) {
+Actor& Mayhem::add(ActorKind kind, float x, float z, float endX, float endZ, float speed) {
     Actor actor{};
     actor.kind = kind;
     actor.x = actor.previousX = actor.startX = x;
@@ -83,8 +169,22 @@ void Mayhem::add(ActorKind kind, float x, float z, float endX, float endZ, float
     actor.endX = endX;
     actor.endZ = endZ;
     actor.speed = std::max(speed, 0.f);
+    switch (kind) {
+    case ActorKind::Traffic:
+        actor.mass=1180; actor.halfWidth=carWidth; actor.halfLength=carLength; actor.height=1.45f;
+        break;
+    case ActorKind::Breakable:
+        actor.mass=95; actor.halfWidth=actor.halfLength=.60f; actor.height=1.1f;
+        break;
+    case ActorKind::Obstacle:
+        actor.mass=510; actor.halfWidth=.85f; actor.halfLength=1.15f; actor.height=1.f;
+        break;
+    case ActorKind::Pedestrian:
+        actor.mass=1; actor.halfWidth=actor.halfLength=.32f; actor.height=1.72f;
+        break;
+    }
     patrol(actor, 0.f);
-    actors.push_back(actor);
+    return actors.emplace_back(actor);
 }
 
 float Mayhem::random() {
@@ -93,6 +193,8 @@ float Mayhem::random() {
 }
 
 void Mayhem::burst(EffectKind kind, float x, float z, float vx, float vz, int count) {
+    if (kind==EffectKind::Splat && effects.size()>=particleLimit)
+        effects.erase(effects.begin());
     for (int i = 0; i < count && effects.size() < particleLimit; ++i) {
         Effect p{};
         p.kind = kind;
@@ -127,14 +229,14 @@ void Mayhem::burst(EffectKind kind, float x, float z, float vx, float vz, int co
         case EffectKind::Splat:
             p.r = .44f; p.g = .012f; p.b = .049f;
             p.y = .045f; p.vx = p.vy = p.vz = 0;
-            p.size = .32f + random() * .28f; p.life = 11.f;
+            p.size = .85f + random() * .24f; p.life = 11.f;
             break;
         }
         effects.push_back(p);
     }
 }
 
-void Mayhem::updateEffects(float dt) {
+void Mayhem::updateEffects(float dt,GroundSampler ground) {
     for (Effect& p : effects) {
         p.life -= dt;
         p.x += p.vx * dt;
@@ -156,6 +258,24 @@ void Mayhem::updateEffects(float dt) {
         }
     }
     std::erase_if(effects, [](const Effect& p) { return p.life <= 0.f; });
+    for (auto& g:gibs) {
+        g.life-=dt;
+        g.x+=g.vx*dt; g.y+=g.vy*dt; g.z+=g.vz*dt;
+        g.vy-=10.8f*dt;
+        g.yaw+=g.spin*dt; g.pitch+=g.tumble*dt; g.roll+=.65f*g.spin*dt;
+        float contactHeight=floorAt(ground,g.x,g.z)+(g.kind==GibKind::Torso?.23f:.115f);
+        if (g.y<=contactHeight) {
+            g.y=contactHeight;
+            g.vy=g.vy<-.8f ? -g.vy*.24f : 0.f;
+            const float drag=std::exp(-8.f*dt);
+            g.vx*=drag; g.vz*=drag; g.spin*=drag; g.tumble*=drag;
+        }
+    }
+    std::erase_if(gibs,[](const Gib& g){return g.life<=0;});
+    for (auto& p:windshield) { p.strength-=dt*.15f; p.y-=dt*.012f; }
+    std::erase_if(windshield,[](const GlassSplash& p){return p.strength<=0;});
+    for (auto& p:tracks) p.life-=dt;
+    std::erase_if(tracks,[](const TireTrack& p){return p.life<=0;});
 }
 
 void Mayhem::announce(const char* label, int points) {
@@ -174,37 +294,78 @@ void Mayhem::crash(float x, float z, float severity, const char* label) {
     burst(EffectKind::Shard, x,z, 0,0, 7);
 }
 
-bool Mayhem::hit(Actor& target, float vx, float vz, bool secondary) {
-    if (!target.active || target.wrecked) return false;
-    float relative = std::hypot(vx-target.vx, vz-target.vz);
-    switch (target.kind) {
-    case ActorKind::Pedestrian: {
-        if (relative < 4.f) return false;
-        target.active = false;
-        int bonus = 20 + int(std::min(40.f, relative) * 2.f);
-        ++score.kills;
-        score.killPoints += 100;
-        score.gorePoints += bonus;
-        announce("RUNOVER", 100 + bonus);
-        burst(EffectKind::Splat, target.x,target.z, 0,0, 1);
-        burst(EffectKind::Gore, target.x,target.z, vx,vz, 14);
-        return true;
+void Mayhem::runover(Actor& target,float vx,float vz,float speed,GroundSampler ground) {
+    target.active=false;
+    int bonus=20+int(std::min(40.f,speed)*2);
+    ++score.kills;
+    score.killPoints+=100;
+    score.gorePoints+=bonus;
+    announce("RUNOVER",100+bonus);
+    burst(EffectKind::Splat,target.x,target.z,0,0,1);
+    burst(EffectKind::Gore,target.x,target.z,vx,vz,14);
+    float floor=floorAt(ground,target.x,target.z);
+    const V2 right{std::cos(target.yaw),-std::sin(target.yaw)};
+    auto part=[&](GibKind kind,float side,float height) {
+        if (gibs.size()>=96) gibs.erase(gibs.begin());
+        Gib p{};
+        p.kind=kind;
+        p.x=target.x+right.x*side; p.y=floor+height; p.z=target.z+right.z*side;
+        p.vx=vx*.23f+(random()-.5f)*4.5f; p.vz=vz*.23f+(random()-.5f)*4.5f;
+        p.vy=2.f+random()*3.f; p.yaw=target.yaw; p.spin=(random()-.5f)*11.f;
+        p.tumble=(random()-.5f)*11.f; p.life=7.f+random()*2;
+        gibs.push_back(p);
+    };
+    part(GibKind::Head,0,1.58f); part(GibKind::Torso,0,1.13f);
+    for (float side:{-1.f,1.f}) {
+        part(GibKind::Arm,.3f*side,1.1f); part(GibKind::Leg,.15f*side,.53f);
     }
-    case ActorKind::Breakable:
-        if (relative < 2.4f) return false;
-        target.active = false;
-        crash(target.x,target.z, relative, secondary ? "CHAIN SMASH" : "SMASH");
-        return true;
-    case ActorKind::Traffic:
-        if (relative < 6.f) return false;
-        target.wrecked = true;
-        target.vx = vx*.80f + target.vx*.12f;
-        target.vz = vz*.80f + target.vz*.12f;
-        target.spin = (random() < .5f ? -1.f : 1.f) * std::min(4.5f, .14f*relative);
-        crash(target.x,target.z, relative, secondary ? "PILEUP" : "TAKEDOWN");
-        return true;
+}
+
+void Mayhem::splashGlass(float across) {
+    for (int i=0;i<5;++i) {
+        if (windshield.size()>=20) windshield.erase(windshield.begin());
+        windshield.push_back({std::clamp(across*.48f+(random()-.5f)*.7f,-.89f,.89f),
+                              -.22f+random()*.44f,.035f+random()*.09f,.62f+random()*.38f});
     }
-    return false;
+}
+
+void Mayhem::tireBlood(const Car& car,float oldX,float oldZ,float dt,GroundSampler ground) {
+    const V2 front{std::sin(car.yaw),std::cos(car.yaw)}, right{front.z,-front.x};
+    const bool teleported=std::hypot(car.x-oldX,car.z-oldZ)>5.f;
+    for (size_t i=0;i<tires.size();++i) {
+        auto& wheel=tires[i];
+        const V2 offset=right*(i%2?.78f:-.78f)+front*(i<2?1.32f:-1.32f);
+        const V2 p=V2{car.x,car.z}+offset;
+        const float gap=std::hypot(p.x-wheel.x,p.z-wheel.z);
+        wheel.ink=std::max(0.f,wheel.ink-dt*.017f);
+        const bool onRoad=!car.airborne && car.wheels[i].grounded;
+        if (teleported || gap>4.5f || !onRoad) wheel.connected=false;
+        if (!onRoad) continue;
+        // A wheel on a launch deck can leave an existing mark on the deck,
+        // but cannot pick up a pool on the street below.
+        if (car.wheels[i].previousHeight<=floorAt(ground,p.x,p.z)+.24f) {
+            for (const auto& blood:effects) {
+                if (blood.kind!=EffectKind::Splat) continue;
+                const float dx=p.x-blood.x,dz=p.z-blood.z;
+                float radius=blood.size+.14f;
+                if (dx*dx+dz*dz<radius*radius) wheel.ink=1.f;
+            }
+        }
+        if (!wheel.connected || wheel.ink<=0) {
+            wheel.x=p.x; wheel.z=p.z; wheel.connected=wheel.ink>0;
+        } else if (gap>=.38f) {
+            if (tracks.size()>=640) tracks.erase(tracks.begin());
+            tracks.push_back({wheel.x,wheel.z,p.x,p.z,.19f,wheel.ink,14.f});
+            wheel.ink=std::max(0.f,wheel.ink-gap*.075f);
+            wheel.x=p.x; wheel.z=p.z;
+        }
+    }
+}
+
+void Mayhem::resetVehicleEffects() {
+    tires={};
+    burnoutClock=smokeClock=wallCooldown=0.f;
+    burning=false;
 }
 
 bool Mayhem::wall(Car& car, float oldX, float oldZ, float minX, float minZ, float maxX, float maxZ) {
@@ -216,6 +377,8 @@ bool Mayhem::wall(Car& car, float oldX, float oldZ, float minX, float minZ, floa
     if (!h.hit()) return false;
     float impact = -(car.vx*h.nx + car.vz*h.nz);
     resolve(car, h, oldX,oldZ, 0,0);
+    if (impact>=4.f)
+        dent(body(car,oldX,oldZ,playerMass),{-h.nx,-h.nz},impact*.82f);
     if (impact >= 6.f && wallCooldown <= 0.f) {
         float side = h.nx*std::cos(car.yaw) - h.nz*std::sin(car.yaw);
         car.roll = std::clamp(car.roll - side*impact*.014f, -.34f, .34f);
@@ -227,7 +390,7 @@ bool Mayhem::wall(Car& car, float oldX, float oldZ, float minX, float minZ, floa
 }
 
 void Mayhem::burnout(const Car& car, float dt) {
-    if (car.wheelspin < .65f || std::hypot(car.vx, car.vz) > 8.f) {
+    if (car.airborne || car.wheelspin < .65f || std::hypot(car.vx, car.vz) > 8.f) {
         burning = false;
         burnoutClock = smokeClock = 0.f;
         return;
@@ -249,58 +412,107 @@ void Mayhem::burnout(const Car& car, float dt) {
     }
 }
 
-void Mayhem::step(Car& car, float previousX, float previousZ, float dt) {
-    if (dt <= 0.f) return;
-    noticeTime = std::max(0.f, noticeTime-dt);
-    wallCooldown = std::max(0.f, wallCooldown-dt);
-    chainTime = std::max(0.f, chainTime-dt);
-    if (chainTime == 0.f) score.chain = 0;
-    updateEffects(dt);
-    burnout(car, dt);
-    for (Actor& a : actors) {
-        a.previousX = a.x;
-        a.previousZ = a.z;
+void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
+                  GroundSampler ground,std::span<const WorldBox> walls) {
+    if (dt<=0) return;
+    noticeTime=std::max(0.f,noticeTime-dt);
+    wallCooldown=std::max(0.f,wallCooldown-dt);
+    chainTime=std::max(0.f,chainTime-dt);
+    if (!chainTime) score.chain=0;
+    updateEffects(dt,ground);
+    burnout(car,dt);
+    for (Actor& a:actors) {
+        a.previousX=a.x; a.previousZ=a.z;
         if (!a.active) continue;
-        if (a.wrecked) {
-            a.x += a.vx*dt; a.z += a.vz*dt;
-            a.yaw += a.spin*dt;
-            float drag = std::exp(-1.5f * dt);
-            a.vx *= drag; a.vz *= drag; a.spin *= drag;
-        } else {
-            patrol(a, dt);
+        if (!a.loose) {
+            patrol(a,dt);
+            continue;
         }
-    }
-    for (Actor& a : actors) {
-        if (!a.active) continue;
-        Contact h = actorContact(previousX,previousZ, car.x,car.z,car.yaw, a);
-        if (!h.hit()) continue;
-        const float incomingVX = a.vx, incomingVZ = a.vz;
-        if (hit(a, car.vx, car.vz, false)) {
-            if (a.kind == ActorKind::Traffic) {
-                float impact = std::hypot(car.vx - incomingVX, car.vz - incomingVZ);
-                float offset = (a.x-car.x)*std::cos(car.yaw) - (a.z-car.z)*std::sin(car.yaw);
-                car.yawRate -= std::clamp(offset * impact * .06f, -2.0f, 2.0f);
-                car.roll = std::clamp(car.roll + offset*.12f, -.35f, .35f);
-                car.vx = .61f*car.vx + .39f*incomingVX;
-                car.vz = .61f*car.vz + .39f*incomingVZ;
-            } else if (a.kind == ActorKind::Breakable) {
-                car.vx *= .88f; car.vz *= .88f;
-            }
-        } else if (a.kind != ActorKind::Pedestrian) {
-            resolve(car, h, previousX,previousZ, a.vx,a.vz);
-        }
-    }
-    // A checked car keeps momentum for a second impact, even after the player
-    // has turned away. A settled wreck remains a physical obstacle.
-    for (Actor& a : actors) {
-        if (!a.wrecked || std::hypot(a.vx,a.vz) < 3.f) continue;
-        for (Actor& target : actors) {
-            if (&a == &target || !target.active || target.wrecked) continue;
-            if (actorContact(a.previousX,a.previousZ, a.x,a.z,a.yaw, target).hit()
-                && hit(target, a.vx,a.vz, true)) {
-                a.vx *= .72f; a.vz *= .72f;
+        a.x+=a.vx*dt; a.z+=a.vz*dt;
+        a.yaw+=a.spin*dt;
+        float drag=std::exp(-(a.kind==ActorKind::Traffic?.92f:1.55f)*dt);
+        a.vx*=drag; a.vz*=drag; a.spin*=drag;
+        a.wallTime=std::max(0.f,a.wallTime-dt);
+        if (std::hypot(a.vx,a.vz)<.12f) { a.vx=a.vz=0; continue; }
+
+        Body moving=body(a);
+        float extentX=moving.extent({1,0}),extentZ=moving.extent({0,1});
+        for (const auto& w:walls) {
+            const float cx=(w.minX+w.maxX)*.5f,cz=(w.minZ+w.maxZ)*.5f;
+            Contact h=contact(a.previousX-cx,a.previousZ-cz,a.x-cx,a.z-cz,
+                              (w.maxX-w.minX)*.5f+extentX,(w.maxZ-w.minZ)*.5f+extentZ);
+            if (!h.hit()) continue;
+            float closing=-(a.vx*h.nx+a.vz*h.nz);
+            auto center=moving.center(h.fraction);
+            a.x=center.x+h.nx*(h.penetration+.015f);
+            a.z=center.z+h.nz*(h.penetration+.015f);
+            if (closing<=0) continue;
+            a.vx=(a.vx+h.nx*closing*1.35f)*.90f;
+            a.vz=(a.vz+h.nz*closing*1.35f)*.90f;
+            if (closing>5.f && !a.wallTime) {
+                dent(moving,{-h.nx,-h.nz},closing*.9f);
+                crash(a.x,a.z,closing,"WRECK IMPACT");
+                a.wallTime=.55f;
             }
         }
     }
+
+    auto strike=[&](Body mover,Actor& target,bool direct) {
+        Body receiver=body(target);
+        Contact h=sweep(mover,receiver);
+        if (!h.hit()) return;
+        const V2 n{h.nx,h.nz};
+        const V2 contactCenter=mover.center(h.fraction),targetCenter=receiver.center(h.fraction);
+        const float base=floorAt(ground,targetCenter.x,targetCenter.z);
+        if (direct) {
+            // The car origin is at tire contact height. Include pitch and roll at
+            // the bumper or sill that reaches the other actor first.
+            const V2 displacement=targetCenter-contactCenter;
+            float localZ=std::clamp(dot(displacement,mover.front),-carLength,carLength);
+            float localX=std::clamp(dot(displacement,mover.right),-carWidth,carWidth);
+            float underside=car.y-(1.f-h.fraction)*car.verticalSpeed*dt
+                + std::sin(car.pitch)*localZ + std::sin(car.roll)*localX;
+            if (underside>base+target.height || underside+1.5f<base) return;
+        }
+        float closing=-dot(V2{mover.vx-target.vx,mover.vz-target.vz},n);
+        if (target.kind==ActorKind::Pedestrian) {
+            if (closing<4.f) return;
+            runover(target,mover.vx,mover.vz,closing,ground);
+            const V2 location=targetCenter-contactCenter;
+            const float across=dot(location,mover.right),ahead=dot(location,mover.front);
+            if (direct && -dot(n,mover.front)>.68f && ahead>0 && ahead<carLength+.6f
+                && std::abs(across)<1.07f && dot(V2{mover.vx,mover.vz},mover.front)>5.f)
+                splashGlass(across);
+            return;
+        }
+
+        float severity=collide(mover,receiver,h,dt);
+        if (severity<.35f) return;
+        target.loose=true;
+        if (target.kind==ActorKind::Breakable && severity>=2.4f) {
+            target.active=false;
+            crash(target.x,target.z,severity,direct?"SMASH":"CHAIN SMASH");
+        } else if (severity>=6.f && !target.wrecked) {
+            target.wrecked=true;
+            crash(target.x,target.z,severity,direct?(target.kind==ActorKind::Traffic?"TAKEDOWN":"OBSTACLE HIT"):"PILEUP");
+        }
+        if (direct && severity>=4.f)
+            car.roll=std::clamp(car.roll-dot(n,mover.right)*severity*.013f,-.35f,.35f);
+    };
+
+    Body player=body(car,previousX,previousZ,playerMass);
+    for (Actor& a:actors) if (a.active) strike(player,a,true);
+    // Only vehicles or objects set in motion by the player start scoring chains.
+    // Once two bodies are loose, process the unordered pair once per tick.
+    for (size_t i=0;i<actors.size();++i) {
+        Actor& a=actors[i];
+        if (!a.active || !a.loose) continue;
+        for (size_t j=0;j<actors.size();++j) {
+            Actor& other=actors[j];
+            if (i==j || !other.active || (other.loose && j<i)) continue;
+            strike(body(a),other,false);
+        }
+    }
+    tireBlood(car,previousX,previousZ,dt,ground);
 }
 }

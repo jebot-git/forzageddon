@@ -7,14 +7,14 @@ namespace {
 void populate(Mayhem& m) {
     using enum ActorKind;
     m.add(Traffic, 3.2f, 27, 3.2f, 102, 5);
-    m.add(Traffic, -3.2f, 95, -3.2f, -72, 10);
+    m.add(Traffic, -2.7f, 95, -2.7f, -72, 10);
     m.add(Traffic, 22, 35, -72, 35, 8);
     m.add(Traffic, -65, 41, 79, 41, 8);
     m.add(Traffic, 82, -64, 82, 102, 7);
     m.add(Traffic, -77, 80, -77, -68, 9);
     m.add(Traffic, 57, -78, -70, -78, 9);
     m.add(Traffic, -57, 107, 78, 107, 11);
-    for (float z : {-48.f,17.f,56.f,78.f}) {
+    for (float z : {-48.f,12.f,56.f,78.f}) {
         m.add(Pedestrian, -9, z, 9, z, 1.15f);
         m.add(Pedestrian, 9, z+6, 9, z+18, 1.4f);
     }
@@ -25,6 +25,22 @@ void populate(Mayhem& m) {
     for (RoadPoint p : {RoadPoint{5,21}, {7,23}, {-6,57}, {8,61}, {18,44},
                         {21,44}, {24,44}, {80,17}, {-74,64}, {-20,-69}, {49,104}})
         m.add(Breakable, p.x,p.z,p.x,p.z,0);
+    // Moveable barriers across the landing zone can transfer their impulse into cross traffic.
+    auto barrier=[&](float x,float z,float yaw,bool drums) {
+        auto& prop=m.add(Obstacle,x,z,x,z,0);
+        prop.mass=drums?110.f:330.f;
+        prop.halfWidth=drums?.59f:1.55f;
+        prop.halfLength=drums?.59f:.42f;
+        prop.height=drums?1.12f:.91f;
+        prop.yaw=yaw;
+    };
+    barrier(-6.3f,36.f,-.18f,false);
+    barrier(-8.7f,38.2f,.34f,true);
+    barrier(89.5f,-28,0,false);
+    barrier(87,-25,0,true);
+    barrier(31,43,.18f,false);
+    barrier(34.1f,43.8f,0,true);
+
 }
 }
 
@@ -59,29 +75,60 @@ Gate Game::startPose() const {
     g.z -= std::cos(g.yaw)*14;
     return g;
 }
+void Game::service(bool changeBody,bool changeSetup,bool changePaint) {
+    if (changeBody) body=body==ModelKind::Car?ModelKind::Coupe:ModelKind::Car;
+    if (changeSetup) car.setup=static_cast<RallySetup>((static_cast<int>(car.setup)+1)%3);
+    if (changePaint) paint=(paint+1)%4;
+}
+const char* Game::bodyName() const { return body==ModelKind::Car?"CINDER R4":"VELA S2"; }
+const char* Game::setupName() const {
+    switch (car.setup) {
+    case RallySetup::Tarmac: return "TARMAC";
+    case RallySetup::Gravel: return "GRAVEL";
+    case RallySetup::Raid: return "RAID";
+    }
+    return "";
+}
+const char* Game::paintName() const {
+    constexpr std::array colors{"VERMILION","GLACIER","CITRON","ALPINE"};
+    return colors.at(paint);
+}
+iron::Vec3 Game::paintColor() const {
+    constexpr std::array<iron::Vec3,4> colors{{{.94f,.235f,.108f},{.16f,.67f,.82f},{.86f,.83f,.18f},{.31f,.68f,.44f}}};
+    return colors.at(paint);
+}
 void Game::positionCar(Gate pose) {
+    const auto setup=car.setup;
     car = {};
+    car.setup=setup;
     car.x = pose.x; car.z = pose.z; car.yaw = pose.yaw;
     car.y = groundHeight(car.x,car.z);
+}
+GhostSample Game::captureGhost() const {
+    return {elapsed,car.x,car.y,car.z,car.yaw,car.pitch,car.roll,body,car.setup,car.damage};
 }
 void Game::start(Mode next) {
     mode = next;
     mayhem = {};
     populate(mayhem);
-    elapsed = worldTime = crashFlash = 0;
+    elapsed = worldTime = crashFlash = airborneTime = airDistance = landingNotice = jumpDistance = 0;
     checkpoint = resultScore = 0;
     finished = boosting = false;
     boost = 1;
     recording.clear();
     positionCar(startPose());
-    if (racing()) recording.push_back({0,car.x,car.y,car.z,car.yaw,car.pitch,car.roll});
+    if (racing()) recording.push_back(captureGhost());
 }
 
 void Game::recover() {
     if (racing() && !finished) elapsed += 3;
     auto pose = startPose();
     if (racing() && checkpoint > 0) pose = gates().at(checkpoint-1);
+    const auto damage=car.damage;
     positionCar(pose);
+    car.damage=damage;
+    mayhem.resetVehicleEffects();
+    airborneTime=airDistance=jumpDistance=landingNotice=0;
 }
 
 void Game::step(Controls input, float dt) {
@@ -90,7 +137,22 @@ void Game::step(Controls input, float dt) {
     boosting = input.boost && input.throttle > 0 && boost >= dt * .28f;
     input.boost = boosting;
     if (boosting) boost -= dt * .28f;
-    drive(car, input, surfaceAt(x,z), groundHeight(x,z), dt);
+    mayhem.playerMass=vehicleMass(car.setup);
+    drive(car,input,driveHeight,driveSurface,dt);
+    // The elevated back and side of a launch deck stop a car approaching from below.
+    // Once the car climbs the deck, its wheels may leave any edge.
+    for (const auto& r:ramps()) {
+        if (std::abs(x-r.x)>r.halfWidth+3 || z<r.z-2 || z>r.z+r.length+3) continue;
+        const float h=std::clamp((z-r.z)/r.length,0.f,1.f)*r.rise;
+        if (car.y-groundHeight(x,z)+.48f>=h) continue;
+        const float side=r.halfWidth;
+        if (z>r.z+r.length)
+            mayhem.wall(car,x,z,r.x-side,r.z+r.length-.08f,r.x+side,r.z+r.length);
+        else if (std::abs(x-r.x)>side) {
+            const float edge=r.x+std::copysign(side,x-r.x);
+            mayhem.wall(car,x,z,edge-.04f,r.z,edge+.04f,r.z+r.length);
+        }
+    }
     for (const auto& b : colliders())
         mayhem.wall(car,x,z,b.minX,b.minZ,b.maxX,b.maxZ);
     constexpr float lim = worldLimit, outer = lim+10;
@@ -100,20 +162,31 @@ void Game::step(Controls input, float dt) {
         mayhem.wall(car,x,z,-outer,-outer,outer,-lim);
         mayhem.wall(car,x,z,-outer,lim,outer,outer);
     }
-    mayhem.step(car,x,z,dt);
+    mayhem.step(car,x,z,dt,groundHeight,colliders());
     boost = std::min(1.f, boost + (mayhem.score.total()-previousScore)*.0004f + (boosting ? 0.f : dt*.018f));
     crashFlash = mayhem.score.crashes > crashes ? 1.f : std::max(0.f,crashFlash - dt*2.7f);
+    landingNotice=std::max(0.f,landingNotice-dt);
+    if (car.airborne) {
+        airborneTime+=dt;
+        airDistance+=std::hypot(car.x-x,car.z-z);
+    } else {
+        if (airborneTime>.18f && airDistance>1.5f) {
+            jumpDistance=airDistance;
+            landingNotice=2.2f;
+        }
+        airborneTime=airDistance=0;
+    }
     worldTime += dt;
     if (finished || mode == Mode::Roam) return;
     elapsed += dt;
     if (racing()) {
         if (recording.empty() || elapsed-recording.back().time >= .095f)
-            recording.push_back({elapsed,car.x,car.y,car.z,car.yaw,car.pitch,car.roll});
+            recording.push_back(captureGhost());
         if (!crossedGate(*target(), mode == Mode::Rally ? 5.5f : 7.5f, x,z,car.x,car.z)) return;
         ++checkpoint;
         if (checkpoint < int(gates().size())) return;
         if (recording.back().time != elapsed)
-            recording.push_back({elapsed,car.x,car.y,car.z,car.yaw,car.pitch,car.roll});
+            recording.push_back(captureGhost());
         auto& record = records[mode == Mode::Rally];
         if (!record.time || elapsed < record.time) record = {elapsed,std::move(recording)};
     } else {
@@ -131,12 +204,12 @@ bool Game::ghostAt(float time, GhostSample& out) const {
     if (path.size() < 2 || time > path.back().time) return false;
     const auto b = std::lower_bound(path.begin(),path.end(),time,
         [](const GhostSample& a,float t){return a.time < t;});
-    if (b == path.begin()) { out = *b; return true; }
+    if (b == path.begin() || b->time == time) { out = *b; return true; }
     const auto& a = *(b-1);
     const float t = (time-a.time)/(b->time-a.time);
     out = {time,std::lerp(a.x,b->x,t),std::lerp(a.y,b->y,t),std::lerp(a.z,b->z,t),
            a.yaw+t*std::remainder(b->yaw-a.yaw,2*iron::pi),
-           std::lerp(a.pitch,b->pitch,t),std::lerp(a.roll,b->roll,t)};
+           std::lerp(a.pitch,b->pitch,t),std::lerp(a.roll,b->roll,t),a.body,a.setup,a.damage};
     return true;
 }
 }

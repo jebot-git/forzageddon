@@ -12,7 +12,7 @@ public:
     DriveAudio(const DriveAudio&) = delete;
     DriveAudio& operator=(const DriveAudio&) = delete;
 
-    void update(float speedMps, float throttle, float wheelspin, bool boosting,
+    void update(float engineRpm,float speedMps, float throttle, float wheelspin, bool boosting,
                 int cumulativeCrashes, int cumulativeKills);
 
 private:

@@ -22,10 +22,10 @@ DriveAudio::~DriveAudio() {
     if (initialized) SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
 
-void DriveAudio::update(float speedMps, float throttle, float wheelspin, bool boosting,
+void DriveAudio::update(float engineRpm,float speedMps, float throttle, float wheelspin, bool boosting,
                         int cumulativeCrashes, int cumulativeKills) {
     if (!device) return;
-    synth.update(speedMps,throttle,wheelspin,boosting,cumulativeCrashes,cumulativeKills);
+    synth.update(engineRpm,speedMps,throttle,wheelspin,boosting,cumulativeCrashes,cumulativeKills);
 }
 
 void SDLCALL DriveAudio::callback(void* self, Uint8* bytes, int length) {

@@ -14,13 +14,12 @@ float advancePhase(float phase, float hz) {
 }
 }
 
-void EngineSound::update(float speedMps,float throttle,float wheelspin,bool boosting,int cumulativeCrashes,int cumulativeKills) {
+void EngineSound::update(float engineRpm,float speedMps,float throttle,float wheelspin,bool boosting,int cumulativeCrashes,int cumulativeKills) {
     const float speed = std::clamp(std::abs(speedMps), 0.f, 100.f);
     const float loadNow = std::clamp(throttle, 0.f, 1.f);
     const float spin = std::clamp(wheelspin, 0.f, 1.f);
-    // Simulated upshifts produce an audible dip in firing frequency.
-    const float ratio = speed < 9.f ? 7.5f : speed < 17.f ? 4.8f : speed < 27.f ? 3.4f : 2.45f;
-    frequency = 31.f + speed * ratio + 48.f * spin + 12.f * loadNow + (boosting ? 12.f : 0.f);
+    // Four cylinders in a four-stroke engine produce two firing pulses per revolution.
+    frequency = std::clamp(engineRpm,750.f,7500.f)/30.f;
     pedal = loadNow;
     slip = spin;
     air = std::min(speed / 48.f + (boosting ? 0.3f : 0.f), 1.f);

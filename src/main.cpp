@@ -19,14 +19,14 @@ namespace {
 using namespace fz;
 constexpr float tick=1.f/120;
 struct Options {
-    bool offscreen{},desktop{},strictXR{},seat{},demo{},verify{};
+    bool offscreen{},desktop{},strictXR{},seat{},demo{},verify{},service{};
     int frames{};
     std::filesystem::path screenshot,assets;
     Mode mode=Mode::Roam;
 };
 void usage() {
     std::cout << "forzageddon [--vr | --desktop | --offscreen] [--mode roam|circuit|rally|junction]\n"
-                 "            [--frames N] [--screenshot FILE.ppm] [--assets DIRECTORY] [--demo] [--seat-view] [--verify-frame]\n"
+                 "            [--frames N] [--screenshot FILE.ppm] [--assets DIRECTORY] [--demo] [--service] [--seat-view] [--verify-frame]\n"
                  "OpenXR by default. Touch, USB wheel, WASD or arrows to drive. H opens the driver guide. Escape to quit.\n";
 }
 Options parse(int argc,char** argv) {
@@ -40,6 +40,7 @@ Options parse(int argc,char** argv) {
         if (flag=="--offscreen") opts.offscreen=true;
         else if (flag=="--desktop") opts.desktop=true;
         else if (flag=="--vr") opts.strictXR=true;
+        else if (flag=="--service") opts.service=true;
         else if (flag=="--seat-view") opts.seat=true;
         else if (flag=="--demo") opts.demo=true;
         else if (flag=="--verify-frame") opts.verify=true;
@@ -60,7 +61,7 @@ Options parse(int argc,char** argv) {
     }
     if (int(opts.strictXR)+int(opts.desktop)+int(opts.offscreen)>1)
         throw std::invalid_argument("Choose one presentation mode");
-    if (opts.strictXR && (opts.verify || !opts.screenshot.empty() || opts.demo))
+    if (opts.strictXR && (opts.service || opts.verify || !opts.screenshot.empty() || opts.demo))
         throw std::invalid_argument("Frame capture and scripted demos use --offscreen or --desktop");
     if (!opts.frames && opts.offscreen) opts.frames=1;
     return opts;
@@ -95,7 +96,7 @@ void capture(xr64::Engine& engine,int width,int height,const Options& opts) {
 }
 
 int play(const Options& opts) {
-    if (!opts.desktop && !opts.offscreen && !opts.demo && !opts.verify && opts.screenshot.empty()) {
+    if (!opts.desktop && !opts.offscreen && !opts.demo && !opts.verify && !opts.service && opts.screenshot.empty()) {
         int result=playOpenXR(assetsPath(opts),opts.mode,opts.strictXR,opts.frames);
         if (result>=0) return result;
     }
@@ -109,7 +110,9 @@ int play(const Options& opts) {
     std::unique_ptr<Wheel> wheel;
     if (!opts.offscreen) { sound=std::make_unique<DriveAudio>(); wheel=std::make_unique<Wheel>(); }
     HudOptions hud;
+    hud.help=opts.service;
     xr64::Input input;
+    bool seated=opts.seat;
     float cameraYaw=game.car.yaw;
     int width=config.width,height=config.height;
     bool wasDown[SDL_NUM_SCANCODES]{};
@@ -136,14 +139,18 @@ int play(const Options& opts) {
             if (pressed(SDL_SCANCODE_ESCAPE)) {
                 if (hud.help) hud.help=false; else break;
             }
-            if (pressed(SDL_SCANCODE_H) || commands.guide) hud.help=!hud.help;
+            bool guide=pressed(SDL_SCANCODE_H), garage=pressed(SDL_SCANCODE_G);
+            if (guide || garage || commands.guide) hud.help=!hud.help;
+            if (pressed(SDL_SCANCODE_V)) seated=!seated;
             if (pressed(SDL_SCANCODE_TAB)) hud.showScores=!hud.showScores;
             bool recover=pressed(SDL_SCANCODE_R) || commands.recover;
             auto start=[&](Mode mode) {game.start(mode);cameraYaw=game.car.yaw;hud.help=false;};
             if (commands.cycle && !hud.help) start(static_cast<Mode>((int(game.mode)+1)%4));
-            if (pressed(SDL_SCANCODE_1)) start(Mode::Circuit);
-            if (pressed(SDL_SCANCODE_2)) start(Mode::Rally);
-            if (pressed(SDL_SCANCODE_3)) start(Mode::Junction);
+            bool one=pressed(SDL_SCANCODE_1),two=pressed(SDL_SCANCODE_2),three=pressed(SDL_SCANCODE_3);
+            if (hud.help) game.service(one||commands.cycle,two||commands.recover,three||commands.restart);
+            else if (one) start(Mode::Circuit);
+            else if (two) start(Mode::Rally);
+            else if (three) start(Mode::Junction);
             if (pressed(SDL_SCANCODE_F)) start(Mode::Roam);
             if (pressed(SDL_SCANCODE_RETURN) || (commands.restart && !hud.help)) start(game.mode);
             if (recover && !hud.help) {game.recover();cameraYaw=game.car.yaw;}
@@ -166,12 +173,12 @@ int play(const Options& opts) {
                 accumulator-=tick;
             }
         }
-        if (sound) sound->update(std::hypot(game.car.vx,game.car.vz),hud.help?0:controls.throttle,
+        if (sound) sound->update(game.car.rpm,std::hypot(game.car.vx,game.car.vz),hud.help?0:controls.throttle,
             hud.help?0:game.car.wheelspin,!hud.help && game.boosting,game.mayhem.score.crashes,game.mayhem.score.kills);
         const float aspect=float(std::max(width,1))/std::max(height,1);
-        auto cam=opts.seat?seatCamera(game):chaseCamera(game,cameraYaw,aspect);
+        auto cam=seated?seatCamera(game):chaseCamera(game,cameraYaw,aspect);
         cam.aspect=aspect;
-        hud.vr=opts.seat;
+        hud.vr=seated;
         scene.draw(engine,cam,game,hud);
         input=engine.frame();
         if (input.close) break;

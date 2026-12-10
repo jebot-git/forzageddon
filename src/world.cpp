@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <string>
+#include <utility>
 #include <string_view>
 
 namespace fz {
@@ -473,6 +476,39 @@ void horizon(WorldMesh& m) {
     }
 }
 
+void launchDecks(WorldMesh& mesh) {
+    for (const Ramp& r:ramps()) {
+        auto deck=[&](float x,float t,float lift=0.f) {
+            float px=r.x+x,pz=r.z+t*r.length;
+            return Vec3{px,groundHeight(px,pz)+.065f+r.rise*t+lift,pz};
+        };
+        Vec3 steel=rgb(0x415965),edge=rgb(0xf6b44d),dark=rgb(0x303d47);
+        for (int i=0;i<8;++i) {
+            float a=i/8.f,b=(i+1)/8.f;
+            quad(mesh,deck(-r.halfWidth,a),deck(-r.halfWidth,b),deck(r.halfWidth,b),deck(r.halfWidth,a),
+                 i%2?steel:rgb(0x506671));
+            if (i%2==1) {
+                for (float side:{-1.f,1.f}) {
+                    float tip=side*.09f,wing=side*r.halfWidth*.67f;
+                    quad(mesh,deck(wing,a,.02f),deck(tip,a+.058f,.02f),
+                         deck(tip,a+.092f,.02f),deck(wing,a+.034f,.02f),edge);
+                }
+            }
+        }
+        for (float side:{-1.f,1.f}) {
+            float x=side*r.halfWidth;
+            quad(mesh,deck(x,0),deck(x,1),deck(x,1,-r.rise),deck(x,0,-.045f),dark);
+            quad(mesh,deck(x,0,.022f),deck(x,1,.022f),deck(x-side*.16f,1,.022f),deck(x-side*.16f,0,.022f),edge);
+            for (float t:{.33f,.66f,1.f}) {
+                Vec3 end=deck(x,t);
+                beam(mesh,end,end-Vec3{0,r.rise*t,0},.06f,steel);
+            }
+        }
+        quad(mesh,deck(-r.halfWidth,1,-r.rise),deck(r.halfWidth,1,-r.rise),
+             deck(r.halfWidth,1),deck(-r.halfWidth,1),dark);
+    }
+}
+
 void light(WorldMesh& mesh) {
     vesper::vr::GouraudNormals smoothing;
     const auto& normals=smoothing.build(mesh,true);
@@ -486,7 +522,9 @@ void light(WorldMesh& mesh) {
 }
 Vec3 paint(std::string_view name) {
     constexpr std::pair<std::string_view,unsigned> palette[]{
-        {"enamel",0xf5794e},{"graphite",0x36434a},{"glass",0x629098},{"ivory",0xf1dfb8},
+        {"coat",0x557c7e},{"slate",0x45495b},{"scarf",0xdb6f47},{"umber",0x935e48},
+        {"wound",0x922d39},{"paint",0xffffff},{"accent",0xf35838},{"bronze",0xb88953},{"flap",0x75392e},
+        {"tread",0x3e4548},{"enamel",0xf5794e},{"graphite",0x36434a},{"glass",0x629098},{"ivory",0xf1dfb8},
         {"rubber",0x272d36},{"alloy",0xadb3af},{"tail",0xff453c},{"lamp",0xffe4a3},
         {"plate",0xf4c472},{"denim",0x455b70},{"jacket",0xe4a95c},{"skin",0xb87e64},
         {"glassline",0x43656c},{"reflector",0xe4dfac},{"timber",0xc89055},{"band",0x65594f}
@@ -522,6 +560,28 @@ Surface surfaceAt(float x,float z) {
     for(const auto& road:roads()) for(size_t i=1;i<road.points.size();++i)
         if(segmentDist(x,z,road.points[i-1],road.points[i])<=road.halfWidth) return road.surface;
     return Surface::Grass;
+}
+const std::array<Ramp,2>& ramps() {
+    static const std::array<Ramp,2> decks{{
+        {-6.1f, 14.f, 2.15f, 16.f, 3.25f},
+        {89.6f, -55.f, 2.4f, 20.f, 4.65f}
+    }};
+    return decks;
+}
+namespace {
+const Ramp* deckAt(float x,float z) {
+    for (const auto& r:ramps())
+        if (std::abs(x-r.x)<=r.halfWidth && z>=r.z && z<=r.z+r.length) return &r;
+    return nullptr;
+}
+}
+float driveHeight(float x,float z) {
+    float base=groundHeight(x,z);
+    if (const auto* r=deckAt(x,z)) return base+.065f+(z-r->z)*r->rise/r->length;
+    return base;
+}
+Surface driveSurface(float x,float z) {
+    return deckAt(x,z)?Surface::Asphalt:surfaceAt(x,z);
 }
 const std::vector<Gate>& asphaltGates() {
     static const std::vector<Gate> gates{{0,24,0},{0,94,0},{-58,110,-pi/2},
@@ -563,45 +623,128 @@ WorldMesh staticWorld() {
     terrain(mesh);
     roadsMesh(mesh);
     fixtures(mesh);
+    launchDecks(mesh);
     light(mesh);
     horizon(mesh);
     return mesh;
 }
+namespace {
+struct ActorPose {
+    Vec3 origin;
+    float cy, sy, cp, sp, cr, sr;
+    ActorPose(Vec3 pos,float yaw,float pitch,float roll):origin(pos),
+        cy(std::cos(yaw)),sy(std::sin(yaw)),cp(std::cos(pitch)),sp(std::sin(pitch)),
+        cr(std::cos(roll)),sr(std::sin(roll)) {}
+    Vec3 world(Vec3 local) const {
+        float x=cr*local.x-sr*local.y, y=sr*local.x+cr*local.y;
+        float z=cp*local.z-sp*y;
+        return origin+Vec3{cy*x+sy*z,cp*y+sp*local.z,-sy*x+cy*z};
+    }
+};
+Vec3 colored(Vec3 a,Vec3 b) { return {a.x*b.x,a.y*b.y,a.z*b.z}; }
+}
 ActorModels::ActorModels(const std::filesystem::path& dir) {
-    constexpr const char* names[]{"rally.md3","marshal.md3","cargo.md3"};
+    constexpr const char* names[]{"rally.md3","marshal.md3","cargo.md3","coupe.md3",
+                                 "gib_head.md3","gib_torso.md3","gib_arm.md3","gib_leg.md3","spectator.md3"};
     for(size_t k=0;k<models_.size();++k) {
         vesper::md3::Model model(dir/names[k]);
-        auto read=[&](float frame) {
-            WorldMesh mesh;
-            for(size_t i=0;i<model.surfaces().size();++i) {
-                const auto& s=model.surfaces()[i];
-                auto pose=model.sample(i,frame);
-                Vec3 color=paint(s.name);
-                for(const auto& face:s.triangles) for(auto v:face) {
-                    auto p=pose.positions[v];
-                    mesh.push_back({{p[0],p[1],p[2]},color});
+        const bool car=(k==size_t(ModelKind::Car)||k==size_t(ModelKind::Coupe));
+        if(car&&model.frameCount()!=13)
+            throw std::runtime_error(std::string(names[k])+" must contain intact and 12 damage frames");
+        for(size_t si=0;si<model.surfaces().size();++si) {
+            const auto& surface=model.surfaces()[si];
+            Part part;
+            std::string_view material=surface.name;
+            if(car) {
+                auto split=material.find('.');
+                const auto group=material.substr(0,split);
+                if(group=="tarmac") part.setup=int(RallySetup::Tarmac);
+                else if(group=="gravel") part.setup=int(RallySetup::Gravel);
+                else if(group=="raid") part.setup=int(RallySetup::Raid);
+                if(split==material.npos) throw std::runtime_error("Unnamed car setup or material");
+                material.remove_prefix(split+1);
+                part.wheel=material.ends_with(".wheel");
+                if(part.wheel) material.remove_suffix(6);
+                part.paint=material=="paint";
+            }
+            const auto color=paint(material);
+            for(size_t f=0;f<model.frameCount();++f) {
+                auto sampled=model.sample(si,float(f));
+                if(f) part.deltas.emplace_back().reserve(part.base.size());
+                size_t corner=0;
+                for(const auto& tri:surface.triangles) for(auto index:tri) {
+                    auto p=sampled.positions[index];
+                    Vec3 v{p[0],p[1],p[2]};
+                    if(f) part.deltas.back().push_back(v-part.base[corner++].position);
+                    else part.base.push_back({v,color});
                 }
             }
-            light(mesh);
-            return mesh;
-        };
-        models_[k].first=read(0);
-        if(model.frameCount()>1) models_[k].last=read(float(model.frameCount()-1));
+            light(part.base);
+            models_[k].push_back(std::move(part));
+        }
+    }
+}
+void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,float pitch,
+                            float roll,Vec3 livery,RallySetup setup,const Damage& damage,
+                            float wheelSteer,float wheelSpin) const {
+    appendCar(out,body,pos,yaw,pitch,roll,livery,setup,damage,wheelSteer,{wheelSpin,wheelSpin,wheelSpin,wheelSpin});
+}
+void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,float pitch,
+                            float roll,Vec3 livery,RallySetup setup,const Damage& damage,
+                            float wheelSteer,const std::array<float,4>& wheelAngles) const {
+    if(body!=ModelKind::Car&&body!=ModelKind::Coupe) throw std::invalid_argument("Expected a car model");
+    const ActorPose pose(pos,yaw,pitch,roll);
+    const float lift=setup==RallySetup::Raid?.135f:(setup==RallySetup::Gravel?.052f:0.f);
+    const float axleHeight=setup==RallySetup::Raid?.448f:(setup==RallySetup::Gravel?.401f:.377f);
+    std::array<float,4> cosSpin, sinSpin;
+    for(size_t i=0;i<wheelAngles.size();++i) {
+        cosSpin[i]=std::cos(wheelAngles[i]);
+        sinSpin[i]=std::sin(wheelAngles[i]);
+    }
+    const float ct=std::cos(wheelSteer), st=std::sin(wheelSteer);
+    const std::array<int,4> levels{damage.front,damage.rear,damage.left,damage.right};
+    std::array<size_t,4> samples{};
+    size_t count=0;
+    for(size_t i=0;i<levels.size();++i)
+        if(levels[i]>0) samples[count++]=i*3+size_t(std::min(levels[i],3)-1);
+    for(const Part& part:models_[size_t(body)]) {
+        if(part.setup!=-1&&part.setup!=int(setup)) continue;
+        for(size_t i=0;i<part.base.size();++i) {
+            const auto& vertex=part.base[i];
+            auto p=vertex.position;
+            if(part.wheel) {
+                const size_t corner=(p.z>0 ? 0u : 2u)+(p.x>0 ? 1u : 0u);
+                if(wheelAngles[corner]!=0 || (corner<2 && wheelSteer!=0)) {
+                    const float cs=cosSpin[corner],ss=sinSpin[corner];
+                    Vec3 axle{std::copysign(.895f,p.x),axleHeight,std::copysign(1.30f,p.z)};
+                    Vec3 hub=p-axle;
+                    float z=ss*hub.y+cs*hub.z;
+                    hub.y=cs*hub.y-ss*hub.z;
+                    hub.z=z;
+                    if(axle.z>0) hub={ct*hub.x+st*z,hub.y,-st*hub.x+ct*z};
+                    p=axle+hub;
+                }
+            }
+            for(size_t j=0;j<count;++j) p=p+part.deltas[samples[j]][i];
+            if(!part.wheel) p.y+=lift;
+            out.push_back({pose.world(p),part.paint?colored(vertex.color,livery):vertex.color});
+        }
     }
 }
 void ActorModels::append(WorldMesh& out,ModelKind kind,Vec3 pos,float yaw,float pitch,
-                         float roll,Vec3 tint,float pose) const {
-    const auto& frames=models_[size_t(kind)];
-    float cy=std::cos(yaw),sy=std::sin(yaw),cp=std::cos(pitch),sp=std::sin(pitch);
-    float cr=std::cos(roll),sr=std::sin(roll);
-    pose=clamp01(pose);
-    for(size_t i=0;i<frames.first.size();++i) {
-        const auto& v=frames.first[i];
-        Vec3 p=frames.last.empty()?v.position:mix(v.position,frames.last[i].position,pose);
-        float x=cr*p.x-sr*p.y,y=sr*p.x+cr*p.y;
-        float z=cp*p.z-sp*y;
-        out.push_back({pos+Vec3{cy*x+sy*z,cp*y+sp*p.z,-sy*x+cy*z},
-                       {v.color.x*tint.x,v.color.y*tint.y,v.color.z*tint.z}});
+                         float roll,Vec3 tint,float frame) const {
+    if(kind==ModelKind::Car||kind==ModelKind::Coupe) {
+        appendCar(out,kind,pos,yaw,pitch,roll,colored(rgb(0xf5794e),tint),RallySetup::Tarmac,{});
+        return;
+    }
+    const ActorPose pose(pos,yaw,pitch,roll);
+    for(const Part& part:models_[size_t(kind)]) {
+        for(size_t i=0;i<part.base.size();++i) {
+            const auto& v=part.base[i];
+            auto p=v.position;
+            if(!part.deltas.empty()) p=p+part.deltas.front()[i]*clamp01(frame);
+            out.push_back({pose.world(p),colored(v.color,tint)});
+        }
     }
 }
 } // namespace fz

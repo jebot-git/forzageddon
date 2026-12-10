@@ -115,7 +115,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
     game.start(mode);
     Wheel wheel;
     DriveAudio audio;
-    HudOptions hud{.vr=true};
+    HudOptions hud{.vr=true,.touch=true};
     SeatedView seat;
     avp::Tracking previous{};
     constexpr double tick = 1./120;
@@ -134,12 +134,13 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
             if (event.type != SDL_KEYDOWN || event.key.repeat) continue;
             switch (event.key.keysym.scancode) {
             case SDL_SCANCODE_ESCAPE: if (hud.help) hud.help=false; else closing=true; break;
+            case SDL_SCANCODE_G:
             case SDL_SCANCODE_H: hud.help=!hud.help; break;
             case SDL_SCANCODE_TAB: hud.showScores=!hud.showScores; break;
             case SDL_SCANCODE_C: centerRequested=true; break;
-            case SDL_SCANCODE_1: restart(Mode::Circuit); break;
-            case SDL_SCANCODE_2: restart(Mode::Rally); break;
-            case SDL_SCANCODE_3: restart(Mode::Junction); break;
+            case SDL_SCANCODE_1: if (hud.help) game.service(true,false,false); else restart(Mode::Circuit); break;
+            case SDL_SCANCODE_2: if (hud.help) game.service(false,true,false); else restart(Mode::Rally); break;
+            case SDL_SCANCODE_3: if (hud.help) game.service(false,false,true); else restart(Mode::Junction); break;
             case SDL_SCANCODE_F: restart(Mode::Roam); break;
             case SDL_SCANCODE_RETURN: restart(game.mode); break;
             case SDL_SCANCODE_R: if (!hud.help) game.recover(); break;
@@ -163,9 +164,13 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         const bool active = headset.focused() && tracking.headValid;
         if (active) {
             if (tracking.menu && !previous.menu) hud.help=!hud.help;
-            if (tracking.facePrimary[0] && !previous.facePrimary[0]) restart(nextMode(game.mode));
-            if (tracking.faceSecondary[0] && !previous.faceSecondary[0] && !hud.help) game.recover();
-            if (tracking.inventory && !previous.inventory) restart(game.mode);
+            bool cycle=tracking.facePrimary[0] && !previous.facePrimary[0];
+            bool recover=tracking.faceSecondary[0] && !previous.faceSecondary[0];
+            bool replay=tracking.inventory && !previous.inventory;
+            if (hud.help) game.service(cycle,recover,replay);
+            else if (cycle) restart(nextMode(game.mode));
+            else if (replay) restart(game.mode);
+            else if (recover) game.recover();
             centerRequested |= tracking.recenter && !previous.recenter;
         }
         if (tracking.headValid && (!seat.ready() || centerRequested)) {
@@ -189,9 +194,10 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         input = mergeControls(input,wheel.sample(active));
         const auto buttons = wheel.commands();
         if (buttons.guide) hud.help=!hud.help;
-        if (buttons.cycle) restart(nextMode(game.mode));
-        if (buttons.restart) restart(game.mode);
-        if (buttons.recover && !hud.help) game.recover();
+        if (hud.help) game.service(buttons.cycle,buttons.recover,buttons.restart);
+        else if (buttons.cycle) restart(nextMode(game.mode));
+        else if (buttons.restart) restart(game.mode);
+        else if (buttons.recover) game.recover();
         if (buttons.recenter && tracking.headValid) seat.recenter(headset.headPose());
         int crashes=game.mayhem.score.crashes;
         if (active && !hud.help && lastDisplayTime) {
@@ -207,7 +213,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         lastDisplayTime=timing.predictedDisplayTime;
         if (game.mayhem.score.crashes > crashes) headset.haptic(.4f,65);
         bool driving = active && !hud.help;
-        audio.update(std::hypot(game.car.vx,game.car.vz),driving?input.throttle:0,
+        audio.update(game.car.rpm,std::hypot(game.car.vx,game.car.vz),driving?input.throttle:0,
                      driving?game.car.wheelspin:0,driving && game.boosting,game.mayhem.score.crashes,game.mayhem.score.kills);
         const auto cockpit=seatCamera(game);
         if (tracking.headValid) geometry.update(scene.build(cockpit,game,hud));

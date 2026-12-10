@@ -52,7 +52,8 @@ Function extension(XrInstance instance,const char* name) {
 std::filesystem::path copyAssets(ANativeActivity* activity) {
     const auto root=std::filesystem::path(activity->internalDataPath)/"assets";
     std::filesystem::create_directories(root/"type");
-    for(const char* item:{"rally.md3","marshal.md3","cargo.md3","type/display.fzm","type/instrument.fzm"}) {
+    for(const char* item:{"rally.md3","coupe.md3","spectator.md3","marshal.md3","cargo.md3",
+                          "gib_head.md3","gib_torso.md3","gib_arm.md3","gib_leg.md3","type/display.fzm","type/instrument.fzm"}) {
         using Asset=std::unique_ptr<AAsset,decltype(&AAsset_close)>;
         Asset asset(AAssetManager_open(activity->assetManager,item,AASSET_MODE_STREAMING),AAsset_close);
         if(!asset) throw std::runtime_error(std::string("Missing APK asset ")+item);
@@ -306,7 +307,7 @@ class Quest {
         create.next=&androidInfo;
         std::snprintf(create.applicationInfo.applicationName,XR_MAX_APPLICATION_NAME_SIZE,"Forzageddon");
         std::snprintf(create.applicationInfo.engineName,XR_MAX_ENGINE_NAME_SIZE,"XR64");
-        create.applicationInfo.applicationVersion=1;
+        create.applicationInfo.applicationVersion=2;
         create.applicationInfo.engineVersion=1;
         create.applicationInfo.apiVersion=XR_MAKE_VERSION(1,0,0);
         create.enabledExtensionCount=2;
@@ -422,7 +423,8 @@ class Quest {
             input.menu|=buttons.guide;
             if(input.menu) help=!help;
             if(input.recenter) recenterRequested=true;
-            if(!help) {
+            if(help) game.service(input.cycle,input.recover,input.restart);
+            else {
                 if(input.cycle) game.start(static_cast<fz::Mode>((int(game.mode)+1)%4));
                 else if(input.restart) game.start(game.mode);
                 else if(input.recover) game.recover();
@@ -460,7 +462,7 @@ class Quest {
             recenterRequested=false;
         }
         auto camera=fz::seatCamera(game);
-        graphics.update(scene.build(camera,game,{help,false,true}));
+        graphics.update(scene.build(camera,game,{help,false,true,true}));
         for(size_t i=0;i<eyes.size();i++) {
             const auto& eye=eyes[i];
             uint32_t index{};

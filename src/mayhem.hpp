@@ -1,19 +1,25 @@
 #pragma once
 
+#include "damage.hpp"
+#include <array>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
 namespace fz {
 struct Car;
+struct WorldBox;
 
-enum class ActorKind { Traffic, Pedestrian, Breakable };
+enum class ActorKind { Traffic, Pedestrian, Breakable, Obstacle };
 struct Actor {
     ActorKind kind{};
     float x{}, z{}, yaw{}, vx{}, vz{}, spin{};
-    bool active{true}, wrecked{};
+    bool active{true}, wrecked{}, loose{};
     float startX{}, startZ{}, endX{}, endZ{}, speed{}, patrolDistance{};
-    float previousX{}, previousZ{};
+    float previousX{}, previousZ{}, wallTime{};
+    float mass{}, halfWidth{}, halfLength{}, height{};
+    Damage damage{};
 };
 
 enum class EffectKind { Spark, Shard, Smoke, Gore, Splat };
@@ -23,35 +29,59 @@ struct Effect {
     float vx{}, vy{}, vz{}, life{};
 };
 
+enum class GibKind { Head, Torso, Arm, Leg };
+struct Gib {
+    GibKind kind{};
+    float x{}, y{}, z{}, yaw{}, pitch{}, roll{}; // World coordinates, metres and radians.
+    float vx{}, vy{}, vz{}, spin{}, tumble{}, life{};
+};
+struct TireTrack {
+    float x0{}, z0{}, x1{}, z1{}, width{}, strength{}, life{};
+};
+struct GlassSplash {
+    float x{}, y{}, size{}, strength{}; // Centered windshield, +x right / +y up.
+};
+
 struct Score {
     int kills{}, crashes{}, burnouts{}, chain{};
     int killPoints{}, crashPoints{}, burnoutPoints{}, gorePoints{};
     int total() const { return killPoints + crashPoints + burnoutPoints + gorePoints; }
 };
 
+using GroundSampler = float (*)(float,float);
 class Mayhem {
 public:
     std::vector<Actor> actors;
     std::vector<Effect> effects;
+    std::vector<Gib> gibs;
+    std::vector<TireTrack> tracks;
+    std::vector<GlassSplash> windshield;
     Score score;
     std::string latest;
     float noticeTime{};
+    float playerMass = 1200.f;
 
-    void add(ActorKind kind, float x, float z, float endX, float endZ, float speed);
-    void step(Car& car, float previousX, float previousZ, float dt);
+    Actor& add(ActorKind kind, float x, float z, float endX, float endZ, float speed);
+    void step(Car& car, float previousX, float previousZ, float dt,
+              GroundSampler ground=nullptr, std::span<const WorldBox> walls={});
     bool wall(Car& car, float previousX, float previousZ,
               float minX, float minZ, float maxX, float maxZ);
+    void resetVehicleEffects();
 
 private:
-    std::uint32_t randomState{0x9efULL};
+    struct WheelMark { float x{},z{}, ink{}; bool connected{}; };
+    std::array<WheelMark,4> tires{};
+    std::uint32_t randomState{0x9efu};
     float chainTime{}, wallCooldown{}, burnoutClock{}, smokeClock{};
     bool burning{};
     float random();
     void burst(EffectKind kind, float x, float z, float vx, float vz, int count);
     void announce(const char* label, int points);
     void crash(float x, float z, float severity, const char* label);
-    bool hit(Actor& target, float vx, float vz, bool secondary);
-    void updateEffects(float dt);
+    void runover(Actor&, float vx, float vz, float closing, GroundSampler);
+    void splashGlass(float across);
+    void tireBlood(const Car&, float previousX, float previousZ, float dt, GroundSampler);
+    void updateEffects(float dt, GroundSampler);
     void burnout(const Car& car, float dt);
 };
 }

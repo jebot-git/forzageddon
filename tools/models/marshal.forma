@@ -1,0 +1,12 @@
+# The limb identifiers carry the attachment and gait channel into the MD3 bake.
+torso__jacket__chest = box(0.47,0.51,0.30) | bevel(vertical,0.075,2) | move(0,1.13,0)
+torso__denim__hips = box(0.40,0.21,0.27) | bevel(vertical,0.045) | move(0,0.85,0.00)
+torso__reflector__top = box(0.473,0.053,0.303) | bevel(vertical,0.077) | move(0,1.18,0)
+torso__reflector__bottom = box(0.473,0.044,0.303) | bevel(vertical,0.077) | move(0,0.99,0)
+torso__graphite__radio = box(0.085,0.12,0.04) | move(-0.11,1.26,0.158)
+torso__graphite__neck = box(0.18,0.12,0.15) | move(0,1.42,-0.01)
+head__skin__face = box(0.255,0.274,0.246) | bevel(vertical,0.048,2) | move(0,1.59,0.01)
+head__skin__nose = box(0.070,0.072,0.050) | bevel(vertical,0.019) | move(0,1.59,0.143)
+head__graphite__glasses = box(0.246,0.039,0.035) | move(0,1.626,0.130)
+head__ivory__cap = box(0.281,0.127,0.278) | bevel(vertical,0.056,2) | move(0,1.739,-0.008)
+head__ivory__visor = box(0.268,0.029,0.198) | bevel(vertical,0.024) | move(0,1.69,0.125)

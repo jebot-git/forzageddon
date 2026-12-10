@@ -7,7 +7,12 @@
 
 namespace fz {
 enum class Mode { Roam, Circuit, Rally, Junction };
-struct GhostSample { float time, x, y, z, yaw, pitch, roll; };
+struct GhostSample {
+    float time, x, y, z, yaw, pitch, roll;
+    ModelKind body{ModelKind::Car};
+    RallySetup setup{RallySetup::Tarmac};
+    Damage damage{};
+};
 struct Record { float time{}; std::vector<GhostSample> path; };
 
 class Game {
@@ -15,6 +20,12 @@ public:
     Game();
     void start(Mode);
     void recover();
+    // In the paused service menu these are the event, recover and replay buttons.
+    void service(bool body,bool setup,bool paint);
+    const char* setupName() const;
+    const char* bodyName() const;
+    const char* paintName() const;
+    iron::Vec3 paintColor() const;
     void step(Controls input, float dt);
     const std::vector<Gate>& gates() const;
     const char* eventName() const;
@@ -24,10 +35,13 @@ public:
     float best() const;
 
     Car car;
+    ModelKind body=ModelKind::Car;
+    unsigned paint{};
     Mayhem mayhem;
     Mode mode = Mode::Roam;
     float elapsed{}, worldTime{}, boost = 1, crashFlash{};
     int checkpoint{}, resultScore{};
+    float jumpDistance{},landingNotice{};
     bool finished{}, boosting{};
     static constexpr float junctionDuration = 45.f;
 
@@ -35,6 +49,8 @@ private:
     std::array<Record,2> records;
     std::vector<GhostSample> recording;
     int junctionBest{};
+    float airborneTime{},airDistance{};
+    GhostSample captureGhost() const;
     Gate startPose() const;
     void positionCar(Gate);
 };
