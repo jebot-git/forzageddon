@@ -7,7 +7,7 @@
 
 #if XR64_HAS_XR
 #include "audio.hpp"
-#include "mesh_renderer.hpp"
+#include "world_renderer.hpp"
 #include "wheel.hpp"
 #include "xr.hpp"
 #include "xr_view.hpp"
@@ -47,37 +47,6 @@ struct Mirror {
     }
 };
 
-struct Geometry {
-    iron::MeshRenderer draw;
-    iron::MeshRenderer::GpuMesh terrain, actors;
-    explicit Geometry(const Scene& scene) : terrain(draw.upload(scene.environment())) {}
-    ~Geometry() { draw.release(actors); draw.release(terrain); }
-
-    void update(const iron::WorldMesh& mesh) {
-        if (!actors.vao) {
-            actors = draw.upload(mesh);
-            return;
-        }
-        // Both eyes share the posed actor/HUD triangles for this display time.
-        glBindBuffer(GL_ARRAY_BUFFER,actors.vbo);
-        glBufferData(GL_ARRAY_BUFFER,GLsizeiptr(mesh.size()*sizeof(iron::WorldVertex)),mesh.data(),GL_STREAM_DRAW);
-        actors.count = GLsizei(mesh.size());
-    }
-
-    void eye(const avp::Matrix& projection, int width, int height) {
-        glViewport(0,0,width,height);
-        glEnable(GL_DEPTH_TEST);
-        glDepthMask(GL_TRUE);
-        glDisable(GL_CULL_FACE);
-        glClearColor(.55f,.70f,.77f,1);
-        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-        iron::MeshFrame frame;
-        frame.viewProjection = projection;
-        draw.draw(terrain,frame);
-        draw.draw(actors,frame);
-    }
-};
-
 float axis(float value) {
     constexpr float dead = .12f;
     return std::copysign(std::clamp((std::abs(value)-dead)/(1.f-dead),0.f,1.f),value);
@@ -99,7 +68,7 @@ int unavailable(bool strict, const std::string& reason) {
 }
 }
 
-int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int frameLimit) {
+int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int frameLimit, const Environment& initialEnvironment) {
     Mirror mirror;
     avp::XR headset;
     try {
@@ -111,10 +80,11 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
     SDL_ShowWindow(mirror.window);
     std::cout << "Forzageddon stereo | " << headset.description() << '\n';
     Scene scene(assets);
-    Geometry geometry(scene);
+    WorldRenderer geometry(scene.environment());
     Game game;
     loadDesktopGarage(game);
     game.start(mode);
+    game.environment=initialEnvironment;
     Wheel wheel;
     DriveAudio audio;
     HudOptions hud{.vr=true,.touch=true};
@@ -141,6 +111,8 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
             case SDL_SCANCODE_TAB: if (hud.help) game.nextGaragePage(); else hud.showScores=!hud.showScores; break;
             case SDL_SCANCODE_Q: game.paddles(hud.help,true,false); break;
             case SDL_SCANCODE_E: game.paddles(hud.help,false,true); break;
+            case SDL_SCANCODE_Y: game.environment.cycleWeather(); break;
+            case SDL_SCANCODE_T: game.environment.cycleTime(); break;
             case SDL_SCANCODE_M: game.toggleShifting(); break;
             case SDL_SCANCODE_DOWN: if (hud.help) game.selectTune(1); break;
             case SDL_SCANCODE_UP: if (hud.help) game.selectTune(-1); break;
@@ -235,11 +207,11 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         audio.update(game.car.rpm,std::hypot(game.car.vx,game.car.vz),driving?input.throttle:0,
                      driving?game.car.wheelspin:0,driving && game.nitro.active,game.mayhem.score.crashes,game.mayhem.score.kills,engineCylinders(game.car.tune,game.car.modelIndex));
         const auto cockpit=seatCamera(game);
-        if (tracking.headValid) geometry.update(scene.build(cockpit,game,hud));
+        if (tracking.headValid) geometry.update(scene,cockpit,game,hud);
         int eyes = 0;
         try {
             headset.endFrame([&](const XrView& view,int,int width,int height) {
-                geometry.eye(seat.projection(cockpit,view),width,height);
+                geometry.draw(seat.projection(cockpit,view),width,height);
                 ++eyes;
             },true);
         } catch (const std::exception& e) {
@@ -260,7 +232,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
 }
 #else
 namespace fz {
-int playOpenXR(const std::filesystem::path&, Mode, bool strict, int) {
+int playOpenXR(const std::filesystem::path&, Mode, bool strict, int, const Environment&) {
     if (strict) throw std::runtime_error("This build of XR64 lacks OpenXR support");
     return -1;
 }

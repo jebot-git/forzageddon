@@ -96,6 +96,40 @@ int main() {
     }
     check(prototype.z<29.f && tourer.z>40.f, "model tire grip changes actual stopping distance");
 
+    for(Surface surface : {Surface::Asphalt,Surface::Gravel,Surface::Grass}) {
+        std::array<float,3> distances{},launches{},coasts{};
+        const std::array roads{RoadCondition{},RoadCondition{1.f,0.f},RoadCondition{0.f,1.f}};
+        for(size_t j=0;j<roads.size();++j) {
+            Car stopping{.vz=100.f/3.6f}, launch, coasting{.vz=20.f};
+            for(int i=0;i<2000 && stopping.vz>.5f;++i)
+                drive(stopping,{.brake=1.f},surface,0.f,tick,roads[j]);
+            for(int i=0;i<360;++i) {
+                drive(launch,gas,surface,0.f,tick,roads[j]);
+                drive(coasting,{},surface,0.f,tick,roads[j]);
+            }
+            distances[j]=stopping.z; launches[j]=launch.vz; coasts[j]=coasting.vz;
+            check(stopping.vz<=.5f,"vehicle stops on every weather and road combination");
+        }
+        check(distances[1]>distances[0]+5.f && distances[2]>distances[1],
+              "wet and snowy surfaces extend emergency braking distance");
+        check(launches[0]>launches[1]+1.f && launches[1]>launches[2]+.5f,
+              "wet and snowy surfaces reduce launch traction");
+        check(coasts[0]>coasts[1]+.1f && coasts[1]>coasts[2]+.2f,
+              "standing water, mud and snow add rolling resistance");
+    }
+    Car split{.vz=20.f};
+    drive(split,{.brake=1.f},level,splitGrip,tick,{1.f,.2f});
+    check(split.wheels[0].surface==Surface::Asphalt && split.wheels[1].surface==Surface::Grass
+          && split.wheels[0].gripCoefficient>split.wheels[1].gripCoefficient
+          && split.wheels[1].rollingResistance>split.wheels[0].rollingResistance,
+          "each wheel resolves its own material even under the same weather");
+    Car tread,slickSnow;
+    setTuneIndex(tread.tune,TuneItem::Tires,2); setTuneIndex(slickSnow.tune,TuneItem::Tires,1);
+    drive(tread,{},Surface::Gravel,0.f,tick,{1.f,1.f});
+    drive(slickSnow,{},Surface::Gravel,0.f,tick,{1.f,1.f});
+    check(tread.wheels[0].gripCoefficient>1.7f*slickSnow.wheels[0].gripCoefficient,
+          "loose tread retains more snow adhesion than a tarmac slick");
+
     Car turning = asphalt, sliding = asphalt;
     run(turning, {.steer = 1.f}, 75);
     run(sliding, {.steer = 1.f, .handbrake = true}, 75);

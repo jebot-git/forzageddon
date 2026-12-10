@@ -1,6 +1,9 @@
 # Cinder R4 rally hardware fitted to the CC0 Street Racing Car hatch.
 common__graphite__undertray = box(1.38,0.07,2.95) | bevel(vertical,0.03) | move(0,0.29,0)
 common__graphite__airbox = box(0.39,0.073,0.29) | bevel(vertical,0.035) | move(0,1.53,-0.36)
-sport__graphite__splitter = box(1.83,0.057,0.24) | bevel(vertical,0.06) | move(0,0.30,1.94)
-works__graphite__splitter = box(1.96,0.060,0.38) | bevel(vertical,0.08) | move(0,0.27,1.95)
-raid__alloy__sumpguard = box(1.26,0.07,0.51) | bevel(vertical,0.048) | rot(-13,0,0) | move(0,0.32,1.85)
+common__graphite__steml = box(0.15,0.041,0.066) | move(-0.94,1.04,0.54)
+common__graphite__stemr = box(0.15,0.041,0.066) | move(0.94,1.04,0.54)
+common__paint__mirrorl = box(0.18,0.093,0.12) | bevel(vertical,0.023) | move(-1.04,1.07,0.54)
+common__paint__mirrorr = box(0.18,0.093,0.12) | bevel(vertical,0.023) | move(1.04,1.07,0.54)
+common__glass__backl = box(0.14,0.061,0.012) | move(-1.04,1.07,0.476)
+common__glass__backr = box(0.14,0.061,0.012) | move(1.04,1.07,0.476)

@@ -70,3 +70,17 @@ Mass sets acceleration, spring loads and collision response. Each chassis also h
 | Switchback RS | AWD | 1050 | 317 | 3.09 | 221.3 | 28.4 |
 | Outrider Baja | AWD | 1700 | 290 | 4.46 | 195.7 | 34.4 |
 | Vector PX | RWD | 955 | 371 | 3.38 | 285.4 | 26.9 |
+
+### Weather and tire contact
+
+The clock advances one solar hour per 40 seconds of driving. The sun changes direction throughout the day, with twilight near 06:00 and 18:00. Manual time selection blends to the next six-hour interval. Natural fronts cycle through rain, fog, clearing and snow. Manual weather selection requests the next condition and keeps it for two minutes before the natural sequence resumes. Visual rain, snow, fog and cloud amounts ease toward each new forecast over several seconds.
+
+Rain accumulates on the road and drains after precipitation ends. Snow takes time to cover the ground, then melts into water, more quickly in rain and daylight. Fog alone changes visibility. Each contact samples the local road material and applies that material's response to water or snow. Saturated grass has higher rolling resistance and loses considerably more grip than wet gravel. Water reduces high-speed asphalt traction, and loose tread retains more snow grip than a tarmac slick.
+
+These are level-ground Cinder R4 measurements at 120 Hz, on standard stage tires with the Tarmac setup, boost off. Braking starts at 100 km/h and ends below 0.5 m/s. Launch speed is measured three seconds after full throttle from rest.
+
+| Tire contact | Dry braking (m) | Saturated braking (m) | Snow braking (m) | Dry / saturated / snow launch (km/h) |
+| --- | ---: | ---: | ---: | --- |
+| Asphalt | 31.8 | 43.4 | 71.6 | 86.5 / 73.0 / 42.7 |
+| Gravel | 47.8 | 55.2 | 68.6 | 63.2 / 53.5 / 39.8 |
+| Grass | 59.2 | 83.2 | 83.7 | 45.3 / 20.1 / 17.0 |

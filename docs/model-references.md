@@ -14,9 +14,9 @@ All 16 chassis ship as editable MD3 animations. The lineup includes a station wa
 | Union Interceptor, Brass Eight, Parcel Express | GGBotNet’s Car 5 police body including the lightbar, Car 7 vintage tourer and Car 8 step van |
 | Nomad 452 | Mehozavr’s UAZ 452 FBX and the two original paint atlases |
 | Tundra Scout | artie31’s Soviet off-road FBX, with the hardtop cut back to the windshield and new open cabin, seats and roll bar. The donor rear-mounted spare is retained |
-| Solstice GT | Alexander123’s free coupe Unity package, using the FBX body, metal bumper and wing |
+| Solstice GT | Alexander123’s free coupe Unity package, using the FBX body and metal bumper. The game fits its own selectable rear aerofoil |
 | Breakwater Ute | Original Forma single cab with separate bed sides, ribbed floor, tailgate and bumper |
-| Switchback RS | Cinder donor widened and lowered, with individual fender flares, dive planes, front splitter, roof duct and fixed hillclimb wing |
+| Switchback RS | Cinder donor widened and lowered, with individual fender flares, dive planes, front splitter, roof duct and selectable high-mounted hillclimb wing |
 | Outrider Baja | Original raised Forma pickup with open bed, spare wheel, braced cage, side bars and five roof lamps |
 | Vector PX | Original Forma closed prototype with pontoon fenders, cockpit bubble, dorsal fin, louvers, floor and wing |
 
@@ -30,7 +30,13 @@ Q3Rally’s Mini MD3 separates the glass, roof, main body, bumpers and lights. I
 
 ## Equipment and damage
 
-Tarmac uses slim spokes and slicks. Gravel adds smaller rims, block tread, mudflaps and 52 mm of chassis lift. Raid adds larger tread blocks, a skid plate, four auxiliary lamps and 135 mm of chassis lift. Street and loose tire choices can override the standard wheels, and the spring setting raises or lowers the body while the wheels stay on the ground. Club, Sport and Works kits change the foil and brackets. Sport adds side skirts, and Works adds canards, splitter and diffuser vanes. On the starter cars, these kits also change the racing graphics.
+The five wheel faces are pressed steel, vintage bronze, rally spokes, split spokes and directional fan blades. Street tires use a low-profile sidewall. Gravel uses a smaller rim, block tread, mudflaps and 52 mm of chassis lift. Raid uses deeper tread, a tucked-in sump shield and 135 mm of lift. Four forward lamps bolt to the grille on most Raid cars. The Outrider keeps its existing five-lamp roof bar.
+
+Club, Sport and Works fit different hardware to each body family. Competition cars carry one blade with progressively taller stays and endplates. The Solstice, Switchback and Vector have a single set of rear-wing mounts. The estate and vans use roof pads and rails. The two pickups carry equipment along their cargo-bed sides. The Scout uses its roll bar and rear sill as rack mounts. The Brass Eight keeps the external fenders and adds brightwork to its running boards. The geometry is sampled at every attachment point, including the feet under each wing, the lamp brackets and the underside mounts for the sump shield.
+
+The vertex-color bake gives the original donors and Forma bodies a common range for paint, reflective glass, optics and rubber. Small tail lamps and indicators retain their source colors through atlas reduction. On the Cinder and Vela, window seals and race markings follow the original panel triangles around folds and shut lines. The wheel openings include recessed liners and clearance for the steered tire at the lowest spring setting.
+
+![Rear three-quarter view of all 16 cars with the Works kit and Raid equipment](vehicle-fitment.png)
 
 ![Both starter chassis fitted for Tarmac, Gravel and Raid, with Club, Sport and Works equipment](rally-setups.png)
 
@@ -53,6 +59,8 @@ python3 tools/models/prepare_cc0.py
 python3 tools/models/prepare_roster.py
 ```
 
-A Tarmac/Club exterior draws between 3,680 triangles for the Breakwater and 13,972 for the Vela. The Raid/Works range is 4,768–15,192 triangles. Each MD3 surface stays within 4,096 vertices and 8,192 triangles. The model loader keeps the two traffic chassis and the three most recently used additional chassis available as needed. The test suite checks independent deformation, animated wheels, body dimensions, tuning and file budgets for all 16 cars.
+A Tarmac/Club exterior draws between 4,717 and 12,311 triangles. Raid/Works draws 5,313–12,923. Each MD3 surface stays within 4,096 vertices and 8,192 triangles. The model loader retains the two traffic chassis and caches up to three additional cars.
+
+The model test renders all 1,296 combinations of chassis, stage kit, cosmetic kit, tire choice and spring setting. It checks all four tire contact patches, finite coordinates, physical bounds and wheel-tub clearance. It also checks for coincident faces between simultaneously mounted parts on the exported MD3 grid. Damage frames, steering, wheel rotation and livery have separate assertions.
 
 The pedestrian and debris models have a separate VRoid conversion pipeline. [Pedestrian geometry, source licenses and regeneration](pedestrian-models.md).

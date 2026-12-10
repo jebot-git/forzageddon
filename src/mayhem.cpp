@@ -50,7 +50,8 @@ struct Body {
     V2 velocityAt(V2 offset) const { return {vx+spin*offset.z,vz-spin*offset.x}; }
 };
 Body body(Actor& a) {
-    float s=std::sin(a.yaw), c=std::cos(a.yaw);
+    const float yaw=a.yaw+(isRoadside(a.kind) && a.loose?a.bendYaw:0.f);
+    float s=std::sin(yaw), c=std::cos(yaw);
     return {a.x,a.z,a.vx,a.vz,a.spin,{a.previousX,a.previousZ},{c,-s},{s,c},
             a.halfWidth,a.halfLength,a.mass,a.damage};
 }
@@ -149,6 +150,63 @@ void patrol(Actor& a, float dt) {
     a.yaw = std::atan2(a.vx, a.vz);
 }
 
+bool clearPath(V2 from,V2 to,std::span<const WorldBox> walls,float radius) {
+    if (std::abs(to.x)>worldLimit-radius || std::abs(to.z)>worldLimit-radius) return false;
+    for (const auto& w:walls) {
+        if (std::max(from.x,to.x)<w.minX-radius || std::min(from.x,to.x)>w.maxX+radius ||
+            std::max(from.z,to.z)<w.minZ-radius || std::min(from.z,to.z)>w.maxZ+radius) continue;
+        const float cx=(w.minX+w.maxX)*.5f,cz=(w.minZ+w.maxZ)*.5f;
+        if (contact(from.x-cx,from.z-cz,to.x-cx,to.z-cz,(w.maxX-w.minX)*.5f+radius,
+                    (w.maxZ-w.minZ)*.5f+radius).hit()) return false;
+    }
+    return true;
+}
+
+void flee(Actor& a,float dt,std::span<const WorldBox> walls) {
+    const float runningSeconds=std::min(dt,a.panicTime);
+    a.panicTime-=runningSeconds;
+    const V2 pos{a.x,a.z};
+    const float away=std::atan2(a.x-a.threatX,a.z-a.threatZ)+a.escapeBias;
+    const float stride=runningSeconds*(3.7f+std::abs(a.escapeBias));
+    a.vx=a.vz=0;
+    float best=-4;
+    for (float offset:{0.f,.55f,-.55f,1.05f,-1.05f,1.56f,-1.56f,2.1f,-2.1f}) {
+        const float candidate=away+offset;
+        const V2 heading{std::sin(candidate),std::cos(candidate)};
+        if (!clearPath(pos,pos+heading*std::max(stride,.95f),walls,a.halfWidth)) continue;
+        const float quality=std::cos(offset)+.28f*std::cos(candidate-a.yaw);
+        if (quality<=best) continue;
+        best=quality;
+        a.vx=heading.x*stride/dt;
+        a.vz=heading.z*stride/dt;
+    }
+    if (a.vx || a.vz) a.yaw=std::atan2(a.vx,a.vz);
+    a.x+=a.vx*dt; a.z+=a.vz*dt;
+    if (!a.panicTime) {
+        // Resume walking from the cover actually reached, without snapping back.
+        a.startX=a.x; a.startZ=a.z; a.patrolDistance=0;
+        if (!clearPath({a.x,a.z},{a.endX,a.endZ},walls,a.halfWidth)) {
+            a.endX=a.x; a.endZ=a.z;
+        }
+        a.vx=a.vz=0;
+    }
+}
+
+struct PieceShape { float x,y,z,halfX,halfY,halfZ; };
+constexpr PieceShape shapes[2][6]{
+#include "pedestrian_shapes.inc"
+};
+const PieceShape& shape(const Gib& g) {
+    int index=0;
+    switch (g.kind) {
+    case GibKind::Head: break;
+    case GibKind::Torso: index=1; break;
+    case GibKind::Arm: index=2+int(g.rightSide); break;
+    case GibKind::Leg: index=4+int(g.rightSide); break;
+    }
+    return shapes[int(g.pedestrian)][index];
+}
+
 void resolve(Car& car, const Contact& hit, float oldX, float oldZ,
              float targetVX, float targetVZ) {
     car.x = oldX + (car.x - oldX)*hit.fraction + hit.nx*(hit.penetration + .012f);
@@ -179,8 +237,16 @@ Actor& Mayhem::add(ActorKind kind, float x, float z, float endX, float endZ, flo
     case ActorKind::Obstacle:
         actor.mass=510; actor.halfWidth=.85f; actor.halfLength=1.15f; actor.height=1.f;
         break;
+    case ActorKind::Lamp:
+    case ActorKind::Sign:
+        actor.mass=kind==ActorKind::Lamp?72.f:18.f;
+        actor.baseWidth=actor.halfWidth=actor.halfLength=kind==ActorKind::Lamp?.14f:.11f;
+        actor.poleHeight=actor.height=kind==ActorKind::Lamp?6.48f:1.34f;
+        break;
     case ActorKind::Pedestrian:
-        actor.mass=1; actor.halfWidth=actor.halfLength=.32f; actor.height=1.72f;
+        actor.pedestrian=actors.size()%2?PedestrianStyle::Spectator:PedestrianStyle::Marshal;
+        actor.mass=1; actor.halfWidth=actor.halfLength=.32f;
+        actor.height=actor.pedestrian==PedestrianStyle::Marshal?1.78f:1.70f;
         break;
     }
     patrol(actor, 0.f);
@@ -263,7 +329,10 @@ void Mayhem::updateEffects(float dt,GroundSampler ground) {
         g.x+=g.vx*dt; g.y+=g.vy*dt; g.z+=g.vz*dt;
         g.vy-=10.8f*dt;
         g.yaw+=g.spin*dt; g.pitch+=g.tumble*dt; g.roll+=.65f*g.spin*dt;
-        float contactHeight=floorAt(ground,g.x,g.z)+(g.kind==GibKind::Torso?.23f:.115f);
+        const auto& bounds=shape(g);
+        const float cp=std::cos(g.pitch);
+        float contactHeight=floorAt(ground,g.x,g.z)+std::abs(cp*std::sin(g.roll))*bounds.halfX
+            +std::abs(cp*std::cos(g.roll))*bounds.halfY+std::abs(std::sin(g.pitch))*bounds.halfZ;
         if (g.y<=contactHeight) {
             g.y=contactHeight;
             g.vy=g.vy<-.8f ? -g.vy*.24f : 0.f;
@@ -305,19 +374,39 @@ void Mayhem::runover(Actor& target,float vx,float vz,float speed,GroundSampler g
     burst(EffectKind::Gore,target.x,target.z,vx,vz,14);
     float floor=floorAt(ground,target.x,target.z);
     const V2 right{std::cos(target.yaw),-std::sin(target.yaw)};
-    auto part=[&](GibKind kind,float side,float height) {
+    const V2 forward{-right.z,right.x};
+    auto part=[&](GibKind kind,bool rightSide) {
         if (gibs.size()>=96) gibs.erase(gibs.begin());
         Gib p{};
-        p.kind=kind;
-        p.x=target.x+right.x*side; p.y=floor+height; p.z=target.z+right.z*side;
-        p.vx=vx*.23f+(random()-.5f)*4.5f; p.vz=vz*.23f+(random()-.5f)*4.5f;
+        p.kind=kind; p.pedestrian=sharedGibs?PedestrianStyle::Marshal:target.pedestrian; p.rightSide=rightSide;
+        const auto& bounds=shape(p);
+        p.x=target.x+right.x*bounds.x+forward.x*bounds.z;
+        p.y=floor+bounds.y;
+        p.z=target.z+right.z*bounds.x+forward.z*bounds.z;
+        float scatter=kind==GibKind::Torso?2.4f:4.5f;
+        p.vx=vx*.23f+(random()-.5f)*scatter; p.vz=vz*.23f+(random()-.5f)*scatter;
         p.vy=2.f+random()*3.f; p.yaw=target.yaw; p.spin=(random()-.5f)*11.f;
         p.tumble=(random()-.5f)*11.f; p.life=7.f+random()*2;
         gibs.push_back(p);
     };
-    part(GibKind::Head,0,1.58f); part(GibKind::Torso,0,1.13f);
-    for (float side:{-1.f,1.f}) {
-        part(GibKind::Arm,.3f*side,1.1f); part(GibKind::Leg,.15f*side,.53f);
+    part(GibKind::Head,false); part(GibKind::Torso,false);
+    for (bool rightSide:{false,true}) {
+        part(GibKind::Arm,rightSide); part(GibKind::Leg,rightSide);
+    }
+}
+
+void Mayhem::alertWitnesses(const Actor& victim,std::span<const WorldBox> walls) {
+    for (auto& witness:actors) {
+        if (!witness.active || witness.kind!=ActorKind::Pedestrian) continue;
+        const float dx=victim.x-witness.x,dz=victim.z-witness.z;
+        const float range=std::hypot(dx,dz);
+        if (range>24.f) continue;
+        const float facing=dx*std::sin(witness.yaw)+dz*std::cos(witness.yaw);
+        if (range>7.f && facing<-.20f*range) continue;
+        if (!clearPath({witness.x,witness.z},{victim.x,victim.z},walls,0)) continue;
+        witness.threatX=victim.x; witness.threatZ=victim.z;
+        witness.escapeBias=(random()-.5f)*1.45f;
+        witness.panicTime=2.8f+random()*1.7f;
     }
 }
 
@@ -426,8 +515,14 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
         a.previousX=a.x; a.previousZ=a.z;
         if (!a.active) continue;
         if (!a.loose) {
-            patrol(a,dt);
+            if (a.kind==ActorKind::Pedestrian && a.panicTime>0) flee(a,dt,walls);
+            else patrol(a,dt);
             continue;
+        }
+        if (isRoadside(a.kind)) {
+            a.bend=std::min(1.54f,a.bend+dt*(2.5f+2.f*a.bend));
+            a.halfLength=a.baseWidth+.5f*a.poleHeight*std::sin(a.bend);
+            a.height=std::max(2.f*a.baseWidth,a.poleHeight*std::cos(a.bend));
         }
         a.x+=a.vx*dt; a.z+=a.vz*dt;
         a.yaw+=a.spin*dt;
@@ -479,11 +574,38 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
         if (target.kind==ActorKind::Pedestrian) {
             if (closing<4.f) return;
             runover(target,mover.vx,mover.vz,closing,ground);
+            alertWitnesses(target,walls);
             const V2 location=targetCenter-contactCenter;
             const float across=dot(location,mover.right),ahead=dot(location,mover.front);
             if (direct && -dot(n,mover.front)>.68f && ahead>0 && ahead<carLength+.6f
                 && std::abs(across)<1.07f && dot(V2{mover.vx,mover.vz},mover.front)>5.f)
                 splashGlass(across);
+            return;
+        }
+
+        if (isRoadside(target.kind) && !target.loose) {
+            const float energy=.5f*mover.mass*std::max(0.f,closing)*std::max(0.f,closing);
+            const float shearEnergy=target.mass*1250.f*(1.f-.35f*target.bend);
+            if (energy<shearEnergy) {
+                receiver.mass=0; // The footing holds until its fasteners shear.
+                const float speed=collide(mover,receiver,h,dt);
+                if (speed>1.5f && energy>900.f) {
+                    target.bendYaw=std::atan2(-n.x,-n.z)-target.yaw;
+                    target.bend=std::min(.82f,target.bend+.05f+.48f*energy/shearEnergy);
+                    if (!target.wrecked && speed>3.5f) {
+                        target.wrecked=true; crash(target.x,target.z,speed,"POST BENT");
+                    }
+                }
+                return;
+            }
+            const float speed=collide(mover,receiver,h,dt);
+            target.bendYaw=std::atan2(-n.x,-n.z)-target.yaw;
+            target.bend=std::max(.18f,target.bend);
+            target.loose=target.wrecked=true;
+            const float offset=.5f*target.poleHeight*std::sin(target.bend);
+            target.x-=n.x*offset; target.z-=n.z*offset;
+            target.previousX=target.x; target.previousZ=target.z;
+            crash(target.x,target.z,speed,target.kind==ActorKind::Lamp?"LAMP DOWN":"SIGN DOWN");
             return;
         }
 

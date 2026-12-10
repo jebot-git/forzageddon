@@ -1,6 +1,7 @@
 #pragma once
 
 #include "damage.hpp"
+#include "environment.hpp"
 #include "roster.hpp"
 #include <array>
 #include <cstddef>
@@ -29,6 +30,8 @@ bool isManual(const VehicleTune&);
 struct WheelContact {
     float normalLoad{}, compression{}, slip{}; // Newtons, metres, and normalised combined slip.
     bool grounded{};
+    Surface surface{};
+    float gripCoefficient{}, rollingResistance{}; // Conditions at this tire’s contact patch.
     float angle{}; // Rotation about this wheel’s axle, radians.
     float rimSpeed{}, previousHeight{}; // Circumferential wheel speed in m/s.
 };
@@ -59,6 +62,6 @@ struct Controls {
 
 using HeightSampler = float (*)(float x, float z);
 using SurfaceSampler = Surface (*)(float x, float z);
-void drive(Car&, const Controls&, HeightSampler, SurfaceSampler, float dt);
-void drive(Car&, const Controls&, Surface uniformSurface, float centreHeight, float dt);
+void drive(Car&, const Controls&, HeightSampler, SurfaceSampler, float dt, RoadCondition road={});
+void drive(Car&, const Controls&, Surface uniformSurface, float centreHeight, float dt, RoadCondition road={});
 } // namespace fz

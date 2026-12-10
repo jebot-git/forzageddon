@@ -10,7 +10,7 @@ bpy.ops.import_scene.fbx(filepath=source)
 selections={
     'nomad':(['Uaz'],(.895/.719,1.02,2.60/2.338),(.00,.251,-.043)),
     'tundra':(['Soviet offroad vehicle body.002'],(.895/1.12,.77,-2.60/3.607),(0.,-.103,0.)),
-    'solstice':(['Car.001','Bumper','Wing'],(21.3,18.3,2.60/.131),(.0,-.0015,-.039)),
+    'solstice':(['Car.001','Bumper'],(21.3,18.3,2.60/.131),(.0,-.0015,-.039)),
 }
 names,(sx,sh,sz),(x0,z0,y0)=selections[kind]
 out=[]

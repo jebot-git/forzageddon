@@ -84,6 +84,115 @@ void verifyImpacts() {
             junction.actors[1].damage.front>0 && rebound,"An obstacle knocks traffic into a solid wall and it rebounds");
 }
 
+void verifyWitnessesAndBodies() {
+    using namespace fz;
+    auto strike=[](Mayhem& m, std::span<const WorldBox> walls) {
+        Car car; car.z=2.2f; car.vz=19;
+        m.step(car,0,0,tick,nullptr,walls);
+    };
+    Mayhem city;
+    city.add(ActorKind::Pedestrian,0,4,0,4,0);
+    city.add(ActorKind::Pedestrian,-3,4,-3,4,0);
+    city.add(ActorKind::Pedestrian,5,4,5,4,0);
+    city.add(ActorKind::Pedestrian,0,16,0,16,0); // Facing away at a distance.
+    city.add(ActorKind::Pedestrian,0,-12,0,-12,0); // Looking toward the impact.
+    city.add(ActorKind::Pedestrian,0,-26,0,-26,0);
+    WorldBox walls[]{ {1.5f,1,2.4f,7}, {-5.6f,-6,-5.0f,9} };
+    strike(city,walls);
+    require(!city.actors[0].active && city.actors[1].panicTime>0 && city.actors[4].panicTime>0,
+            "Near and forward-facing witnesses see a runover");
+    require(!city.actors[2].panicTime && !city.actors[3].panicTime && !city.actors[5].panicTime,
+            "Occluded, distant, and backwards-facing pedestrians keep their patrols");
+    bool steered=false;
+    Car parked; parked.x=80;
+    for (int i=0;i<600;++i) {
+        float oldX=city.actors[1].x,oldZ=city.actors[1].z;
+        city.step(parked,80,0,tick,nullptr,walls);
+        const auto& witness=city.actors[1];
+        require(std::hypot(witness.x-oldX,witness.z-oldZ)<.07f,"Fleeing and resuming cannot teleport");
+        require(!(witness.x> -5.92f && witness.x< -4.68f && witness.z>-6 && witness.z<9),
+                "Witness never enters the wall's footprint");
+        steered|=std::abs(witness.z-4)>1.f;
+    }
+    require(steered && !city.actors[1].panicTime,"A witness scatters around cover and settles");
+
+    float heads[2]{};
+    for (int i=0;i<2;++i) {
+        Mayhem body;
+        body.sharedGibs=false;
+        body.add(ActorKind::Pedestrian,0,4,0,4,0).pedestrian=static_cast<PedestrianStyle>(i);
+        strike(body,{});
+        require(body.gibs.size()==6,"Six independent pieces for each pedestrian source");
+        int right=0;
+        for (const Gib& g:body.gibs) {
+            require(int(g.pedestrian)==i,"Debris retains the victim's source mesh");
+            right+=g.rightSide;
+            if (g.kind==GibKind::Head) heads[i]=g.y;
+        }
+        require(right==2,"Right arm and leg use their own geometry");
+    }
+    require(heads[0]>heads[1]+.05f,"Spawn centres come from each original body");
+    Mayhem shared;
+    require(shared.sharedGibs,"Shared base debris is the default");
+    shared.add(ActorKind::Pedestrian,0,4,0,4,0).pedestrian=PedestrianStyle::Spectator;
+    strike(shared,{});
+    require(shared.gibs.size()==6 && shared.gibs[0].y==heads[0] &&
+            std::all_of(shared.gibs.begin(),shared.gibs.end(),[](const Gib& p){return p.pedestrian==PedestrianStyle::Marshal;}),
+            "Shared debris uses the same base mesh and physical bounds for both actors");
+
+    Mayhem remote;
+    Car car; car.vz=26;
+    remote.add(ActorKind::Traffic,0,6,0,6,0);
+    remote.add(ActorKind::Pedestrian,0,11,0,11,0);
+    remote.add(ActorKind::Pedestrian,4,11,4,11,0);
+    while (!remote.actors.front().wrecked && car.z<7.f) trajectory(car,remote,1);
+    car.x=80; car.vz=0;
+    trajectory(car,remote,110);
+    require(remote.score.kills==1 && remote.actors[2].panicTime>0,
+            "A pedestrian witnesses a death caused by a remote moving wreck");
+}
+
+void verifyRoadside() {
+    using namespace fz;
+    const auto impact=[](ActorKind kind,float mass,float speed,float sideSpeed=0.f) {
+        Mayhem m;
+        m.playerMass=mass;
+        m.add(kind,0,4,0,4,0);
+        Car c; c.z=2.2f; c.vz=speed; c.vx=sideSpeed;
+        m.step(c,0,0,tick);
+        return m;
+    };
+    auto lamp=impact(ActorKind::Lamp,1200,7);
+    require(lamp.actors[0].bend>.1f && !lamp.actors[0].loose && lamp.actors[0].z==4,
+            "A normal urban impact leaves a bent pole attached at its base");
+    auto sign=impact(ActorKind::Sign,1200,4);
+    require(sign.actors[0].bend>0 && !sign.actors[0].loose,"Ordinary collision bends a sign");
+    require(!impact(ActorKind::Lamp,1200,3,28).actors[0].loose,"High tangential speed does not shear the footing");
+    require(!impact(ActorKind::Lamp,600,14).actors[0].loose,"Light striker cannot shear the same pole");
+    auto detached=impact(ActorKind::Lamp,1800,14);
+    require(detached.actors[0].loose && detached.actors[0].vz>4 && detached.score.crashes==1,
+            "High normal energy shears the lamp and transfers momentum");
+    Car parked; parked.x=100;
+    for (int i=0;i<180;++i) detached.step(parked,100,0,tick);
+    const auto& pole=detached.actors[0];
+    require(pole.z>7 && pole.bend>1.45f && pole.halfLength>3 && pole.height<.4f,
+            "Detached lamp tumbles flat and presents its length as a low obstacle");
+    auto signDown=impact(ActorKind::Sign,1200,11);
+    require(signDown.actors[0].loose && signDown.actors[0].vz>0,"A severe sign strike dislodges the assembly");
+
+    Mayhem district;
+    populateRoadside(district);
+    require(district.actors.size()==15+2*(roads().back().points.size()-1),
+            "Each boulevard fixture and quarry marker has one dynamic actor");
+    for (const auto& a:district.actors) {
+        iron::WorldMesh mesh; appendRoadside(mesh,a);
+        require(!mesh.empty(),"Every fixture has dynamic render geometry");
+        for (const auto& b:colliders())
+            require(a.x<b.minX || a.x>b.maxX || a.z<b.minZ || a.z>b.maxZ,
+                    "No indestructible collider remains in the fixture socket");
+    }
+}
+
 void verifyRunovers() {
     using namespace fz;
     Car car{}; car.vz=18;
@@ -224,5 +333,7 @@ int main() {
     require(!wall.wall(car, 11,0, -3,8,3,9), "Parallel pass");
     verifyImpacts();
     verifyRunovers();
+    verifyWitnessesAndBodies();
+    verifyRoadside();
     return 0;
 }

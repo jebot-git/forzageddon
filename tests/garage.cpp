@@ -53,6 +53,14 @@ int main() {
         require(loaded.car.modelIndex==2 && !loaded.browsingLocked(),"Earned third car equips its physical chassis");
         loaded.browseCar(13);
         require(loaded.catalog==15 && loaded.browsingLocked() && loaded.car.modelIndex==2,"Inspecting a locked car preserves driven chassis");
+        loaded.garagePage=Game::GaragePage::Guide;
+        loaded.service(false,false,true);
+        loaded.paddles(true,true,false);
+        loaded.paddles(true,false,true);
+        require(loaded.environment.weather==Weather::Rain && loaded.environment.hour==18,"Paused guide changes weather and time");
+        Game preferences;
+        preferences.useGarageFile(path);
+        require(!preferences.sharedGibs,"Driver debris preference survives relaunch");
         std::ofstream(path,std::ios::trunc)<<"FZ1 1\n2 1 1 2";
         Game truncated;
         truncated.useGarageFile(path);

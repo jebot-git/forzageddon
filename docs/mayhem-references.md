@@ -10,3 +10,8 @@
 The two north-facing ramps are left of the Foundry start grid and on the eastern industrial road. Their decks contribute to each wheel’s sampled road height. A high jump can clear a barrier or a car. Contact at the same elevation transfers linear and angular momentum into vehicles, breakable cargo, tire stacks and movable concrete barriers. Wrecks can hit walls or continue into another vehicle.
 
 An impact can retire either pedestrian model and release six separately simulated pieces. Blood under a grounded tire feeds that tire’s own fading trail until it runs dry. Windshield splashes require a frontal hit and attach to the car so the driver can turn their head in VR. [Collision and effects tests](../tests/mayhem.cpp)
+
+
+A witness who sees a pedestrian struck by the driver or by a moving wreck runs from the impact. Nearby witnesses can turn and run even when facing away. At greater distances the impact must be within their field of view, and buildings block sight at all distances. Witnesses choose diverging escape directions and avoid solid scenery before returning to a walk.
+
+Ten boulevard lamps, three striped boards, the Cinder and Quarry wayfinding signs and the striped posts along the quarry stage have individual collision bodies. An ordinary impact bends the upper structure while its base stays attached. The normal component of impact speed and the striking body’s mass determine whether the mount shears. Detached posts slide, fall and present a low obstacle along their length. Their original sockets are passable after the fixture moves.

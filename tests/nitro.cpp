@@ -79,14 +79,18 @@ void liveEvents() {
     Game circuit; circuit.start(Mode::Circuit);
     const Controls flatOut{.throttle=1.f,.boost=true};
     bool passed=false, refilled=false, lost=false;
-    for(int i=0;i<1200 && !lost;++i) {
+    // Cross traffic spins the car toward the eastern yard. Allow time to clear
+    // the breakaway street furniture and reach the solid workshop wall.
+    for(int i=0;i<15*120 && !lost;++i) {
         const int before=circuit.nitro.chain, points=circuit.mayhem.score.burnoutPoints;
+        const int previousWallCrashes=circuit.mayhem.score.wallCrashes;
         circuit.step(flatOut,tick);
         if(circuit.nitro.chain>before)
             require(circuit.mayhem.score.burnoutPoints>=points+100,"Completed nitro chain credits career scoring");
         passed |= notice(circuit.nitro)=="NEAR MISS";
         refilled |= circuit.nitro.chain>=1 && circuit.nitro.charge>.97f;
-        lost |= refilled && circuit.mayhem.score.wallCrashes && !circuit.nitro.active && !circuit.nitro.chain;
+        lost |= refilled && before>0 && circuit.mayhem.score.wallCrashes>previousWallCrashes &&
+                !circuit.nitro.active && !circuit.nitro.chain;
     }
     require(passed && circuit.mayhem.score.takedowns>0,"populated circuit yields a near miss and traffic takedown");
     require(refilled && lost,"populated circuit chains a full boost tank, then a wall hit ends it");

@@ -99,6 +99,15 @@ def atlas_body(kind,triangles,base,alternative,resolution):
             else:
                 i=colors.getpixel((x,y))*3
                 r,g,b=palette[i:i+3]
+                sr,sg,sb=rgb
+                # Preserve small signal lenses and headlamp highlights before
+                # the body-dominated median palette maps them to grey metal.
+                if sr>64 and sr>1.55*sg and sr>1.5*sb:
+                    r,g,b=(max(148,sr),min(66,sg),min(61,sb))
+                elif sr>96 and sr>1.17*sg and sg>1.65*sb:
+                    r,g,b=(max(174,sr),max(92,sg),min(68,sb))
+                elif min(rgb)>144 and max(rgb)-min(rgb)<25:
+                    r,g,b=(max(169,sr),max(175,sg),max(176,sb))
                 if max(r,g,b)<61:
                     # Make the original dark green/black glass readable in dusk.
                     lum=(r+g+b)/3

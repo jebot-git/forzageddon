@@ -1,4 +1,6 @@
 #include "render.hpp"
+#include "atmosphere.hpp"
+#include "materials.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -34,8 +36,23 @@ void beacon(iron::WorldMesh& m,const Gate& g,float width,float time) {
 }
 void shadow(iron::WorldMesh& m,float x,float z,float yaw,float w,float l) {
     const Vec3 r{std::cos(yaw)*w,0,-std::sin(yaw)*w}, f{std::sin(yaw)*l,0,std::cos(yaw)*l};
-    auto p=[&](Vec3 off) {return Vec3{x+off.x,driveHeight(x+off.x,z+off.z)+.058f,z+off.z};};
-    quad(m,p(r+f),p(f-r),p((r+f)*-1),p(r-f),{.085f,.075f,.079f});
+    auto surface=driveSurface(x,z);
+    Material mat=surface==Surface::Asphalt?Material::Asphalt:surface==Surface::Gravel?Material::Gravel:Material::Moor;
+    float span=surface==Surface::Asphalt?1.8f:surface==Surface::Gravel?2.f:4.f;
+    auto vertex=[&](Vec3 offset,float shade) {
+        float px=x+offset.x,pz=z+offset.z;
+        return iron::WorldVertex{{px,driveHeight(px,pz)+.058f,pz},{shade,shade,shade},px/span,pz/span,3,float(mat)};
+    };
+    constexpr int sides=12;
+    auto edge=[&](int i,float scale,float shade) {
+        float a=i*2.f*iron::pi/sides;
+        return vertex((r*std::cos(a)+f*std::sin(a))*scale,shade);
+    };
+    auto center=vertex({},.30f);
+    for(int i=0;i<sides;++i) {
+        auto a=edge(i,.78f,.36f),b=edge(i+1,.78f,.36f),c=edge(i+1,1.10f,.79f),d=edge(i,1.10f,.79f);
+        m.insert(m.end(),{center,a,b,a,d,c,a,c,b});
+    }
 }
 }
 
@@ -136,11 +153,14 @@ void roadMarks(iron::WorldMesh& mesh,const Mayhem& mayhem) {
 
 void showGibs(iron::WorldMesh& mesh,const ActorModels& models,const Mayhem& mayhem) {
     for (const Gib& g:mayhem.gibs) {
-        ModelKind model=ModelKind::GibTorso;
+        const bool spectator=g.pedestrian==PedestrianStyle::Spectator;
+        ModelKind model=spectator?ModelKind::SpectatorTorso:ModelKind::GibTorso;
         switch (g.kind) {
-        case GibKind::Head: model=ModelKind::GibHead; break;
-        case GibKind::Arm: model=ModelKind::GibArm; break;
-        case GibKind::Leg: model=ModelKind::GibLeg; break;
+        case GibKind::Head: model=spectator?ModelKind::SpectatorHead:ModelKind::GibHead; break;
+        case GibKind::Arm: model=spectator?(g.rightSide?ModelKind::SpectatorRightArm:ModelKind::SpectatorArm)
+                                          :(g.rightSide?ModelKind::GibRightArm:ModelKind::GibArm); break;
+        case GibKind::Leg: model=spectator?(g.rightSide?ModelKind::SpectatorRightLeg:ModelKind::SpectatorLeg)
+                                          :(g.rightSide?ModelKind::GibRightLeg:ModelKind::GibLeg); break;
         case GibKind::Torso: break;
         }
         models.append(mesh,model,{g.x,g.y,g.z},g.yaw,g.pitch,g.roll);
@@ -335,6 +355,9 @@ void Scene::appendBonnet(const Game& g) {
 }
 const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions options) {
     vertices.clear();
+    overlayMesh.clear();
+    buildSky(skyMesh,cam,g.environment);
+    addPrecipitation(vertices,cam,g);
     roadMarks(vertices,g.mayhem);
     showGibs(vertices,models,g.mayhem);
     if (const auto* gate=g.target()) beacon(vertices,*gate,g.mode==Mode::Rally?5.5f:7.5f,g.worldTime);
@@ -348,8 +371,12 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
             models.appendCar(vertices,i%2?ModelKind::Car:ModelKind::Coupe,p,actor.yaw,0,actor.wrecked?.08f:0.f,
                              colors[i%4],i%3?RallySetup::Tarmac:RallySetup::Gravel,actor.damage);
         } else if (actor.kind==ActorKind::Pedestrian) {
-            models.append(vertices,i%2?ModelKind::Spectator:ModelKind::Pedestrian,p,actor.yaw,0,0,{1,1,1},.5f+.5f*std::sin(g.worldTime*5+i));
-        } else if (actor.kind==ActorKind::Obstacle) crashObstacle(vertices,actor);
+            const bool scared=actor.panicTime>0;
+            const auto body=actor.pedestrian==PedestrianStyle::Spectator?ModelKind::Spectator:ModelKind::Pedestrian;
+            models.append(vertices,body,p,actor.yaw,scared?-.12f:0.f,0,{1,1,1},
+                          .5f+.5f*std::sin(g.worldTime*(scared?12.f:5.f)+i));
+        } else if (isRoadside(actor.kind)) appendRoadside(vertices,actor);
+        else if (actor.kind==ActorKind::Obstacle) crashObstacle(vertices,actor);
         else models.append(vertices,ModelKind::Crate,p,actor.yaw);
     }
     for (const auto& e:g.mayhem.effects) {
@@ -373,19 +400,8 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
                           g.car.wheelAngles(),g.car.tune,g.bodyKit);
     if (!options.vr && g.nitro.active) exhaustFlame(vertices,g);
     if (options.vr) glassMarks(vertices,g);
-    if (options.help) serviceModel(vertices,models,cam,g,options.vr);
-    hud.append(vertices,cam,g,options);
+    if (options.help) serviceModel(overlayMesh,models,cam,g,options.vr);
+    hud.append(overlayMesh,cam,g,options);
     return vertices;
 }
-#ifndef __ANDROID__
-void Scene::draw(xr64::Engine& engine,const Camera& cam,const Game& g,HudOptions options) {
-    const auto& moving=build(cam,g,options);
-    combined.assign(scenery.begin(),scenery.end());
-    combined.insert(combined.end(),moving.begin(),moving.end());
-    if (submitted) engine.release(submitted);
-    submitted=engine.upload(combined);
-    engine.show(submitted);
-    engine.view(cam.projection());
-}
-#endif
 }

@@ -79,6 +79,9 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         (g.car.gear<0?"R":g.car.gear==0?"N":std::to_string(g.car.gear));
     const std::string nitroText=g.nitro.chain?"BURNOUT  X"+std::to_string(g.nitro.chain):
                                 (g.nitro.noticeTime>0 && g.nitro.notice?g.nitro.notice:"");
+    int minutes=int(g.environment.hour*60)%1440;
+    char conditions[40];
+    std::snprintf(conditions,sizeof(conditions),"%02d:%02d   %s",minutes/60,minutes%60,weatherName(g.environment.weather));
     const int rpm=50*int(std::round(g.car.rpm/50.f));
     const std::string tach=std::to_string(rpm)+" RPM";
     const std::string jump=g.car.airborne?"AIRBORNE":("JUMP  "+std::to_string(int(std::round(g.jumpDistance)))+" M");
@@ -116,9 +119,14 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         } else {
             label(x+16,y+322,opt.touch?"Y   SETUP":"2   SETUP",10,orange,true);
             label(x+110,y+322,g.setupName(),14,white,true);
-            label(x+16,y+348,opt.touch?"R CLICK   PAINT":"3   PAINT",10,orange,true);
-            c.box(x+111,y+336,12,12,g.paintColor(),.74f);
-            label(x+131,y+348,g.paintName(),13,white,true);
+            if (g.garagePage==Game::GaragePage::Guide) {
+                label(x+16,y+348,opt.touch?"R CLICK   GIBS":"3   GIBS",10,orange,true);
+                label(x+111,y+348,g.sharedGibs?"SHARED":"PER CHARACTER",13,white,true);
+            } else {
+                label(x+16,y+348,opt.touch?"R CLICK   PAINT":"3   PAINT",10,orange,true);
+                c.box(x+111,y+336,12,12,g.paintColor(),.74f);
+                label(x+131,y+348,g.paintName(),13,white,true);
+            }
             const auto part=g.partLock();
             label(x+16,y+380,part.empty()?"CAREER SCORE":"PART LOCKED",11,part.empty()?muted:orange,true);
             label(x+16,y+400,part.empty()?std::to_string(g.career.points):part,14,white,true);
@@ -138,9 +146,12 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
             guide(4,opt.touch?"X / Y":"1 / 2 / 3 / F",opt.touch?"Change event / recover":"Circuit / rally / crash / roam");
             guide(5,opt.touch?"RIGHT CLICK":"R / ENTER",opt.touch?"Restart event":"Recover / restart");
             guide(6,opt.touch?"LEFT CLICK":"V / TAB",opt.touch?"Recenter while driving":"Cockpit / score breakdown");
-            label(right,y+307,"NITRO",12,yellow,true);
-            label(right,y+329,"Earn charge with close passes and takedowns.",11,muted);
-            label(right,y+348,"Use a full tank in one burst to chain.",11,muted);
+            guide(7,opt.touch?"GRIPS":"Q / E","Set time / weather in guide");
+            label(right,y+324,conditions,17,yellow,true);
+            label(right,y+350,"Rain and snow change tire grip.",12,muted);
+            if (locked) label(right,y+380,std::string(opt.touch?"R CLICK":"3")+"   GIBS   "+
+                              (g.sharedGibs?"SHARED":"PER CHARACTER"),12,white,true);
+
         } else if (roster) {
             label(right,y+40,"ROSTER",24,white,true);
             label(right+126,y+39,std::to_string(g.unlockedCars())+" / 16 OWNED",12,yellow,true);
@@ -214,6 +225,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         } else if (g.mode==Mode::Junction) info=timeLabel(Game::junctionDuration-g.elapsed)+" LEFT";
         if (g.finished) info=g.racing()?("FINISH "+timeLabel(g.elapsed)):("FINISH "+std::to_string(g.resultScore)+" PTS");
         label(x+116,y+48,info,12,yellow);
+        label(x+116,y+62,conditions,9,muted);
         label(x+302,y+25,"MAYHEM",10,muted,false,1.3f);
         label(x+302,y+50,std::to_string(g.mayhem.score.total()),21,white,true);
         if (g.landingNotice>0 || g.car.airborne) {
@@ -242,7 +254,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
     label(left+17,top+30,"FORZAGEDDON",24,white,true,.3f);
     c.box(left,top+44,221,29,panel);
     label(left+12,top+64,"CINDER VALE",13,muted,false,1.3f);
-    label(left+136,top+64,g.mode==Mode::Roam?"OPEN WORLD":"EVENT LIVE",11,orange);
+    label(left+114,top+64,conditions,11,orange);
     if (g.mode!=Mode::Roam) {
         c.box(left,top+76,221,62,ink);
         label(left+12,top+96,g.eventName(),15,white,true);

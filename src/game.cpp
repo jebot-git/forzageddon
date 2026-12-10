@@ -40,6 +40,7 @@ void populate(Mayhem& m) {
     barrier(87,-25,0,true);
     barrier(31,43,.18f,false);
     barrier(34.1f,43.8f,0,true);
+    populateRoadside(m);
 
 }
 }
@@ -141,7 +142,8 @@ void Game::step(Controls input, float dt) {
     const Score previous=mayhem.score;
     input.boost=nitro.engage(input.boost && input.throttle>.05f && car.gear>0 && !input.handbrake,dt);
     mayhem.playerMass=vehicleMass(car.setup,car.modelIndex);
-    drive(car,input,driveHeight,driveSurface,dt);
+    environment.update(dt);
+    drive(car,input,driveHeight,driveSurface,dt,environment.road);
     // The elevated back and side of a launch deck stop a car approaching from below.
     // Once the car climbs the deck, its wheels may leave any edge.
     for (const auto& r:ramps()) {
@@ -165,6 +167,7 @@ void Game::step(Controls input, float dt) {
         mayhem.wall(car,x,z,-outer,-outer,outer,-lim);
         mayhem.wall(car,x,z,-outer,lim,outer,outer);
     }
+    mayhem.sharedGibs=sharedGibs;
     mayhem.step(car,x,z,dt,groundHeight,colliders());
     const int chainBefore=nitro.chain;
     nitro.update(car,mayhem,x,z,dt,mayhem.score.takedowns-previous.takedowns,

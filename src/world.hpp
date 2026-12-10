@@ -9,6 +9,10 @@
 
 namespace fz {
 inline constexpr float worldLimit = 245.f;
+struct Actor;
+class Mayhem;
+void populateRoadside(Mayhem&);
+void appendRoadside(iron::WorldMesh&,const Actor&);
 struct WorldBox { float minX, minZ, maxX, maxZ; };
 struct Gate { float x, z, yaw; };
 
@@ -30,7 +34,9 @@ const std::vector<Gate>& gravelGates();
 
 enum class ModelKind { Car, Pedestrian, Crate, Coupe, GibHead, GibTorso, GibArm, GibLeg, Spectator,
                        Larch, Meridian, Pika, Kestrel, Union, Brass, Parcel, Nomad,
-                       Tundra, Solstice, Breakwater, Switchback, Outrider, Vector, Count };
+                       Tundra, Solstice, Breakwater, Switchback, Outrider, Vector, GibRightArm, GibRightLeg,
+                       SpectatorHead, SpectatorTorso, SpectatorArm, SpectatorRightArm,
+                       SpectatorLeg, SpectatorRightLeg, Count };
 ModelKind modelForCar(int rosterIndex);
 const char* modelAssetName(ModelKind);
 

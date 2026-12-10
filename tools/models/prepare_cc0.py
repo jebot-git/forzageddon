@@ -91,25 +91,24 @@ def bake(body,triangles,atlas):
         return px[round(u*(image.width-1)),round((1-v)*(image.height-1))]
     groups={}
     indices={}
-    for source in triangles:
-        # The fixed split keeps each shared edge continuous through crush poses.
-        for triangle in split(source):
-            center=tuple(sum(p[i] for p in triangle)/3 for i in range(5))
-            material,base=finish(body,center,sample(center))
-            points,faces=groups.setdefault(material,([],[]))
-            lookup=indices.setdefault(material,{})
-            face=[]
-            for vertex in triangle:
-                inner=tuple(.91*a+.09*b for a,b in zip(vertex,center))
-                kind,rgb=finish(body,inner,sample(inner))
-                if kind!=material: rgb=base
-                point=tuple(round(c,5) for c in vertex[:3])+rgb
-                if point not in lookup:
-                    lookup[point]=len(points)
-                    points.append(point)
-                face.append(lookup[point])
-            if len(set(face))==3:
-                faces.append(face)
+    # Preserve the source panel topology for clipping and damage frames.
+    for triangle in triangles:
+        center=tuple(sum(p[i] for p in triangle)/3 for i in range(5))
+        material,base=finish(body,center,sample(center))
+        points,faces=groups.setdefault(material,([],[]))
+        lookup=indices.setdefault(material,{})
+        face=[]
+        for vertex in triangle:
+            inner=tuple(.91*a+.09*b for a,b in zip(vertex,center))
+            kind,rgb=finish(body,inner,sample(inner))
+            if kind!=material: rgb=base
+            point=tuple(round(c,5) for c in vertex[:3])+rgb
+            if point not in lookup:
+                lookup[point]=len(points)
+                points.append(point)
+            face.append(lookup[point])
+        if len(set(face))==3:
+            faces.append(face)
     output=HERE/(body+'.cc0.json.gz')
     data=json.dumps(groups,separators=(',',':')).encode()
     output.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))

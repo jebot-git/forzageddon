@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mayhem.hpp"
+#include "environment.hpp"
 #include "nitro.hpp"
 #include "career.hpp"
 #include "roster.hpp"
@@ -61,10 +62,12 @@ public:
     bool racing() const { return mode == Mode::Circuit || mode == Mode::Rally; }
     float best() const;
 
+    Environment environment;
     Car car;
     ModelKind body=ModelKind::Car;
     unsigned paint{};
     Mayhem mayhem;
+    bool sharedGibs{true};
     Mode mode = Mode::Roam;
     Nitro nitro;
     float elapsed{}, worldTime{}, crashFlash{};

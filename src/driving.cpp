@@ -78,6 +78,27 @@ float approach(float value, float target, float delta) {
 }
 struct Patch { float height; Surface surface; };
 
+struct ContactMaterial { float grip, rolling; };
+ContactMaterial contactMaterial(Surface surface,float baseGrip,RoadCondition road,int tires,float speed) {
+    struct Material { float wetGrip, snowGrip, dryRolling, wetRolling, snowRolling; };
+    static constexpr Material materials[]{
+        {.72f,.39f,.014f,.019f,.051f}, // Asphalt retains little mechanical grip beneath compacted snow.
+        {.83f,.62f,.043f,.061f,.081f}, // Water and ruts add drag to unsealed roads.
+        {.57f,.54f,.091f,.138f,.152f}  // Saturated turf is slippery and soft.
+    };
+    const auto& m=materials[static_cast<size_t>(surface)];
+    const float wet=std::clamp(road.wetness,0.f,1.f), snow=std::clamp(road.snowCover,0.f,1.f);
+    const float standingWater=surface==Surface::Asphalt ? .09f*std::clamp((speed-18.f)/26.f,0.f,1.f) : 0.f;
+    float grip=std::lerp(1.f,m.wetGrip-standingWater,wet);
+    grip=std::lerp(grip,m.snowGrip,snow);
+    // Slicks lose adhesion sooner in water. The loose tire's tread clears slush.
+    if(tires==1) grip*=1.f-.13f*std::max(wet,snow);
+    if(tires==2) grip*=1.f+.12f*snow;
+    const float rolling=std::lerp(std::lerp(m.dryRolling,m.wetRolling,wet),m.snowRolling,snow);
+    return {baseGrip*grip,rolling};
+}
+
+
 // Keep direction changes gated to walking speed and reject damaging over-rev downshifts.
 void selectGear(Car& car,const Controls& input,const Gearbox& box,const EngineSpec& engine,
                 float shaftRpm,float forward,float dt) {
@@ -126,7 +147,7 @@ float engineForce(Car& car,const Setup& setup,const Gearbox& box,const EngineSpe
 }
 
 template<class Sample>
-void tick(Car& car, const Controls& input, const Sample& sample, float dt) {
+void tick(Car& car, const Controls& input, const Sample& sample, float dt, RoadCondition road) {
     const auto& spec=carSpec(car.modelIndex);
     const Setup setup = tunedChassis(car,spec);
     const float gas = std::clamp(input.throttle, 0.f, 1.f), brake = std::clamp(input.brake, 0.f, 1.f);
@@ -154,6 +175,7 @@ void tick(Car& car, const Controls& input, const Sample& sample, float dt) {
     if(car.gear==-1) engine=std::max(-6600.f,engine)*std::clamp((9.f+forward)/2.f,0.f,1.f);
     const int brakeTune=tuneIndex(car.tune,TuneItem::Brakes);
     constexpr float brakeBias[]{.58f,.69f,.49f}, brakePower[]{17.f,19.f,16.f};
+    const int tires=tuneIndex(car.tune,TuneItem::Tires);
     const float footBrake = braking * setup.mass * brakePower[brakeTune];
     const float quarter = setup.mass * .25f, staticLoad = quarter * gravity;
     const float spring = staticLoad / setup.sag;
@@ -212,9 +234,12 @@ void tick(Car& car, const Controls& input, const Sample& sample, float dt) {
         float tireLong = stiffness * (freeRim - along) / (1.f + stiffness*inverseRimMass*dt);
         const bool lockedRear = axleLocked && !front;
         float tireSide = -load * (lockedRear ? 1.5f : 13.f) * std::atan2(across, std::max(3.5f, std::abs(along)));
-        const float mu = setup.friction[static_cast<size_t>(patch.surface)];
+        wheel.surface=patch.surface;
+        const auto material=contactMaterial(patch.surface,setup.friction[static_cast<size_t>(patch.surface)],road,tires,std::abs(along));
+        wheel.gripCoefficient=material.grip;
+        wheel.rollingResistance=material.rolling;
         const float loadFactor = std::clamp(1.09f - .09f * load / staticLoad, .72f, 1.09f);
-        const float grip = mu * load * loadFactor * (1.f - .022f * (right ? car.damage.right : car.damage.left));
+        const float grip = material.grip * load * loadFactor * (1.f - .022f * (right ? car.damage.right : car.damage.left));
         const float requested = std::hypot(tireLong, tireSide);
         const float scale = requested > grip && requested > 0.f ? grip/requested : 1.f;
         tireLong *= scale; tireSide *= scale;
@@ -225,8 +250,7 @@ void tick(Car& car, const Controls& input, const Sample& sample, float dt) {
         if (wheel.grounded && accelerator > 0.f && car.gear!=0 && driveShare>0.f) driveSlip = std::max(driveSlip, std::clamp((spin-.14f)*2.f, 0.f, 1.f));
         // The stationary launch holds the body while the driven tires spin.
         if (standingHold) { tireLong = 0.f; tireSide = 0.f; }
-        const float rolling = patch.surface == Surface::Asphalt ? .014f : (patch.surface == Surface::Gravel ? .043f : .091f);
-        tireLong -= rolling * load * std::clamp(along, -1.f, 1.f);
+        tireLong -= material.rolling * load * std::clamp(along, -1.f, 1.f);
         const float fwd = tireLong*cs - tireSide*sn, lateral = tireSide*cs + tireLong*sn;
         forwardForce += fwd; sideForce += lateral;
         yawTorque += z*lateral - x*fwd;
@@ -272,12 +296,12 @@ void tick(Car& car, const Controls& input, const Sample& sample, float dt) {
 
 // Physics callers normally use 120 Hz. Bound each spring step for slower fixed clocks.
 template<class Sample>
-void advance(Car& car, const Controls& controls, const Sample& sample, float dt) {
+void advance(Car& car, const Controls& controls, const Sample& sample, float dt, RoadCondition road) {
     if (dt <= 0.f || !std::isfinite(dt)) return;
     const int steps = std::max(1, static_cast<int>(std::ceil(std::min(dt, .25f)*120.f)));
     const float step = std::min(dt,.25f)/steps;
     float landing = 0.f;
-    for (int i=0; i<steps; ++i) { tick(car, controls, sample, step); landing = std::max(landing,car.landingSpeed); }
+    for (int i=0; i<steps; ++i) { tick(car, controls, sample, step,road); landing = std::max(landing,car.landingSpeed); }
     car.landingSpeed = landing;
 }
 }
@@ -326,16 +350,16 @@ float vehicleMass(RallySetup setup,int modelIndex) {
     return carSpec(modelIndex).massKg + (setupFor(setup).mass-tarmac.mass);
 }
 
-void drive(Car& car, const Controls& controls, HeightSampler height, SurfaceSampler surface, float dt) {
-    advance(car, controls, [&](float x,float z) { return Patch{height(x,z),surface(x,z)}; }, dt);
+void drive(Car& car, const Controls& controls, HeightSampler height, SurfaceSampler surface, float dt, RoadCondition road) {
+    advance(car, controls, [&](float x,float z) { return Patch{height(x,z),surface(x,z)}; }, dt,road);
 }
 
-void drive(Car& car, const Controls& controls, Surface uniform, float height, float dt) {
+void drive(Car& car, const Controls& controls, Surface uniform, float height, float dt, RoadCondition road) {
     // Reconstruct a local incline when older callers supply only the centre sample.
     const float speed = std::hypot(car.vx,car.vz);
     const float slope = speed > .5f && car.lastTravel > .004f ? std::clamp((height-car.previousHeight)/car.lastTravel,-.7f,.7f) : 0.f;
     const float x0=car.x, z0=car.z, dx=car.vx/std::max(speed,.5f), dz=car.vz/std::max(speed,.5f);
-    advance(car, controls, [&](float x,float z) { return Patch{height+slope*((x-x0)*dx+(z-z0)*dz),uniform}; }, dt);
+    advance(car, controls, [&](float x,float z) { return Patch{height+slope*((x-x0)*dx+(z-z0)*dz),uniform}; }, dt,road);
     car.previousHeight=height; car.lastTravel=std::hypot(car.x-x0,car.z-z0);
 }
 } // namespace fz

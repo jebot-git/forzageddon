@@ -11,7 +11,10 @@ namespace fz {
 struct Car;
 struct WorldBox;
 
-enum class ActorKind { Traffic, Pedestrian, Breakable, Obstacle };
+enum class ActorKind { Traffic, Pedestrian, Breakable, Obstacle, Lamp, Sign };
+enum class PedestrianStyle { Marshal, Spectator };
+enum class SignStyle { Chevron, Cinder, Quarry, Marker };
+constexpr bool isRoadside(ActorKind k) { return k==ActorKind::Lamp || k==ActorKind::Sign; }
 struct Actor {
     ActorKind kind{};
     float x{}, z{}, yaw{}, vx{}, vz{}, spin{};
@@ -20,6 +23,10 @@ struct Actor {
     float previousX{}, previousZ{}, wallTime{};
     float mass{}, halfWidth{}, halfLength{}, height{};
     Damage damage{};
+    PedestrianStyle pedestrian{};
+    float panicTime{}, threatX{}, threatZ{}, escapeBias{};
+    SignStyle sign{};
+    float bend{}, bendYaw{}, poleHeight{}, baseWidth{};
 };
 
 enum class EffectKind { Spark, Shard, Smoke, Gore, Splat };
@@ -32,6 +39,8 @@ struct Effect {
 enum class GibKind { Head, Torso, Arm, Leg };
 struct Gib {
     GibKind kind{};
+    PedestrianStyle pedestrian{};
+    bool rightSide{};
     float x{}, y{}, z{}, yaw{}, pitch{}, roll{}; // World coordinates, metres and radians.
     float vx{}, vy{}, vz{}, spin{}, tumble{}, life{};
 };
@@ -60,6 +69,7 @@ public:
     std::string latest;
     float noticeTime{};
     float playerMass = 1200.f;
+    bool sharedGibs{true};
 
     Actor& add(ActorKind kind, float x, float z, float endX, float endZ, float speed);
     void step(Car& car, float previousX, float previousZ, float dt,
@@ -79,6 +89,7 @@ private:
     void announce(const char* label, int points);
     void crash(float x, float z, float severity, const char* label);
     void runover(Actor&, float vx, float vz, float closing, GroundSampler);
+    void alertWitnesses(const Actor&, std::span<const WorldBox>);
     void splashGlass(float across);
     void tireBlood(const Car&, float previousX, float previousZ, float dt, GroundSampler);
     void updateEffects(float dt, GroundSampler);

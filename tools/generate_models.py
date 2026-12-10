@@ -4,7 +4,7 @@ import argparse
 import gzip
 import json
 import math
-from models import coachwork
+from models import coachwork,fitment,finish
 from pathlib import Path
 import struct
 import subprocess
@@ -123,38 +123,9 @@ def cylinder(name,pos,radius,length,axis,segments):
     return pipe(name,f'cyl({radius},{length},segs={segments},axis={axis})',pos)
 
 
-def car_source(body):
-    """Forma-authored removable race hardware, located in the shared axle frame."""
-    hatch=body=='rally'
-    code=[(SOURCES/(body+'.forma')).read_text()]
-    deck,wing_z=(1.34,-1.59) if hatch else (1.11,-1.83)
-    for kit,width,rise,chord in [('club',1.45,.045,.15),('sport',1.78,.16,.22),('works',2.03,.31,.31)]:
-        wy=deck+rise
-        code.append(box(f'{kit}__paint__aerofoil',(0,wy,wing_z),(width,.054,chord),.024,(7,0,0)))
-        for side in (-1,1):
-            tag='l' if side<0 else 'r'
-            code.append(box(f'{kit}__graphite__stay_{tag}',(side*.60,deck+rise*.48,wing_z),
-                            (.045,rise+.12,.14),.012,(-12,0,0)))
-            if kit!='club':
-                code.append(box(f'{kit}__graphite__endplate_{tag}',(side*width*.49,wy+.007,wing_z),
-                                (.038,.11 if kit=='sport' else .17,chord+.10),.011))
-                code.append(box(f'{kit}__graphite__rocker_{tag}',(side*.947,.32,-.02),
-                                (.104,.082,1.62),.024))
-            if kit=='works':
-                code.append(box(f'works__paint__canard_{tag}',(side*.931,.48,1.84),
-                                (.17,.035,.34),.015,(8,0,side*10)))
-    for i,x in enumerate((-.52,-.17,.17,.52)):
-        code.append(cylinder(f'raid__graphite__case{i}',(x,1.012 if hatch else .875,1.96),.126,.148,'z',12))
-        code.append(cylinder(f'raid__lamp__lens{i}',(x,1.012 if hatch else .875,2.043),.110,.022,'z',12))
-        code.append(box(f'works__graphite__fin{i}',(x,.31,-1.88),(.035,.18,.38),.012,(-15,0,0)))
-    for side in (-1,1):
-        tag='l' if side<0 else 'r'
-        code.append(box(f'common__graphite__mirrorstem{tag}',(side*.948,1.04,.54),(.15,.040,.068),.012))
-        code.append(box(f'common__paint__mirrorcase{tag}',(side*1.046,1.076,.54),(.182,.091,.115),.029))
-        code.append(box(f'common__glass__mirrorglass{tag}',(side*1.045,1.076,.477),(.14,.059,.012),.007))
-    for i,x in enumerate((-.10,.10)):
-        code.append(cylinder(f'common__alloy__exhaust{i}',(-.57+x,.29,-1.90),.073,.28,'z',12))
-        code.append(cylinder(f'common__rubber__bore{i}',(-.57+x,.29,-2.047),.052,.011,'z',12))
+def running_gear(style):
+    """Four interchangeable wheel families use one set of steering pivots."""
+    code=[]
     for side in (-1,1):
         for end,z in [('f',1.30),('r',-1.30)]:
             label=('l' if side<0 else 'r')+end
@@ -162,14 +133,34 @@ def car_source(body):
                 # A turned tyre profile has rounded sidewalls and separate rim lips.
                 profile=f'revolve([(0.0,-0.143),({radius-.063:.4f},-0.143),({radius-.014:.4f},-0.120),({radius},-0.096),({radius},0.096),({radius-.014:.4f},0.120),({radius-.063:.4f},0.143),(0.0,0.143)],segs=20) | rot(0,90,0)'
                 code.append(pipe(f'{kit}__rubber__tyre_{label}',profile,(side*.895,radius,z)))
-                code.append(cylinder(f'{kit}__alloy__lip_{label}',(side*1.038,radius,z),rim,.020,'x',16))
-                code.append(cylinder(f'{kit}__graphite__dish_{label}',(side*1.051,radius,z),rim*.91,.014,'x',16))
-                for spoke in range(spokes):
-                    angle=math.pi*spoke/spokes
-                    material={'tarmac':'alloy','gravel':'ivory','raid':'bronze'}[kit]
-                    code.append(box(f'{kit}__{material}__spoke_{label}{spoke}',(side*1.06,radius,z),
-                                    (.022,.043,rim*1.78),.009,(math.degrees(angle),0,0)))
-                code.append(cylinder(f'{kit}__alloy__hub_{label}',(side*1.073,radius,z),rim*.25,.022,'x',10))
+                code.append(cylinder(f'{kit}__alloy__lip_{label}',(side*1.038,radius,z),rim,.018,'x',16))
+                code.append(cylinder(f'{kit}__graphite__dish_{label}',(side*1.052,radius,z),rim*.89,.013,'x',16))
+                steel=style in ('steel','classic','fan')
+                if steel:
+                    face='alloy' if style!='classic' else 'bronze'
+                    code.append(cylinder(f'{kit}__{face}__hub_plate{label}',(side*1.065,radius,z),rim*.78,.013,'x',16))
+                    slots=6 if style!='fan' else 9
+                    for spoke in range(slots):
+                        angle=2*math.pi*spoke/slots
+                        a=radius+math.cos(angle)*rim*.585; b=z+math.sin(angle)*rim*.585
+                        if style=='fan':
+                            code.append(box(f'{kit}__graphite__spoke_{label}{spoke}',(side*1.076,a,b),
+                                            (.012,.026,rim*.44),.005,(math.degrees(angle)+31,0,0)))
+                        else:
+                            code.append(cylinder(f'{kit}__graphite__hub_slot{label}{spoke}',(side*1.076,a,b),
+                                                 rim*(.116 if style=='steel' else .082),.012,'x',8))
+                else:
+                    spoke_count=5 if kit=='tarmac' else (4 if kit=='gravel' else 3)
+                    for spoke in range(spoke_count):
+                        angle=math.pi*spoke/spoke_count
+                        material={'tarmac':'alloy','gravel':'ivory','raid':'bronze'}[kit]
+                        offsets=(-.028,.028) if style=='split' and kit=='tarmac' else (0,)
+                        for j,offset in enumerate(offsets):
+                            code.append(box(f'{kit}__{material}__spoke_{label}{spoke}_{j}',
+                                (side*1.065,radius+offset*math.cos(angle),z+offset*math.sin(angle)),
+                                (.016,.026 if len(offsets)>1 else .043,rim*1.69),.006,
+                                (math.degrees(angle),0,0)))
+                code.append(cylinder(f'{kit}__alloy__hub_{label}',(side*1.089,radius,z),rim*.24,.016,'x',10))
                 if kit!='tarmac':
                     tread=8 if kit=='gravel' else 12
                     for k in range(tread):
@@ -177,7 +168,7 @@ def car_source(body):
                         code.append(box(f'{kit}__tread__lug_{label}{k}',
                             (side*.895,radius+(radius-.016)*math.cos(a),z+(radius-.016)*math.sin(a)),
                             (.230,.04,.063 if kit=='gravel' else .083),rotation=(360*k/tread,0,0)))
-                    code.append(box(f'{kit}__flap__mudflap_{label}',(side*.899,.285,z-.42),
+                    code.append(box(f'{kit}__flap__mudflap_{label}',(side*.899,.300,z-.535),
                                     (.275,.32,.052),rotation=(-9,0,0)))
     return '\n'.join(code)
 
@@ -215,20 +206,43 @@ def donor_body(name):
                 hits.append(a[axis]+w0*(b[axis]-a[axis])+w1*(c[axis]-a[axis]))
         return (max(hits) if side>0 else min(hits)) if hits else None
 
+    def coating(node,axis,side,quad,offset,shade=None):
+        # Clip against the actual donor facets. A sampled grid can interpolate
+        # through a door crease or bridge two folds and flicker in VR.
+        ui,vi=((1,2),(0,2),(0,1))[axis]
+        outline=[quad[0],quad[1],quad[3],quad[2]]
+        area=sum(a[0]*b[1]-b[0]*a[1] for a,b in zip(outline,outline[1:]+outline[:1]))
+        direction=1 if area>0 else -1
+        low_u,high_u=min(p[0] for p in quad),max(p[0] for p in quad)
+        low_v,high_v=min(p[1] for p in quad),max(p[1] for p in quad)
+        cells={}
+        for i in range(math.floor(low_u*8),math.floor(high_u*8)+1):
+            for j in range(math.floor(low_v*8),math.floor(high_v*8)+1):
+                for tri in bins.get((axis,i,j),()):cells[id(tri)]=tri
+        vertices=[];faces=[];colors=[]
+        for tri in cells.values():
+            poly=tri
+            for a,b in zip(outline,outline[1:]+outline[:1]):
+                def distance(p):
+                    return direction*((b[0]-a[0])*(p[vi]-a[1])-(b[1]-a[1])*(p[ui]-a[0]))
+                poly,_=finish.clip(poly,distance)
+                if len(poly)<3:break
+            if len(poly)<3:continue
+            u,v,depth=(sum(p[i] for p in poly)/len(poly) for i in (ui,vi,axis))
+            top=sample(axis,u,v,side)
+            if top is None or abs(top-depth)>.002:continue
+            first=len(vertices)
+            for p in poly:
+                pos=list(p);pos[axis]+=side*offset
+                vertices.append(tuple(pos))
+                if shade:colors.append(shade((p[ui]-low_u)/(high_u-low_u),(p[vi]-low_v)/(high_v-low_v)))
+            for i in range(1,len(poly)-1):faces.append((first,first+i,first+i+1))
+        if faces:
+            model.add(node,vertices,faces)
+            if shade:model.colors.setdefault(node,[]).extend(colors)
+
     def decal(node,axis,u0,u1,z0,z1,side,offset,steps):
-        vs,fs=[],[]
-        for i in range(steps+1):
-            z=z0+(z1-z0)*i/steps
-            for u in (u0,u1):
-                at=sample(axis,u,z,side)
-                if at is None: return
-                at+=side*offset
-                vs.append((u,at,z) if axis==1 else (at,u,z))
-        for i in range(steps):
-            a=2*i
-            fs.extend(((a,a+2,a+3),(a,a+3,a+1)))
-        if axis==0 and side>0: fs=[tuple(reversed(f)) for f in fs]
-        model.add(node,vs,fs)
+        coating(node,axis,side,[(u0,z0),(u1,z0),(u0,z1),(u1,z1)],offset)
     for side in (-1,1):
         label='l' if side<0 else 'r'
         for kit in ('sport','works'):
@@ -244,35 +258,7 @@ def donor_body(name):
     # actual roof curvature, with a slim dark outer seal on a lower offset.
     hatch=name=='rally'
     def patch(label,axis,side,quad,offset,columns,rows,shade):
-        # Parametric grid on a projected quadrilateral, listed bottom-left,
-        # bottom-right, top-left, top-right. Donor coordinates remain untouched.
-        vertices,faces,colors=[],[],[]
-        for row in range(rows+1):
-            t=row/rows
-            for col in range(columns+1):
-                u=col/columns
-                a,b=(tuple(p[i]+u*(q[i]-p[i]) for i in range(2))
-                     for p,q in ((quad[0],quad[1]),(quad[2],quad[3])))
-                uv=tuple(a[i]+t*(b[i]-a[i]) for i in range(2))
-                at=sample(axis,*uv,side)
-                if at is None: return
-                at+=side*offset
-                if axis==0: point=(at,*uv)
-                elif axis==1: point=(uv[0],at,uv[1])
-                else: point=(*uv,at)
-                vertices.append(point)
-                colors.append(shade(u,t))
-        for row in range(rows):
-            for col in range(columns):
-                a=row*(columns+1)+col;b=a+1;c=a+columns+1;d=c+1
-                faces.extend(((a,b,c),(b,d,c)))
-        # X and Z faces derive their normal from increasing first/second axis.
-        orient=1 if axis!=1 else -1
-        area=(quad[1][0]-quad[0][0])*(quad[2][1]-quad[0][1])-(quad[1][1]-quad[0][1])*(quad[2][0]-quad[0][0])
-        if area*orient*side<0: faces=[tuple(reversed(f)) for f in faces]
-        part='common__bakedfinish__'+label
-        model.add(part,vertices,faces)
-        model.colors.setdefault(part,[]).extend(colors)
+        coating('common__bakedfinish__'+label,axis,side,quad,offset,shade)
     seal=lambda u,t:(32,39,42)
     def glass(u,t):
         sky=.22+.45*t+.12*u
@@ -339,36 +325,6 @@ def collect(model, transform, group):
 ROSTER=('rally','coupe','larch','meridian','pika','kestrel','union','brass','parcel','nomad','tundra','solstice',
         'breakwater','switchback','outrider','vector')
 
-# These visual mount heights/z positions are in the common wheel coordinate system.
-# Equipment bolted to a van's roof or a pickup's tailgate follows its own coachwork.
-MOUNTS={
-    'larch':(1.89,-1.84,1.93),'meridian':(1.10,-2.14,2.16),'pika':(1.86,-1.57,2.04),
-    'kestrel':(1.93,-1.64,1.80),'union':(1.01,-2.26,2.18),'brass':(1.19,-1.60,1.61),
-    'parcel':(2.62,-2.38,1.99),'nomad':(1.96,-2.23,2.38),'tundra':(1.35,-1.96,2.00),
-    'solstice':(.97,-2.00,2.27),'breakwater':(1.14,-2.13,2.13),'switchback':(1.56,-1.72,2.13),
-    'outrider':(1.33,-2.13,2.13),'vector':(.65,-2.16,2.21),
-}
-
-
-def fitted_parts(name,common):
-    deck,wing_z,nose=MOUNTS[name]
-    def place(node,p):
-        x,y,z=p
-        part=node.split('__')[2]
-        if part.startswith(('aerofoil','stay_','endplate')):
-            return x,y+deck-1.11,z+wing_z+1.83
-        if part.startswith(('splitter','canard','sumpguard','case','lens')):
-            return x,y,z+nose-1.98
-        if part.startswith(('exhaust','bore','fin')):
-            return x,y,z+wing_z+1.83
-        return p
-    def select(node):
-        # Donors have their own fitted mirrors. CAD trucks share the bolt-on pair.
-        if '__mirror' in node and name not in ('breakwater','outrider'): return None
-        return node
-    return collect(common,place,select)
-
-
 def car_frames(parts):
     palette={'paint':0xffffff,'accent':0xf35838,'bronze':0xb88953,'flap':0x75392e,'tread':0x3e4548,
              'enamel':0xf5794e,'graphite':0x36434a,'glass':0x629098,'ivory':0xf1dfb8,'rubber':0x272d36,
@@ -376,30 +332,48 @@ def car_frames(parts):
     # Merge compatible draw surfaces and weld only matching position and colour
     # pairs. Split at MD3 v15's 4096 vertices / 8192 triangles per surface.
     groups={}
+    roof=max(p[1] for node,(vs,_) in parts.parts.items() if node.startswith('common__') for p in vs)
     for node,(vs,triangles) in parts.parts.items():
         kit,material,part=node.split('__',2)
         wheel=part.startswith(('tyre_','spoke_','dish_','lug_','hub_','lip_'))
-        finish='bakedpaint' if material in ('paint','bakedpaint') else 'bakedfinish'
-        label=kit+'.'+finish+('.wheel' if wheel else '')
+        channel='bakedpaint' if material in ('paint','bakedpaint') else 'bakedfinish'
+        label=kit+'.'+channel+('.wheel' if wheel else '')
         vertices,faces,colors,indices=groups.setdefault(label,([],[],[],{}))
         color=palette.get(material,0xffffff)
         rgb=tuple((color>>shift)&255 for shift in (16,8,0))
         local=[]
         for i,p in enumerate(vs):
             c=tuple(parts.colors[node][i]) if node in parts.colors else rgb
+            c=finish.swatch(material,c,p,roof)
             key=tuple(round(q,6) for q in p)+c
             if key not in indices:
                 indices[key]=len(vertices);vertices.append(p);colors.append(c)
             local.append(indices[key])
         faces.extend(tuple(local[i] for i in tri) for tri in triangles)
     intact=Model()
-    for label,(vs,fs,colors,_) in groups.items():
+    # Resolve coincident donor faces, including small slivers that collapse on
+    # the MD3 integer grid. Mutually exclusive kits may reuse the same shape.
+    occupied={}
+    def priority(item):
+        scope=item[0].split('.')[0]
+        return 0 if scope=='common' else (1 if scope in ('tarmac','gravel','raid') else 2)
+    for label,(vs,fs,colors,_) in sorted(groups.items(),key=priority):
+        scope=label.split('.')[0]
+        seen=occupied.setdefault(scope,set())
+        common=occupied.get('common',set())
+        positions=[tuple(round(q*2048) for q in p) for p in vs]
         chunk=0; indices={}; faces=[]
         def flush():
             tag=label+('#'+str(chunk) if chunk else '')
             intact.add(tag,[vs[i] for i in indices],faces)
             intact.colors[tag]=[colors[i] for i in indices]
         for tri in fs:
+            a,b,c=(positions[i] for i in tri)
+            ab=tuple(b[i]-a[i] for i in range(3));ac=tuple(c[i]-a[i] for i in range(3))
+            if all(ab[(i+1)%3]*ac[(i+2)%3]==ab[(i+2)%3]*ac[(i+1)%3] for i in range(3)):continue
+            key=tuple(sorted((a,b,c)))
+            if key in seen or key in common:continue
+            seen.add(key)
             if len(faces)>=8192 or len(indices)+sum(i not in indices for i in tri)>4096:
                 flush();chunk+=1;indices={};faces=[]
             faces.append(tuple(indices.setdefault(i,len(indices)) for i in tri))
@@ -489,11 +463,7 @@ if __name__ == '__main__':
             path=Path(temp)/'mesh.glb'
             hardware={}
             for body in args.cars or ROSTER:
-                template=body if body in ('rally','coupe') else 'coupe'
-                if template not in hardware:
-                    hardware[template]=client.mesh(car_source(template),path)
-                parts=(collect(hardware[template],lambda _,p:p,lambda n:n)
-                       if body==template else fitted_parts(body,hardware[template]))
+                parts=Model()
                 if body not in ('breakwater','outrider','vector'):
                     original=donor_body('rally' if body=='switchback' else body)
                     if body=='switchback':
@@ -501,9 +471,21 @@ if __name__ == '__main__':
                     parts.parts.update(original.parts)
                     parts.colors.update(original.colors)
                 form=coachwork.build(body,box,cylinder)
+                if body in ('rally','coupe'):
+                    form+='\n'+(SOURCES/(body+'.forma')).read_text()
                 if form:
                     extra=client.mesh(form,path)
                     for tag,(vertices,faces) in extra.parts.items(): parts.add(tag,vertices,faces)
+                try:
+                    gear=fitment.source(body,fitment.Shell(parts),box,cylinder)
+                except ValueError as ex:
+                    raise ValueError(f'Cannot fit {body} equipment: {ex}') from ex
+                extra=client.mesh(gear,path)
+                for tag,(vertices,faces) in extra.parts.items(): parts.add(tag,vertices,faces)
+                finish.wheel_tubs(parts)
+                style=fitment.FITS[body].wheel
+                if style not in hardware: hardware[style]=client.mesh(running_gear(style),path)
+                for tag,(vertices,faces) in hardware[style].parts.items(): parts.add(tag,vertices,faces)
                 frames,labels=car_frames(parts)
                 md3(body,frames,labels,path.parent)
                 print(body, sum(len(fs) for _,fs in frames[0].parts.values()),'triangles with all options',flush=True)

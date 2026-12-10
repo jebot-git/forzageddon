@@ -39,6 +39,11 @@ void Game::browseCar(int delta) {
     saveGarage();
 }
 void Game::service(bool changeBody,bool changeSetup,bool changePaint) {
+    if (garagePage==GaragePage::Guide && changePaint) {
+        sharedGibs=!sharedGibs;
+        saveGarage();
+        changePaint=false;
+    }
     if (changeBody) browseCar(1);
     if (browsingLocked() || (!changeSetup && !changePaint)) return;
     if (changeSetup) car.setup=static_cast<RallySetup>((int(car.setup)+1)%3);
@@ -94,7 +99,10 @@ void Game::toggleShifting() {
 }
 void Game::paddles(bool garage,bool down,bool up) {
     if (down==up) return;
-    if (garage) adjustTune(up?1:-1);
+    if (garage && garagePage==GaragePage::Guide) {
+        if (down) environment.setHour(float((int(environment.hour)/6+1)*6));
+        else environment.setWeather(Weather((int(environment.weather)+1)%4),true);
+    } else if (garage) adjustTune(up?1:-1);
     else { pendingDown|=down; pendingUp|=up; }
 }
 void Game::garageButtons(bool garage,bool previous,bool next) {
@@ -130,6 +138,10 @@ void Game::useGarageFile(const std::filesystem::path& path) {
             if (!savedCareer.partUnlocked(item,value)) setTuneIndex(build.tune,item,0);
         }
     }
+    // Earlier FZ1/FZ2 files end immediately after the garage.
+    std::string option;
+    int shared{};
+    sharedGibs=!(file>>option>>shared && option=="SHARED_GIBS" && shared==0);
     career=savedCareer;
     car.modelIndex=career.carUnlocked(selected)?selected:0;
     catalog=car.modelIndex;
@@ -164,6 +176,7 @@ void Game::saveGarage() {
         for (int i=0;i<int(TuneItem::Count);++i) out<<' '<<tuneIndex(build.tune,static_cast<TuneItem>(i));
         out<<'\n';
     }
+    out<<"SHARED_GIBS "<<int(sharedGibs)<<'\n';
     out.close();
     std::error_code ec;
     if (out) std::filesystem::rename(temp,garagePath,ec);

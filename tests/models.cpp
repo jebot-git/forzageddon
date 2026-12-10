@@ -6,6 +6,8 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <map>
+#include <string_view>
 #include <stdexcept>
 
 namespace {
@@ -102,6 +104,73 @@ void verifyCar(const ActorModels& models,ModelKind kind) {
     }
     require(repainted>0&&repainted<intact.size(),"Livery changes only painted surfaces");
 }
+void verifyLoadouts(const ActorModels& models, ModelKind kind) {
+    // All factory stage, cosmetic kit, tyre and spring combinations. Steering
+    // and spinning the axles covers the rim/tread envelope, including the front.
+    for (auto stage : {RallySetup::Tarmac,RallySetup::Gravel,RallySetup::Raid}) {
+        for (int kit=0;kit<3;++kit) for (int tyre=0;tyre<3;++tyre) for (int spring=0;spring<3;++spring) {
+            VehicleTune tune;
+            setTuneIndex(tune,TuneItem::Tires,tyre);
+            setTuneIndex(tune,TuneItem::Suspension,spring);
+            Mesh mesh;
+            models.appendCar(mesh,kind,{},0,0,0,{1,1,1},stage,{},.46f,
+                             std::array<float,4>{.71f,1.08f,1.78f,2.1f},tune,kit);
+            std::array<float,4> contact{9,9,9,9};
+            for (const auto& v:mesh) {
+                auto p=v.position;
+                require(std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z),"Finite mounted part");
+                require(std::abs(p.x)<1.50f&&std::abs(p.z)<2.78f&&p.y<3.12f&&p.y>-.025f,
+                        "Loadout extends outside the roster's road-car envelope");
+                const size_t corner=(p.x>0?1u:0u)+(p.z>0?0u:2u);
+                if (std::abs(std::abs(p.x)-.895f)<.28f&&std::abs(std::abs(p.z)-1.30f)<.28f)
+                    contact[corner]=std::min(contact[corner],p.y);
+            }
+            for (float height:contact) require(std::abs(height)<.021f,"All four tyre patches reach the road");
+        }
+    }
+}
+
+void verifyCoatings(const vesper::md3::Model& model) {
+    using Position=std::array<int,3>;
+    using Triangle=std::array<Position,3>;
+    std::map<Triangle,unsigned> previous;
+    const std::array<std::string_view,7> groups{"common","club","sport","works","tarmac","gravel","raid"};
+    for (size_t s=0;s<model.surfaces().size();++s) {
+        const auto& surface=model.surfaces()[s];
+        std::string_view name=surface.name;
+        const auto group=name.substr(0,name.find('.'));
+        const int index=int(std::find(groups.begin(),groups.end(),group)-groups.begin());
+        require(index<int(groups.size()),"Unknown equipment group");
+        const auto pose=model.sample(s,0);
+        const unsigned bit=1u<<index;
+        const unsigned conflict=index==0?127u:(index<4?(1u|bit|112u):(1u|bit|14u));
+        for (auto face:surface.triangles) {
+            Triangle key;
+            for (size_t k=0;k<3;++k) {
+                for (size_t a=0;a<3;++a) key[k][a]=int(std::lround(2048.f*pose.positions[face[k]][a]));
+            }
+            std::sort(key.begin(),key.end());
+            auto& mask=previous[key];
+            require(!(conflict&mask),"Coincident render faces in a mounted loadout");
+            mask|=bit;
+        }
+    }
+}
+
+void verifyWheelTubs(const vesper::md3::Model& model) {
+    for (size_t s=0;s<model.surfaces().size();++s) {
+        const auto& surface=model.surfaces()[s];
+        if (surface.name.find(".wheel")!=std::string::npos) continue;
+        auto sample=model.sample(s,0);
+        for (const auto& p:sample.positions) {
+            const float dx=std::abs(p[0]),dy=(p[1]-.430f)/.440f,dz=(std::abs(p[2])-1.30f)/.503f;
+            // Parts behind the recessed wheel tub and the flange at its edge
+            // are intentional. The rotating part of the arch must remain clear.
+            if (dx>.54f) require(dy*dy+dz*dz>.995f,"Rigid kit or body intrudes into the tyre envelope");
+        }
+    }
+}
+
 void run(const std::filesystem::path& dir) {
     ActorModels models(dir);
     std::array<iron::Vec3,16> dimensions;
@@ -114,6 +183,9 @@ void run(const std::filesystem::path& dir) {
         for(const auto& surface:model.surfaces())
             require(surface.uv.size()<=4096&&surface.triangles.size()<=8192,"MD3 v15 index limits");
         verifyCar(models,kind);
+        verifyLoadouts(models,kind);
+        verifyWheelTubs(model);
+        verifyCoatings(model);
         const auto intact=render(models,kind,RallySetup::Tarmac);
         iron::Vec3 lo=intact.front().position,hi=lo;
         for(auto v:intact) {
@@ -131,7 +203,18 @@ void run(const std::filesystem::path& dir) {
         models.append(right,kind,{},0,0,0,{1,1,1},1);
         require(left.size()==right.size()&&different(left,right),"Animated pedestrian gait");
     }
-    for(auto kind:{ModelKind::GibHead,ModelKind::GibTorso,ModelKind::GibArm,ModelKind::GibLeg,ModelKind::Crate}) {
+    constexpr std::array marshal{ModelKind::GibHead,ModelKind::GibTorso,ModelKind::GibArm,
+        ModelKind::GibRightArm,ModelKind::GibLeg,ModelKind::GibRightLeg};
+    constexpr std::array spectator{ModelKind::SpectatorHead,ModelKind::SpectatorTorso,ModelKind::SpectatorArm,
+        ModelKind::SpectatorRightArm,ModelKind::SpectatorLeg,ModelKind::SpectatorRightLeg};
+    for(size_t i=0;i<marshal.size();++i) {
+        Mesh a,b;
+        models.append(a,marshal[i],{},0); models.append(b,spectator[i],{},0);
+        require(different(a,b),"Every corresponding debris part has source-specific geometry");
+    }
+    for(auto kind:{ModelKind::GibHead,ModelKind::GibTorso,ModelKind::GibArm,ModelKind::GibLeg,
+                   ModelKind::GibRightArm,ModelKind::GibRightLeg,ModelKind::SpectatorHead,ModelKind::SpectatorTorso,
+                   ModelKind::SpectatorArm,ModelKind::SpectatorRightArm,ModelKind::SpectatorLeg,ModelKind::SpectatorRightLeg,ModelKind::Crate}) {
         Mesh model;
         models.append(model,kind,{},0);
         require(!model.empty(),"Debris and cargo meshes load");

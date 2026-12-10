@@ -7,7 +7,7 @@ The marshal and spectator use meshes from pixiv’s VRoid Studio beta hair sampl
 | Marshal | [HairSample_Male.vrm](https://raw.githubusercontent.com/madjin/vrm-samples/e16eb187100149a315ad92c3c9968f1d5baa6c7d/vroid/beta/HairSample_Male.vrm) | `7aeca142dabbc26ba0f5b9c998c8f3cb6df341287d67788427ac837223785a3f` |
 | Spectator | [HairSample_Female.vrm](https://raw.githubusercontent.com/madjin/vrm-samples/e16eb187100149a315ad92c3c9968f1d5baa6c7d/vroid/beta/HairSample_Female.vrm) | `adfd242317aaabc773f31f7fff7b013979fbb5baa47e97427a78913d9cb4e979` |
 
-![The marshal and spectator rendered from their game meshes](pedestrians.png)
+![The marshal and spectator alongside their individual six-piece collision debris, rendered in XR64](pedestrians.png)
 
 ## Conversion
 
@@ -17,12 +17,19 @@ The converter reads the original indexed meshes, skin weights and skeletons. It 
 | --- | ---: | --- |
 | `marshal.md3` | 1,912 from 24,858 | 2 walking frames |
 | `spectator.md3` | 1,912 from 27,068 | 2 walking frames |
-| `gib_head.md3` | 1,195 | 1 rigid frame |
-| `gib_torso.md3` | 229 | 1 rigid frame |
-| `gib_arm.md3` | 154 | 1 rigid frame |
-| `gib_leg.md3` | 156 | 1 rigid frame |
 
-Both actors share the four debris assets. They come from the marshal’s neutral pose. Skin weights assign the mesh to anatomical regions, and the converter closes the exposed garment seams with maroon triangles. Each part is centered around its own bounds for runtime tumbling.
+The shared debris setting uses the marshal’s six-piece set for either pedestrian. In character mode, the ochre jacket stays with the marshal and the teal coat and twin-tail hair stay with the spectator. The setting takes effect on the next impact.
+
+| Body region | Marshal mesh | Spectator mesh |
+| --- | --- | --- |
+| Head | `gib_head.md3` | `spectator_gib_head.md3` |
+| Torso | `gib_torso.md3` | `spectator_gib_torso.md3` |
+| Left arm | `gib_arm.md3` | `spectator_gib_arm.md3` |
+| Right arm | `gib_right_arm.md3` | `spectator_gib_right_arm.md3` |
+| Left leg | `gib_leg.md3` | `spectator_gib_leg.md3` |
+| Right leg | `gib_right_leg.md3` | `spectator_gib_right_leg.md3` |
+
+Skin weights assign the mesh to anatomical regions in the neutral pose. The converter closes the exposed garment seams with maroon triangles, centers each piece and records its original center and half-extents in `src/pedestrian_shapes.inc`. The simulation uses the selected geometry’s dimensions for spawn positions, rotation and ground contact.
 
 ## Rebuild
 
@@ -33,4 +40,4 @@ uv run --python 3.12 tools/pedestrians/bake.py
 ./build/forza_test_models assets
 ```
 
-The converter caches the two raw VRMs in `~/.cache/forzageddon/pedestrians/` and verifies their SHA-256 hashes and embedded metadata before conversion. For offline baking, prepopulate this directory or pass `--cache DIRECTORY` containing the two files named above. Use `--output DIRECTORY` to bake a comparison set. The game loads the checked-in MD3s directly.
+The converter caches the two raw VRMs in `~/.cache/forzageddon/pedestrians/` and verifies their SHA-256 hashes and embedded metadata before conversion. For offline baking, prepopulate this directory or pass `--cache DIRECTORY` containing the two files named above. Use `--output DIRECTORY --profiles FILE` to bake a comparison set and its physics profile. The game loads the checked-in MD3s directly.

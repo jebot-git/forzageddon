@@ -1,6 +1,8 @@
 #include "world.hpp"
+#include "mayhem.hpp"
 #include "gouraud.hpp"
 #include "md3.hpp"
+#include "materials.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +31,24 @@ void quad(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Vec3 d,Vec3 color) {
     tri(m,a,b,c,color);
     tri(m,a,c,d,color);
 }
+// Project repeating materials in metres, preserving scale on long walls and banks.
+void tile(WorldMesh& m,size_t start,Material material,float span) {
+    for(size_t i=start;i+2<m.size();i+=3) {
+        const auto n=iron::cross(m[i+1].position-m[i].position,m[i+2].position-m[i].position);
+        const bool horizontal=std::abs(n.y)>=std::max(std::abs(n.z),std::abs(n.x));
+        for(size_t j=i;j<i+3;++j) {
+            auto& v=m[j]; const auto p=v.position;
+            v.u=(horizontal||std::abs(n.z)>std::abs(n.x)?p.x:p.z)/span;
+            v.v=(horizontal?p.z:p.y)/span;
+            v.textured=3; v.oneSided=float(material);
+        }
+    }
+}
+void panel(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Vec3 d,Material material,Vec3 color={1,1,1}) {
+    const auto vertex=[&](Vec3 p,float u,float v) {return iron::WorldVertex{p,color,u,v,3,float(material)};};
+    auto A=vertex(a,.001f,.001f),B=vertex(b,.999f,.001f),C=vertex(c,.999f,.999f),D=vertex(d,.001f,.999f);
+    m.insert(m.end(),{A,B,C,A,C,D});
+}
 void gradient(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Vec3 d,Vec3 low,Vec3 high) {
     m.insert(m.end(),{{a,low},{b,low},{c,high},{a,low},{c,high},{d,high}});
 }
@@ -43,6 +63,7 @@ void box(WorldMesh& m,float x,float y,float z,float w,float h,float d,Vec3 color
     quad(m,{l,top,n},{l,top,f},{r,top,f},{r,top,n},color);
 }
 void drum(WorldMesh& m,Vec3 p,float h,float r,float top,Vec3 color,int sides=12) {
+    size_t first=m.size();
     const auto ring=[&](int i,float radius,float dy) {
         float a=tau*i/sides;
         return p+Vec3{radius*std::sin(a),dy,radius*std::cos(a)};
@@ -52,6 +73,7 @@ void drum(WorldMesh& m,Vec3 p,float h,float r,float top,Vec3 color,int sides=12)
         quad(m,a,b,c,d,color);
         if(top>.01f) tri(m,p+Vec3{0,h,0},d,c,color);
     }
+    if(sides>=10) tile(m,first,Material::Steel,3.f);
 }
 void beam(WorldMesh& m,Vec3 a,Vec3 b,float r,Vec3 color) {
     Vec3 along=b-a;
@@ -86,7 +108,8 @@ void terrain(WorldMesh& m) {
     for(int iz=-21;iz<21;++iz) for(int ix=-21;ix<21;++ix) {
         float x=ix*grid,z=iz*grid;
         auto vertex=[](float x,float z) -> iron::WorldVertex {
-            return {{x,elevation(x,z)-.06f,z},terrainColor(x,z)};
+            auto c=terrainColor(x,z);
+            return {{x,elevation(x,z)-.06f,z},mix(c,{1,1,1},.33f),x/4.f,z/4.f,3,float(Material::Moor)};
         };
         auto a=vertex(x,z), b=vertex(x,z+grid), c=vertex(x+grid,z+grid), d=vertex(x+grid,z);
         m.insert(m.end(),{a,b,c,a,c,d});
@@ -169,9 +192,13 @@ void roadsMesh(WorldMesh& m) {
             // Thicker gravel beds track the small undulations of the quarry.
             constexpr float y=.025f;
             Vec3 verge=sealed?rgb(0xa6a198):rgb(0x987558);
+            auto shoulder=m.size();
             ribbon(m,a,b,-w-.88f,w+.88f,y-.025f,verge);
-            Vec3 pavement=sealed?rgb(0x424855):rgb(0xd0a17b);
+            tile(m,shoulder,Material::Gravel,1.8f);
+            size_t start=m.size();
+            Vec3 pavement=sealed?rgb(0xf8fbff):rgb(0xfff0d7);
             ribbon(m,a,b,-w,w,y,pavement);
+            tile(m,start,sealed?Material::Asphalt:Material::Gravel,sealed?1.8f:2.f);
             auto at=[&](float s) { return Point{a.x+dx*s/len,a.z+dz*s/len}; };
             if(sealed) {
                 for(float s=2;s<len-2;s+=8) {
@@ -191,20 +218,26 @@ void roadsMesh(WorldMesh& m) {
                 }
             } else {
                 // Wheel tracks and gravel shoulders widen at the switchbacks.
+                auto tracks=m.size();
                 for(float s:{-2.f,2.f})
-                    ribbon(m,a,b,s-.28f,s+.28f,y+.038f,rgb(0xc19774));
+                    ribbon(m,a,b,s-.28f,s+.28f,y+.038f,rgb(0xdfccb6));
+                tile(m,tracks,Material::Gravel,2.f);
                 Polygon cap;
                 for(int k=0;k<12;++k) {
                     float t=tau*k/12;
                     cap.push_back({b.x+w*std::sin(t),b.z+w*std::cos(t)});
                 }
+                start=m.size();
                 groundPolygon(m,cap,y-.012f,pavement);
+                tile(m,start,Material::Gravel,2.f);
             }
         }
     }
     for(auto offset:{Point{-4.5f,-11},Point{2.8f,15},Point{-3.1f,76}}) {
         float x=offset.x,z=offset.z;
-        ribbon(m,{x,z},{x,z+4.4f},-1.10f,1.32f,.048f,rgb(0x3c424d));
+        auto patch=m.size();
+        ribbon(m,{x,z},{x,z+4.4f},-1.10f,1.32f,.048f,rgb(0xd7d8da));
+        tile(m,patch,Material::Asphalt,2.4f);
         for(int i=0;i<4;i++)
             ribbon(m,{x+.65f,z+1.f+i*.23f},{x+.65f,z+1.09f+i*.23f},
                    -.32f,.32f,.058f,rgb(0x545b60));
@@ -236,48 +269,49 @@ constexpr Building buildings[]={
 void workshop(WorldMesh& m,Building b) {
     Vec3 c=rgb(b.color),navy=rgb(0x3e555d),sill=rgb(0xc6b5a2);
     float x=b.x,z=b.z,w=b.w,d=b.d,h=b.h,y=groundHeight(x,z)-.03f;
+    const auto first=m.size();
     box(m,x,y,z,w,h,d,c);
-    box(m,x,y,z,w+.08f,.48f,d+.08f,rgb(0x706f69));
-    box(m,x,y+h*.70f,z,w+.12f,.10f,d+.12f,sill);
-    box(m,x,y+h-.40f,z,w+.48f,.45f,d+.48f,navy);
-    box(m,x+w*.18f,y+h,z-d*.24f,3.8f,1.7f,3.f,rgb(0x809394));
-    for(float side:{-1.f,1.f}) {
-        float facade=x+side*(w*.5f+.026f);
-        for(float zz=z-d/2+2;zz<z+d/2-1;zz+=3.8f) {
-            float base=y+h*.50f;
-            quad(m,{facade,base,zz},{facade,base,zz+2.35f},
-                 {facade,base+1.7f,zz+2.35f},{facade,base+1.7f,zz},navy);
-            quad(m,{facade+side*.012f,base+.24f,zz+.12f},{facade+side*.012f,base+.24f,zz+1.f},
-                 {facade+side*.012f,base+1.50f,zz+1.f},{facade+side*.012f,base+1.50f,zz+.12f},rgb(0x92afb0));
-        }
+    const bool masonry=c.x>c.z+.09f;
+    tile(m,first,masonry?Material::Brick:Material::Siding,masonry?2.45f:2.9f);
+    for(size_t i=first;i<m.size();++i) {
+        // The darker splash course fades up each wall through interpolated corner colors.
+        if(m[i].position.y<y+.5f) m[i].color=m[i].color*.73f;
     }
+    const auto roof=m.size();
+    box(m,x,y+h-.23f,z,w+.45f,.34f,d+.45f,navy);
+    tile(m,roof,Material::Tar,3.8f);
+    const auto plinth=m.size();
+    box(m,x,y,z,w+.09f,.47f,d+.09f,rgb(0xb2aba1));
+    tile(m,plinth,Material::Concrete,3.4f);
+    const auto vent=m.size();
+    box(m,x+w*.18f,y+h+.10f,z-d*.24f,3.8f,1.7f,3.f,rgb(0x9ca8a3));
+    tile(m,vent,Material::Steel,1.5f);
+    for(float side:{-1.f,1.f}) {
+        const float face=x+side*(w*.5f+.045f);
+        int bay=0;
+        for(float zz=z-d/2+1.6f;zz<z+d/2-3.1f;zz+=3.8f,++bay) {
+            const float bottom=y+h*.52f,top=bottom+1.65f;
+            Material glass=(bay+int(w))%4==0?Material::LitGlass:Material::Glass;
+            panel(m,{face,bottom,zz},{face,bottom,zz+2.7f},{face,top,zz+2.7f},{face,top,zz},glass);
+        }
+        const float zz=z+d*.15f;
+        panel(m,{face,y,zz},{face,y,zz+3.4f},{face,y+2.8f,zz+3.4f},{face,y+2.8f,zz},Material::Shutter,sill);
+    }
+    const float face=z-d*.5f-.06f, left=x-w*.27f;
+    panel(m,{left,y,face},{left+4.55f,y,face},{left+4.55f,y+3.35f,face},{left,y+3.35f,face},Material::Shutter,sill);
+    const float door=x+w*.23f;
+    panel(m,{door,y,face},{door+1.35f,y,face},{door+1.35f,y+2.4f,face},{door,y+2.4f,face},Material::Door);
     if(b.color==0xdb9474 || b.color==0x769a99 || b.color==0xc18975) {
-        // Sawtooth skylights and corrugated roller shutters on street-facing workshops.
         for(int i=0;i<4;i++) {
             float zz=z-d*.42f+i*d*.21f;
-            float left=x-w*.39f,right=x+w*.39f;
-            float base=y+h+.05f,peak=base+1.15f;
-            quad(m,{left,base,zz},{right,base,zz},{right,peak,zz+1},
-                 {left,peak,zz+1},rgb(0x88a4a4));
-            quad(m,{left,peak,zz+1},{right,peak,zz+1},{right,base,zz+d*.18f},
-                 {left,base,zz+d*.18f},rgb(0x6d7f80));
-            for(float xx:{left,right}) tri(m,{xx,base,zz},{xx,peak,zz+1},
-                                          {xx,base,zz+d*.18f},navy);
-        }
-        float side=x<0?1.f:-1.f;
-        float xx=x+side*(w*.5f+.045f),zz=z+d*.19f;
-        quad(m,{xx,y,zz},{xx,y,zz+3.4f},{xx,y+2.7f,zz+3.4f},
-             {xx,y+2.7f,zz},navy);
-        for(int i=0;i<6;i++) {
-            float sy=y+.38f+i*.41f;
-            quad(m,{xx+side*.015f,sy,zz},{xx+side*.015f,sy,zz+3.4f},
-                 {xx+side*.015f,sy+.06f,zz+3.4f},{xx+side*.015f,sy+.06f,zz},sill);
+            float l=x-w*.39f,r=x+w*.39f,base=y+h+.11f,peak=base+1.15f;
+            const auto skylight=m.size();
+            quad(m,{l,base,zz},{r,base,zz},{r,peak,zz+1},{l,peak,zz+1},rgb(0xa6c0b9));
+            tile(m,skylight,Material::Glass,2.1f);
+            quad(m,{l,peak,zz+1},{r,peak,zz+1},{r,base,zz+d*.18f},{l,base,zz+d*.18f},navy);
+            for(float xx:{l,r}) tri(m,{xx,base,zz},{xx,peak,zz+1},{xx,base,zz+d*.18f},navy);
         }
     }
-    box(m,x-w*.20f,y,z-d*.5f,4.6f,3.35f,.2f,navy);
-    for(int i=1;i<=5;i++)
-        box(m,x-w*.20f,y+.53f*i,z-d*.5f-.12f,4.45f,.055f,.025f,sill);
-    box(m,x+w*.23f,y,z-d*.5f,1.30f,2.4f,.12f,rgb(0x6d625a));
 }
 struct Trunk { float x,z,h,r; };
 const std::vector<Trunk>& pines() {
@@ -336,17 +370,6 @@ void sign(WorldMesh& m,float x,float y,float z,std::string_view word,Vec3 bg,flo
 }
 void quarryFurniture(WorldMesh& m) {
     auto& trail=roads().back().points;
-    for(size_t i=1;i<trail.size();++i) {
-        auto a=trail[i-1],b=trail[i];
-        float dx=b.x-a.x,dz=b.z-a.z,len=std::hypot(dx,dz);
-        for(float side:{-1.f,1.f}) {
-            float x=mix(a.x,b.x,.48f)+side*6.4f*dz/len;
-            float z=mix(a.z,b.z,.48f)-side*6.4f*dx/len;
-            float y=groundHeight(x,z);
-            box(m,x,y,z,.18f,1.14f,.18f,rgb(0xe4d5ba));
-            box(m,x,y+.82f,z,.19f,.20f,.19f,rgb(0xc15d43));
-        }
-    }
     // Rock piles just outside the course make each crest readable at speed.
     for(int k=0;k<52;k++) {
         float a=k*2.39f, r=19.f+std::fmod(k*17.f,79.f);
@@ -355,7 +378,9 @@ void quarryFurniture(WorldMesh& m) {
         float w=1.1f+.7f*std::sin(k*3.1f);
         if(std::any_of(trail.begin(),trail.end(),[&](Point p){return std::hypot(x-p.x,z-p.z)<10;})) continue;
         Vec3 base{x,groundHeight(x,z)-.1f,z};
+        auto rock=m.size();
         drum(m,base,w*.85f,w,w*.46f,rgb(k%2?0xa78671:0x9b8071),5);
+        tile(m,rock,Material::Stone,2.1f);
     }
     for(int side=0;side<4;side++) for(int k=0;k<40;k++) {
         auto edge=[&](int i,float extra) {
@@ -375,18 +400,15 @@ void fixtures(WorldMesh& m) {
     // Two logistics yards come up to the verge. Their paving and joints define the street edge.
     for(float side:{-1.f,1.f}) for(auto range:{std::pair{-64.f,29.f},std::pair{47.f,100.f}}) {
         float l=std::min(side*8.42f,side*35.f),r=std::max(side*8.42f,side*35.f);
+        auto pavement=m.size();
         quad(m,{l,.003f,range.first},{l,.003f,range.second},{r,.003f,range.second},{r,.003f,range.first},
              rgb(0xb7af99));
+        tile(m,pavement,Material::Concrete,3.8f);
         for(float z=range.first+2;z<range.second;z+=4) {
             ribbon(m,{side*8.42f,z},{side*13.f,z},-.028f,.028f,.012f,rgb(0x85867c));
         }
     }
     for(const auto& b:buildings) workshop(m,b);
-    // Boulevard signs identify the turn into the rally stage.
-    sign(m,-10.7f,3.8f,16.3f,"CINDER",rgb(0xae543f),.17f);
-    beam(m,{-12.1f,4.8f,16.4f},{-9.0f,4.8f,16.4f},.07f,rgb(0x5c6664));
-    sign(m,10.6f,2.1f,29.8f,"QUARRY >",rgb(0x355d5e),.14f);
-    for(float x:{9.4f,11.8f}) box(m,x,0,29.91f,.1f,2.2f,.1f,rgb(0x5c6664));
     quarryFurniture(m);
     chimney(m,-27,146,44); chimney(m,-17,153,37);
     for(float x:{16.f,28.f}) {
@@ -406,19 +428,6 @@ void fixtures(WorldMesh& m) {
     drum(m,{tx,16.9f,tz},.46f,4.74f,4.74f,rgb(0x4c8385));
     drum(m,{tx,20.3f,tz},2.4f,5,.45f,rgb(0x587880));
 
-    for(float x:lampXs) for(float z:lampZs) {
-        float s=x<0?-1.f:1.f;
-        box(m,x,0,z,.21f,5.9f,.21f,steel);
-        beam(m,{x,5.8f,z},{x-s*1.65f,6.45f,z},.095f,steel);
-        box(m,x-s*1.70f,6.32f,z,.92f,.16f,.48f,rgb(0xf6d9a1));
-    }
-    // Striped line-side boards articulate the roadside leading into the first junction.
-    for(float z:{9.f,14.f,19.f}) {
-        box(m,-8.7f,0,z,.16f,1.17f,.18f,steel);
-        box(m,-8.7f,.73f,z,1.18f,.61f,.14f,rgb(0xf5c996));
-        quad(m,{-9.20f,.75f,z-.08f},{-8.76f,.75f,z-.08f},
-             {-8.39f,1.31f,z-.08f},{-8.83f,1.31f,z-.08f},rgb(0xd25f40));
-    }
     // Quarry conveyor and its triangular truss frame.
     for(float x:{153.f,164.f,175.f,186.f}) {
         float y=groundHeight(x,-91),top=14.f+.21f*(x-153);
@@ -430,35 +439,20 @@ void fixtures(WorldMesh& m) {
     for(float z:{-93.f,-89.f}) beam(m,{151,13.6f,z},{188,21.4f,z},.24f,rgb(0xc38356));
     for(auto tree:pines()) {
         float h=tree.h,r=tree.r,y=groundHeight(tree.x,tree.z);
+        auto bark=m.size();
         drum(m,{tree.x,y,tree.z},h*.44f,.24f,.16f,rgb(0x6a5948),5);
+        tile(m,bark,Material::Bark,1.3f);
+        auto needles=m.size();
         drum(m,{tree.x,y+h*.20f,tree.z},h*.56f,r,.02f,rgb(0x466759),6);
         drum(m,{tree.x,y+h*.43f,tree.z},h*.57f,r*.76f,.02f,rgb(0x5e795e),6);
+        tile(m,needles,Material::Needles,1.7f);
     }
 }
-// Unlit horizon dome with layered ridgelines beyond the playable area.
+// Distant ridgelines share the weather tint and distance fog of the valley.
 void horizon(WorldMesh& m) {
-    constexpr int n=64;
     auto radial=[](float radius,float y,float a) {
         return Vec3{radius*std::sin(a),y,radius*std::cos(a)};
     };
-    constexpr float ys[]{-160,0,72,190,420,760};
-    constexpr unsigned colors[]{0xd29b93,0xf6b799,0xf5c2a0,0xadb9c4,0x6889ac,0x47678e};
-    for(int i=0;i<n;++i) {
-        float a=tau*i/n,b=tau*(i+1)/n;
-        for(int j=0;j<5;++j)
-            gradient(m,radial(720,ys[j],a),radial(720,ys[j],b),radial(720,ys[j+1],b),
-                     radial(720,ys[j+1],a),rgb(colors[j]),rgb(colors[j+1]));
-        tri(m,radial(720,760,a),radial(720,760,b),{0,770,0},rgb(colors[5]));
-    }
-    // The dusk sun sits above the smelter, behind the mountain silhouettes.
-    Vec3 sun{156,111,640};
-    for(int i=0;i<48;++i) {
-        auto edge=[&](int k) {
-            float a=tau*k/48;
-            return sun+Vec3{std::cos(a)*26,std::sin(a)*26,0};
-        };
-        tri(m,sun,edge(i),edge(i+1),rgb(0xffe6aa));
-    }
     for(int layer=0;layer<2;layer++) {
         int count=layer?84:72;
         float radius=layer?389.f:510.f;
@@ -485,8 +479,10 @@ void launchDecks(WorldMesh& mesh) {
         Vec3 steel=rgb(0x415965),edge=rgb(0xf6b44d),dark=rgb(0x303d47);
         for (int i=0;i<8;++i) {
             float a=i/8.f,b=(i+1)/8.f;
+            auto start=mesh.size();
             quad(mesh,deck(-r.halfWidth,a),deck(-r.halfWidth,b),deck(r.halfWidth,b),deck(r.halfWidth,a),
                  i%2?steel:rgb(0x506671));
+            tile(mesh,start,Material::Plate,.80f);
             if (i%2==1) {
                 for (float side:{-1.f,1.f}) {
                     float tip=side*.09f,wing=side*r.halfWidth*.67f;
@@ -601,6 +597,82 @@ const std::vector<Gate>& gravelGates() {
     }();
     return gates;
 }
+void populateRoadside(Mayhem& m) {
+    for(float x:lampXs) for(float z:lampZs) m.add(ActorKind::Lamp,x,z,x,z,0);
+    auto board=[&](SignStyle style,float x,float z,float height,float mass) {
+        Actor& a=m.add(ActorKind::Sign,x,z,x,z,0);
+        a.sign=style; a.mass=mass; a.poleHeight=a.height=height;
+        if (style==SignStyle::Cinder || style==SignStyle::Quarry) a.halfWidth=a.baseWidth=.19f;
+    };
+    for(float z:{9.f,14.f,19.f}) board(SignStyle::Chevron,-8.7f,z,1.34f,18.f);
+    board(SignStyle::Cinder,-10.7f,16.3f,4.99f,89.f);
+    board(SignStyle::Quarry,10.6f,29.8f,3.08f,52.f);
+    const auto& trail=roads().back().points;
+    for (size_t i=1;i<trail.size();++i) {
+        auto a=trail[i-1],b=trail[i];
+        float dx=b.x-a.x,dz=b.z-a.z,len=std::hypot(dx,dz);
+        for(float side:{-1.f,1.f}) {
+            float x=mix(a.x,b.x,.48f)+side*6.4f*dz/len;
+            float z=mix(a.z,b.z,.48f)-side*6.4f*dx/len;
+            board(SignStyle::Marker,x,z,1.14f,9.5f);
+        }
+    }
+}
+
+void appendRoadside(WorldMesh& out,const Actor& a) {
+    // All poses share their local scaffold, plate stencils and lamp fittings.
+    static const std::array<WorldMesh,6> shapes=[] {
+        std::array<WorldMesh,6> shapes;
+        const Vec3 steel=rgb(0x557178);
+        for (int i=0;i<2;++i) {
+            WorldMesh& m=shapes[i];
+            float toward=i==0?1.f:-1.f;
+            box(m,0,0,0,.21f,5.9f,.21f,steel);
+            beam(m,{0,5.8f,0},{toward*1.65f,6.45f,0},.095f,steel);
+            tile(m,0,Material::Steel,1.4f);
+            float bulb=toward*1.70f;
+            box(m,bulb,6.32f,0,.92f,.16f,.48f,rgb(0x859091));
+            panel(m,{bulb-.45f,6.32f,-.235f},{bulb+.45f,6.32f,-.235f},
+                  {bulb+.45f,6.32f,.235f},{bulb-.45f,6.32f,.235f},Material::Lamp);
+        }
+        auto& chevron=shapes[2];
+        box(chevron,0,0,0,.16f,1.17f,.18f,steel);
+        box(chevron,0,.73f,0,1.18f,.61f,.14f,rgb(0xf5c996));
+        quad(chevron,{-.50f,.75f,-.08f},{-.06f,.75f,-.08f},
+                     {.31f,1.31f,-.08f},{-.13f,1.31f,-.08f},rgb(0xd25f40));
+        for (int i=3;i<5;++i) {
+            auto& m=shapes[i];
+            bool cinder=i==3;
+            float y=cinder?3.8f:2.1f;
+            box(m,0,0,.10f,.25f,y+.72f,.22f,steel);
+            beam(m,{-1.35f,y+.60f,.10f},{1.35f,y+.60f,.10f},.07f,steel);
+            sign(m,0,y,0,cinder?"CINDER":"QUARRY >",rgb(cinder?0xae543f:0x355d5e),cinder?.17f:.14f);
+        }
+        box(shapes[5],0,0,0,.18f,1.14f,.18f,rgb(0xe4d5ba));
+        box(shapes[5],0,.82f,0,.19f,.20f,.19f,rgb(0xc15d43));
+        return shapes;
+    }();
+    const int idx=a.kind==ActorKind::Lamp?int(a.startX>=0):2+int(a.sign);
+    const float ground=groundHeight(a.x,a.z),cy=std::cos(a.yaw),sy=std::sin(a.yaw);
+    const float dx=std::sin(a.bendYaw),dz=std::cos(a.bendYaw);
+    const float offset=a.loose?.5f*a.poleHeight*std::sin(a.bend):0.f;
+    for (auto v:shapes[idx]) {
+        if (a.loose && v.textured==3 && v.oneSided==float(Material::Lamp))
+            v.oneSided=float(Material::Concrete);
+        Vec3 p=v.position;
+        if (a.bend) {
+            const float hinge=a.loose?0.f:.30f;
+            const float angle=a.bend*(a.loose?1.f:clamp01((p.y-hinge)/.55f));
+            const float cs=std::cos(angle),sn=std::sin(angle);
+            const float along=p.x*dx+p.z*dz,up=p.y-hinge;
+            const float shift=along*(cs-1.f)+up*sn-offset;
+            p={p.x+dx*shift,std::max(.025f,hinge+up*cs-along*sn),p.z+dz*shift};
+        }
+        v.position={a.x+cy*p.x+sy*p.z,ground+p.y,a.z-sy*p.x+cy*p.z};
+        out.push_back(v);
+    }
+}
+
 const std::vector<WorldBox>& colliders() {
     static const auto list=[] {
         std::vector<WorldBox> boxes;
@@ -610,7 +682,6 @@ const std::vector<WorldBox>& colliders() {
         for(const auto& b:buildings) add(b.x,b.z,b.w/2,b.d/2);
         for(float x:{16.f,28.f}) add(x,158,4.5f,4.5f);
         for(float sx:{-3.1f,3.1f}) for(float sz:{-3.1f,3.1f}) add(40+sx,100+sz,.23f,.23f);
-        for(float x:lampXs) for(float z:lampZs) add(x,z,.12f,.12f);
         for(float x:{153.f,164.f,175.f,186.f}) for(float z:{-93.f,-89.f}) add(x,z,.17f,.17f);
         for(auto tree:pines()) add(tree.x,tree.z,.24f,.24f);
         return boxes;
@@ -624,7 +695,6 @@ WorldMesh staticWorld() {
     roadsMesh(mesh);
     fixtures(mesh);
     launchDecks(mesh);
-    light(mesh);
     horizon(mesh);
     return mesh;
 }
@@ -654,7 +724,9 @@ const char* modelAssetName(ModelKind kind) {
     constexpr std::array names{"rally.md3","marshal.md3","cargo.md3","coupe.md3","gib_head.md3",
         "gib_torso.md3","gib_arm.md3","gib_leg.md3","spectator.md3","larch.md3","meridian.md3",
         "pika.md3","kestrel.md3","union.md3","brass.md3","parcel.md3","nomad.md3","tundra.md3",
-        "solstice.md3","breakwater.md3","switchback.md3","outrider.md3","vector.md3"};
+        "solstice.md3","breakwater.md3","switchback.md3","outrider.md3","vector.md3",
+        "gib_right_arm.md3","gib_right_leg.md3","spectator_gib_head.md3","spectator_gib_torso.md3",
+        "spectator_gib_arm.md3","spectator_gib_right_arm.md3","spectator_gib_leg.md3","spectator_gib_right_leg.md3"};
     static_assert(names.size()==size_t(ModelKind::Count));
     return names.at(size_t(kind));
 }
@@ -665,9 +737,9 @@ const std::vector<ActorModels::Part>& ActorModels::partsFor(ModelKind kind) cons
     if(!models_[k].empty()) return models_[k];
     // Traffic reuses the two starter bodies. Cache three other chassis for the
     // driven car, lap ghost and catalog preview, including their crush poses.
-    if(kind>=ModelKind::Larch) {
+    if(kind>=ModelKind::Larch && kind<=ModelKind::Vector) {
         size_t active=0,oldest=k;
-        for(size_t i=size_t(ModelKind::Larch);i<models_.size();++i) if(!models_[i].empty()) {
+        for(size_t i=size_t(ModelKind::Larch);i<=size_t(ModelKind::Vector);++i) if(!models_[i].empty()) {
             ++active;
             if(lastUse_[i]<lastUse_[oldest]) oldest=i;
         }

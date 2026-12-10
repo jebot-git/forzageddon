@@ -35,8 +35,7 @@ class Scene {
     iron::WorldMesh scenery, vertices;
     ActorModels models;
     Dashboard hud;
-    unsigned submitted{};
-    iron::WorldMesh combined, bonnet;
+    iron::WorldMesh skyMesh, overlayMesh, bonnet;
     struct BonnetKey {
         ModelKind body;
         RallySetup setup;
@@ -51,6 +50,7 @@ public:
     explicit Scene(const std::filesystem::path&);
     const iron::WorldMesh& environment() const { return scenery; }
     const iron::WorldMesh& build(const Camera&, const Game&, HudOptions);
-    void draw(xr64::Engine&, const Camera&, const Game&, HudOptions);
+    const iron::WorldMesh& sky() const { return skyMesh; }
+    const iron::WorldMesh& overlay() const { return overlayMesh; }
 };
 }

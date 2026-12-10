@@ -16,7 +16,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
-#include "mesh_renderer.hpp"
+#include "world_renderer.hpp"
 #include "quest_audio.hpp"
 #include "quest_wheel.hpp"
 #include "render.hpp"
@@ -88,8 +88,7 @@ public:
     EGLContext context{EGL_NO_CONTEXT};
     EGLSurface surface{EGL_NO_SURFACE};
     GLuint framebuffer{};
-    std::unique_ptr<iron::MeshRenderer> renderer;
-    iron::MeshRenderer::GpuMesh environment{},actors{};
+    std::unique_ptr<fz::WorldRenderer> renderer;
 
     void open(const XrGraphicsRequirementsOpenGLESKHR& requirements,const iron::WorldMesh& world) {
         display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -111,15 +110,12 @@ public:
         glGetIntegerv(GL_MINOR_VERSION,&minor);
         if(XR_MAKE_VERSION(major,minor,0)<requirements.minApiVersionSupported)
             throw std::runtime_error("OpenGL ES version below the headset runtime minimum");
-        renderer=std::make_unique<iron::MeshRenderer>();
-        environment=renderer->upload(world);
+        renderer=std::make_unique<fz::WorldRenderer>(world);
         glGenFramebuffers(1,&framebuffer);
         glEnable(GL_DEPTH_TEST);
     }
     ~Graphics() {
         if(renderer) {
-            renderer->release(actors);
-            renderer->release(environment);
             renderer.reset();
             glDeleteFramebuffers(1,&framebuffer);
         }
@@ -130,30 +126,13 @@ public:
             eglTerminate(display);
         }
     }
-    void update(const iron::WorldMesh& mesh) {
-        if(!actors.vao) {
-            actors=renderer->upload(mesh);
-            return;
-        }
-        // Keep XR64's VAO layout and stream a single posed mesh for both eyes.
-        glBindBuffer(GL_ARRAY_BUFFER,actors.vbo);
-        glBufferData(GL_ARRAY_BUFFER,static_cast<GLsizeiptr>(mesh.size()*sizeof(iron::WorldVertex)),
-                     mesh.data(),GL_STREAM_DRAW);
-        actors.count=static_cast<GLsizei>(mesh.size());
-    }
     void draw(GLuint color,GLuint depth,int width,int height,const avp::Matrix& projection) {
         glBindFramebuffer(GL_FRAMEBUFFER,framebuffer);
         glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,color,0);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depth);
         if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)
             throw std::runtime_error("Incomplete eye framebuffer");
-        glViewport(0,0,width,height);
-        glClearColor(.18f,.24f,.27f,1);
-        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-        iron::MeshFrame frame;
-        frame.viewProjection=projection;
-        renderer->draw(environment,frame);
-        renderer->draw(actors,frame);
+        renderer->draw(projection,width,height);
         const GLenum unused=GL_DEPTH_ATTACHMENT;
         glInvalidateFramebuffer(GL_FRAMEBUFFER,1,&unused);
         glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,0,0);
@@ -325,7 +304,7 @@ class Quest {
         create.next=&androidInfo;
         std::snprintf(create.applicationInfo.applicationName,XR_MAX_APPLICATION_NAME_SIZE,"Forzageddon");
         std::snprintf(create.applicationInfo.engineName,XR_MAX_ENGINE_NAME_SIZE,"XR64");
-        create.applicationInfo.applicationVersion=3;
+        create.applicationInfo.applicationVersion=4;
         create.applicationInfo.engineVersion=1;
         create.applicationInfo.apiVersion=XR_MAKE_VERSION(1,0,0);
         create.enabledExtensionCount=2;
@@ -486,7 +465,7 @@ class Quest {
             recenterRequested=false;
         }
         auto camera=fz::seatCamera(game);
-        graphics.update(scene.build(camera,game,{help,false,true,true}));
+        graphics.renderer->update(scene,camera,game,{help,false,true,true});
         for(size_t i=0;i<eyes.size();i++) {
             const auto& eye=eyes[i];
             uint32_t index{};

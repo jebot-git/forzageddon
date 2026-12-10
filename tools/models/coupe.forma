@@ -1,5 +1,8 @@
 # Vela S2 rally hardware fitted to the CC0 Corradon body.
 common__graphite__undertray = box(1.39,0.068,3.01) | bevel(vertical,0.031) | move(0,0.275,0)
-sport__graphite__splitter = box(1.85,0.058,0.23) | bevel(vertical,0.060) | move(0,0.23,1.98)
-works__graphite__splitter = box(1.96,0.061,0.38) | bevel(vertical,0.075) | move(0,0.23,1.98)
-raid__alloy__sumpguard = box(1.24,0.07,0.52) | bevel(vertical,0.05) | rot(-14,0,0) | move(0,0.29,1.88)
+common__graphite__steml = box(0.15,0.041,0.066) | move(-0.94,1.04,0.54)
+common__graphite__stemr = box(0.15,0.041,0.066) | move(0.94,1.04,0.54)
+common__paint__mirrorl = box(0.18,0.093,0.12) | bevel(vertical,0.023) | move(-1.04,1.07,0.54)
+common__paint__mirrorr = box(0.18,0.093,0.12) | bevel(vertical,0.023) | move(1.04,1.07,0.54)
+common__glass__backl = box(0.14,0.061,0.012) | move(-1.04,1.07,0.476)
+common__glass__backr = box(0.14,0.061,0.012) | move(1.04,1.07,0.476)

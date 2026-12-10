@@ -6,7 +6,7 @@ A single-player, seated OpenXR racing prototype for Quest 3. Cinder Vale is a 49
 
 ## Play on Linux desktop
 
-The v0.3.0 release includes an x86-64 build tested on Ubuntu 26.04 with SDL2, OpenGL, EGL, GLX, X11 and the OpenXR loader installed. Extract the archive and launch the game. Press **G** for the service park or **V** for the cockpit. [Download the Linux build](https://github.com/jebot-git/forzageddon/releases/download/v0.3.0/forzageddon-linux-x86_64.tar.gz)
+The v0.4.0 release includes an x86-64 build tested on Ubuntu 26.04 with SDL2, OpenGL, EGL, GLX, X11 and the OpenXR loader installed. Extract the archive and launch the game. Press **G** for the service park or **V** for the cockpit. [Download the Linux build](https://github.com/jebot-git/forzageddon/releases/download/v0.4.0/forzageddon-linux-x86_64.tar.gz)
 
 ```sh
 tar -xzf forzageddon-linux-x86_64.tar.gz
@@ -15,7 +15,7 @@ tar -xzf forzageddon-linux-x86_64.tar.gz
 
 ## Play on Quest 3
 
-Download the development APK from the [prototype release](https://github.com/jebot-git/forzageddon/releases/tag/v0.3.0). With developer mode enabled and the headset authorized for USB debugging, install and launch it with Android platform tools.
+Download the development APK from the [prototype release](https://github.com/jebot-git/forzageddon/releases/tag/v0.4.0). With developer mode enabled and the headset authorized for USB debugging, install and launch it with Android platform tools.
 
 ```sh
 adb install -r forzageddon-quest3.apk
@@ -39,6 +39,9 @@ Sit at the wheel before launch. The cockpit anchors to your initial seated pose.
 | Cycle workshop, career roster and driver guide | Left stick click | Tab |
 | Select automatic / manual | Service park → Shift mode | M or service park → Shift mode |
 | Manual downshift / upshift | Left grip / right grip | Q / E |
+| Advance time / cycle weather while driving | Driver guide | T / Y |
+| Set time / weather with the driver guide open | Left / right grip | Q / E or wheel paddles |
+| Switch between shared and character-specific body pieces in the driver guide | Right stick click | 3 |
 | Toggle cockpit and chase view | Seated cockpit | V in desktop window |
 
 ## Cars and service park
@@ -59,11 +62,21 @@ A crash can crush the front, rear, left or right side through three damage stage
 
 ![Blue Vela S2 in the workshop with a Sport body kit](docs/service-park.png)
 
+## Cinder Vale conditions
+
+The 18 workshops use brick, corrugated siding, shutters and glazed window bays from a single 256 × 256 texture atlas. The fixed valley uses 18,001 triangles, with 1,390 additional triangles for movable lamps and signs. The sky adds 412.
+
+A full day takes 16 minutes of driving. The sun and moon move over the valley, facades change shade and lighted workshop windows remain visible at night. Clear skies, rain, fog and snow move through the district. Water builds up and drains, and snow lingers after a storm. Each wheel samples the ground beneath it, so a car straddling a gravel verge and wet asphalt can pull to one side under braking. In a straight-line stop from 100 km/h the stock Cinder took 31.8 m on dry asphalt, 43.4 m on saturated asphalt and 71.6 m on snow-covered asphalt. [Handling measurements](docs/driving-references.md)
+
+Press **T** to advance to the next time of day and **Y** to change the forecast. In the paused driver guide, the left paddle or grip advances six-hour presets and the right one selects a settled weather state for immediate comparison. For a repeatable desktop session, launch `./forzageddon --desktop --mode rally --weather rain --hour 7`.
+
+![Cinder Vale in clear afternoon light, rain, night fog and snow](docs/valley-weather.jpg)
+
 ## Events
 
 - **Foundry Circuit** runs through seven ordered gates on asphalt with moving traffic. A cleaner second run can beat the ghost of your session best.
 - **Switchback Run** follows ten gates through the gravel quarry. Grip, braking distance, weight transfer, and rolling resistance change with the surface. Recovering a car in either timed event adds three seconds.
-- **Crash Junction** gives you 45 seconds to score. Checking a traffic car sends the wreck into other vehicles and breakable cargo. Successive crashes within three seconds increase the multiplier. Two launch ramps let you clear movable barriers and tire stacks or land among traffic. Pedestrian impacts award kill and gore points, scatter tumbling MD3 pieces, and leave blood that tires can carry across the road. Frontal hits can splash the windshield in the seated view.
+- **Crash Junction** gives you 45 seconds to score. Checking a traffic car sends the wreck into other vehicles and breakable cargo. Successive crashes within three seconds increase the multiplier. Two launch ramps let you clear movable barriers and tire stacks or land among traffic. Pedestrian impacts award kill and gore points, scatter tumbling MD3 pieces, and leave blood that tires can carry across the road. Frontal hits can splash the windshield in the seated view. Witnesses scatter from a nearby impact when they can see it. All pedestrians leave the same six base body pieces by default. The driver guide also offers character-specific pieces. Lamps and signposts bend on contact and can break loose under a harder strike by the player or a moving wreck.
 - **Free Drive** starts on Foundry Boulevard. Hold throttle and handbrake at low speed to score a standing burnout. Release the handbrake to launch. Tire spin earns nitro.
 
 ![Switchback Run, captured from the left OpenXR eye on a simulated headset](docs/switchback-openxr.png)

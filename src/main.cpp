@@ -2,9 +2,8 @@
 #include "desktop_xr.hpp"
 #include "desktop_garage.hpp"
 #include "wheel.hpp"
-#include "render.hpp"
+#include "world_renderer.hpp"
 #include <SDL.h>
-#include <SDL_opengl.h>
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -12,48 +11,24 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <thread>
-#include <utility>
 
 namespace {
 using namespace fz;
 constexpr float tick=1.f/120;
-// XR64 drains SDL's queue while presenting. Retain one-shot commands in their
-// original order, even when a press and release happen in the same frame.
-class KeyboardCommands {
-    std::mutex mutex;
-    std::vector<SDL_Scancode> pending;
-    static int SDLCALL watch(void* self,SDL_Event* e) {
-        auto& q=*static_cast<KeyboardCommands*>(self);
-        if (e->type==SDL_KEYDOWN && !e->key.repeat) {
-            std::lock_guard lock(q.mutex);
-            q.pending.push_back(e->key.keysym.scancode);
-        } else if (e->type==SDL_WINDOWEVENT && e->window.event==SDL_WINDOWEVENT_FOCUS_LOST) {
-            std::lock_guard lock(q.mutex);
-            q.pending.clear();
-        }
-        return 1;
-    }
-public:
-    KeyboardCommands() { SDL_AddEventWatch(watch,this); }
-    ~KeyboardCommands() { SDL_DelEventWatch(watch,this); }
-    std::vector<SDL_Scancode> take() {
-        std::lock_guard lock(mutex);
-        return std::exchange(pending,{});
-    }
-};
 struct Options {
     bool offscreen{},desktop{},strictXR{},seat{},demo{},verify{},service{};
     int frames{};
     std::filesystem::path screenshot,assets;
     Mode mode=Mode::Roam;
+    Environment environment;
 };
 void usage() {
     std::cout << "forzageddon [--vr | --desktop | --offscreen] [--mode roam|circuit|rally|junction]\n"
                  "            [--frames N] [--screenshot FILE.ppm] [--assets DIRECTORY] [--demo] [--service] [--seat-view] [--verify-frame]\n"
+                 "            [--weather clear|rain|fog|snow] [--hour 0..24]\n"
                  "OpenXR by default. Touch, USB wheel, WASD or arrows to drive. H opens the driver guide. Escape to quit.\n";
 }
 Options parse(int argc,char** argv) {
@@ -73,7 +48,21 @@ Options parse(int argc,char** argv) {
         else if (flag=="--verify-frame") opts.verify=true;
         else if (flag=="--screenshot") opts.screenshot=argument();
         else if (flag=="--assets") opts.assets=argument();
-        else if (flag=="--frames") {
+        else if (flag=="--weather") {
+            const auto arg=argument();
+            if(arg=="clear") opts.environment.setWeather(Weather::Clear,true);
+            else if(arg=="rain") opts.environment.setWeather(Weather::Rain,true);
+            else if(arg=="fog") opts.environment.setWeather(Weather::Fog,true);
+            else if(arg=="snow") opts.environment.setWeather(Weather::Snow,true);
+            else throw std::invalid_argument("Unknown weather "+arg);
+        } else if (flag=="--hour") {
+            const auto arg=argument();
+            float hour{};
+            auto [ptr,err]=std::from_chars(arg.data(),arg.data()+arg.size(),hour);
+            if(err!=std::errc{} || ptr!=arg.data()+arg.size() || !std::isfinite(hour) || hour<0 || hour>24)
+                throw std::invalid_argument("--hour needs a local hour from 0 to 24");
+            opts.environment.setHour(hour);
+        } else if (flag=="--frames") {
             auto arg=argument();
             auto [ptr,err]=std::from_chars(arg.data(),arg.data()+arg.size(),opts.frames);
             if (err!=std::errc{} || ptr!=arg.data()+arg.size() || opts.frames<1)
@@ -101,8 +90,7 @@ std::filesystem::path assetsPath(const Options& opts) {
     SDL_free(base);
     return path/"assets";
 }
-void capture(xr64::Engine& engine,int width,int height,const Options& opts) {
-    engine.pixel(0,0); // XR64 binds its resolved color framebuffer.
+void capture(int width,int height,const Options& opts) {
     std::vector<unsigned char> rgb(size_t(width)*height*3);
     glPixelStorei(GL_PACK_ALIGNMENT,1);
     glReadPixels(0,0,width,height,GL_RGB,GL_UNSIGNED_BYTE,rgb.data());
@@ -124,28 +112,32 @@ void capture(xr64::Engine& engine,int width,int height,const Options& opts) {
 
 int play(const Options& opts) {
     if (!opts.desktop && !opts.offscreen && !opts.demo && !opts.verify && !opts.service && opts.screenshot.empty()) {
-        int result=playOpenXR(assetsPath(opts),opts.mode,opts.strictXR,opts.frames);
+        int result=playOpenXR(assetsPath(opts),opts.mode,opts.strictXR,opts.frames,opts.environment);
         if (result>=0) return result;
     }
     xr64::Config config;
     config.title="Forzageddon | Cinder Vale";
     config.present=opts.offscreen?xr64::Present::Offscreen:xr64::Present::Desktop;
     xr64::Engine engine(config);
-    KeyboardCommands keyboard;
+    SDL_Window* window=opts.offscreen ? nullptr : SDL_GL_GetCurrentWindow();
+    if(opts.offscreen) engine.pixel(0,0); // Bind XR64's offscreen color/depth target once.
+    else glBindFramebuffer(GL_FRAMEBUFFER,0);
     Game game;
     if (!opts.offscreen) loadDesktopGarage(game);
     game.start(opts.mode);
+    game.environment=opts.environment;
     Scene scene(assetsPath(opts));
+    WorldRenderer renderer(scene.environment());
     std::unique_ptr<DriveAudio> sound;
     std::unique_ptr<Wheel> wheel;
     if (!opts.offscreen) { sound=std::make_unique<DriveAudio>(); wheel=std::make_unique<Wheel>(); }
     HudOptions hud;
     hud.help=opts.service;
-    xr64::Input input;
     bool seated=opts.seat;
     float cameraYaw=game.car.yaw;
     int width=config.width,height=config.height;
     using Clock=std::chrono::steady_clock;
+    Camera cam=chaseCamera(game,cameraYaw,float(width)/height);
     auto last=Clock::now();
     double accumulator=0;
     for (int frame=0;!opts.frames || frame<opts.frames;++frame) {
@@ -153,20 +145,20 @@ int play(const Options& opts) {
         double delta=opts.offscreen?1./60:std::clamp(std::chrono::duration<double>(now-last).count(),0.,.125);
         last=now;
         Controls controls;
-        controls.steer=input.steer;
-        controls.throttle=std::max(0.f,input.forward);
-        controls.brake=std::max(0.f,-input.forward);
         if (!opts.offscreen) {
+            SDL_PumpEvents();
             const Uint8* keys=SDL_GetKeyboardState(nullptr);
-            auto* window=SDL_GL_GetCurrentWindow();
             bool focused=SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS;
             auto wheelInput=wheel->sample(focused);
             auto commands=wheel->commands();
             auto start=[&](Mode mode) { game.start(mode);cameraYaw=game.car.yaw;hud.help=false; };
             bool quit=false;
-            for (auto key:keyboard.take()) {
-                if (!focused) break;
-                switch (key) {
+            SDL_Event event;
+            while(SDL_PollEvent(&event)) {
+                if(event.type==SDL_QUIT || (event.type==SDL_WINDOWEVENT && event.window.event==SDL_WINDOWEVENT_CLOSE)) quit=true;
+                if(!focused || event.type!=SDL_KEYDOWN || event.key.repeat) continue;
+                if(event.key.keysym.sym==SDLK_w && (event.key.keysym.mod&KMOD_CTRL)) quit=true;
+                switch(event.key.keysym.scancode) {
                 case SDL_SCANCODE_ESCAPE: if (hud.help) hud.help=false; else quit=true; break;
                 case SDL_SCANCODE_H:
                 case SDL_SCANCODE_G: hud.help=!hud.help; break;
@@ -185,6 +177,8 @@ int play(const Options& opts) {
                 case SDL_SCANCODE_RIGHT: if (hud.help) game.adjustTune(1); break;
                 case SDL_SCANCODE_Q: game.paddles(hud.help,true,false); break;
                 case SDL_SCANCODE_E: game.paddles(hud.help,false,true); break;
+                case SDL_SCANCODE_Y: game.environment.cycleWeather(); break;
+                case SDL_SCANCODE_T: game.environment.cycleTime(); break;
                 case SDL_SCANCODE_M: game.toggleShifting(); break;
                 default: break;
                 }
@@ -197,6 +191,9 @@ int play(const Options& opts) {
             } else if (commands.cycle) start(static_cast<Mode>((int(game.mode)+1)%4));
             else if (commands.restart) start(game.mode);
             else if (commands.recover) { game.recover();cameraYaw=game.car.yaw; }
+            controls.steer=float(keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT])-float(keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]);
+            controls.throttle=keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP];
+            controls.brake=keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN];
             controls.handbrake=keys[SDL_SCANCODE_SPACE];
             controls.boost=keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
             controls=mergeControls(controls,wheelInput);
@@ -221,15 +218,19 @@ int play(const Options& opts) {
         if (sound) sound->update(game.car.rpm,std::hypot(game.car.vx,game.car.vz),hud.help?0:controls.throttle,
             hud.help?0:game.car.wheelspin,!hud.help && game.nitro.active,game.mayhem.score.crashes,game.mayhem.score.kills,engineCylinders(game.car.tune,game.car.modelIndex));
         const float aspect=float(std::max(width,1))/std::max(height,1);
-        auto cam=seated?seatCamera(game):chaseCamera(game,cameraYaw,aspect);
+        cam=seated?seatCamera(game):chaseCamera(game,cameraYaw,aspect);
         cam.aspect=aspect;
         hud.vr=seated;
-        scene.draw(engine,cam,game,hud);
-        input=engine.frame();
-        if (input.close) break;
+        renderer.update(scene,cam,game,hud);
+        renderer.draw(cam.projection(),width,height);
+        if(window) SDL_GL_SwapWindow(window);
         if (!opts.offscreen) std::this_thread::sleep_until(now+std::chrono::microseconds(16667));
     }
-    if (opts.verify || !opts.screenshot.empty()) capture(engine,width,height,opts);
+    if (opts.verify || !opts.screenshot.empty()) {
+        // A swap invalidates the desktop back buffer. Redraw it for a requested readback.
+        if(window) renderer.draw(cam.projection(),width,height);
+        capture(width,height,opts);
+    }
     if (opts.frames || opts.offscreen || opts.demo)
         std::cout<<game.eventName()<<" | position "<<game.car.x<<", "<<game.car.z
                  <<" | speed "<<std::round(3.6f*std::hypot(game.car.vx,game.car.vz))<<" km/h | score "

@@ -1,0 +1,10 @@
+#pragma once
+#include "environment.hpp"
+#include "vector.hpp"
+#include <vector>
+
+namespace fz {
+enum class Material { Brick, Siding, Concrete, Glass, LitGlass, Shutter, Door, Tar, Steel, Asphalt, Gravel, Moor, Plate, Bark, Needles, Stone, Lamp, Count };
+std::vector<unsigned char> materialAtlas(float wetness,float snowCover);
+iron::Vec3 horizonColor(const Environment&);
+}

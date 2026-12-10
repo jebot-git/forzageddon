@@ -82,10 +82,6 @@ def build(name,box,cylinder):
                 ring+=f' | cut(box(0.5,1.10,1.3) | move(0,-0.551,0)) | move({x},0.389,{z})'
                 out.append(f'common__paint__arch{tag}{i} = '+ring)
             B('graphite','diveplane'+tag,(side*1.03,.51,1.84),(.28,.044,.46),.022,(10,0,side*8))
-            B('graphite','wingplate'+tag,(side*1.10,1.74,-1.95),(.058,.30,.53),.025)
-            B('graphite','wingleg'+tag,(side*.59,1.49,-1.86),(.074,.41,.13),.016,(-16,0,0))
-        B('graphite','fixedracewing',(0,1.735,-1.94),(2.22,.073,.43),.031,(9,0,0))
-        B('graphite','splitter',(0,.245,1.99),(2.18,.068,.40),.06)
         B('graphite','roofduct',(0,1.52,.03),(.59,.155,.67),.076)
     elif name=='vector':
         out.append(loft('common__paint__dorsal',[
@@ -113,10 +109,7 @@ def build(name,box,cylinder):
             B('lamp','led'+tag,(side*.855,.50,2.18),(.37,.040,.16),.018,(17,0,0))
             B('tail','taillamp'+tag,(side*.85,.546,-2.31),(.49,.055,.024),.014)
             B('graphite','sideduct'+tag,(side*.95,.52,-.15),(.47,.088,.61),.038)
-            B('graphite','pylon'+tag,(side*.47,.88,-1.94),(.055,.60,.17),.016,(-21,0,0))
             for j in range(4):
                 B('graphite',f'louvre{tag}{j}',(side*.86,.845,1.24+j*.075),(.32,.021,.029))
-        B('graphite','fullfoil',(0,1.11,-2.11),(2.31,.060,.40),.027,(7,0,0))
-        B('graphite','frontfloor',(0,.192,2.04),(2.12,.062,.61),.044)
         B('paint','sharkfin',(0,.89,-1.21),(.059,.51,.78),.018,(-15,0,0))
     return '\n'.join(out)
