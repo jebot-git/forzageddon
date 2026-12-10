@@ -1,5 +1,6 @@
 #include "audio.hpp"
 #include "desktop_xr.hpp"
+#include "desktop_garage.hpp"
 #include "wheel.hpp"
 #include "render.hpp"
 #include <SDL.h>
@@ -11,13 +12,39 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace {
 using namespace fz;
 constexpr float tick=1.f/120;
+// XR64 drains SDL's queue while presenting. Retain one-shot commands in their
+// original order, even when a press and release happen in the same frame.
+class KeyboardCommands {
+    std::mutex mutex;
+    std::vector<SDL_Scancode> pending;
+    static int SDLCALL watch(void* self,SDL_Event* e) {
+        auto& q=*static_cast<KeyboardCommands*>(self);
+        if (e->type==SDL_KEYDOWN && !e->key.repeat) {
+            std::lock_guard lock(q.mutex);
+            q.pending.push_back(e->key.keysym.scancode);
+        } else if (e->type==SDL_WINDOWEVENT && e->window.event==SDL_WINDOWEVENT_FOCUS_LOST) {
+            std::lock_guard lock(q.mutex);
+            q.pending.clear();
+        }
+        return 1;
+    }
+public:
+    KeyboardCommands() { SDL_AddEventWatch(watch,this); }
+    ~KeyboardCommands() { SDL_DelEventWatch(watch,this); }
+    std::vector<SDL_Scancode> take() {
+        std::lock_guard lock(mutex);
+        return std::exchange(pending,{});
+    }
+};
 struct Options {
     bool offscreen{},desktop{},strictXR{},seat{},demo{},verify{},service{};
     int frames{};
@@ -104,7 +131,10 @@ int play(const Options& opts) {
     config.title="Forzageddon | Cinder Vale";
     config.present=opts.offscreen?xr64::Present::Offscreen:xr64::Present::Desktop;
     xr64::Engine engine(config);
-    Game game; game.start(opts.mode);
+    KeyboardCommands keyboard;
+    Game game;
+    if (!opts.offscreen) loadDesktopGarage(game);
+    game.start(opts.mode);
     Scene scene(assetsPath(opts));
     std::unique_ptr<DriveAudio> sound;
     std::unique_ptr<Wheel> wheel;
@@ -115,7 +145,6 @@ int play(const Options& opts) {
     bool seated=opts.seat;
     float cameraYaw=game.car.yaw;
     int width=config.width,height=config.height;
-    bool wasDown[SDL_NUM_SCANCODES]{};
     using Clock=std::chrono::steady_clock;
     auto last=Clock::now();
     double accumulator=0;
@@ -129,34 +158,50 @@ int play(const Options& opts) {
         controls.brake=std::max(0.f,-input.forward);
         if (!opts.offscreen) {
             const Uint8* keys=SDL_GetKeyboardState(nullptr);
-            auto pressed=[&](SDL_Scancode key) {
-                bool was=wasDown[key]; wasDown[key]=keys[key]; return keys[key] && !was;
-            };
             auto* window=SDL_GL_GetCurrentWindow();
             bool focused=SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS;
             auto wheelInput=wheel->sample(focused);
             auto commands=wheel->commands();
-            if (pressed(SDL_SCANCODE_ESCAPE)) {
-                if (hud.help) hud.help=false; else break;
+            auto start=[&](Mode mode) { game.start(mode);cameraYaw=game.car.yaw;hud.help=false; };
+            bool quit=false;
+            for (auto key:keyboard.take()) {
+                if (!focused) break;
+                switch (key) {
+                case SDL_SCANCODE_ESCAPE: if (hud.help) hud.help=false; else quit=true; break;
+                case SDL_SCANCODE_H:
+                case SDL_SCANCODE_G: hud.help=!hud.help; break;
+                case SDL_SCANCODE_V: seated=!seated; break;
+                case SDL_SCANCODE_TAB: if (hud.help) game.nextGaragePage(); else hud.showScores=!hud.showScores; break;
+                case SDL_SCANCODE_1: if (hud.help) game.service(true,false,false); else start(Mode::Circuit); break;
+                case SDL_SCANCODE_2: if (hud.help) game.service(false,true,false); else start(Mode::Rally); break;
+                case SDL_SCANCODE_3: if (hud.help) game.service(false,false,true); else start(Mode::Junction); break;
+                case SDL_SCANCODE_4: if (hud.help) game.browseCar(-1); break;
+                case SDL_SCANCODE_F: start(Mode::Roam); break;
+                case SDL_SCANCODE_RETURN: start(game.mode); break;
+                case SDL_SCANCODE_R: if (!hud.help) { game.recover();cameraYaw=game.car.yaw; } break;
+                case SDL_SCANCODE_UP: if (hud.help) game.selectTune(-1); break;
+                case SDL_SCANCODE_DOWN: if (hud.help) game.selectTune(1); break;
+                case SDL_SCANCODE_LEFT: if (hud.help) game.adjustTune(-1); break;
+                case SDL_SCANCODE_RIGHT: if (hud.help) game.adjustTune(1); break;
+                case SDL_SCANCODE_Q: game.paddles(hud.help,true,false); break;
+                case SDL_SCANCODE_E: game.paddles(hud.help,false,true); break;
+                case SDL_SCANCODE_M: game.toggleShifting(); break;
+                default: break;
+                }
             }
-            bool guide=pressed(SDL_SCANCODE_H), garage=pressed(SDL_SCANCODE_G);
-            if (guide || garage || commands.guide) hud.help=!hud.help;
-            if (pressed(SDL_SCANCODE_V)) seated=!seated;
-            if (pressed(SDL_SCANCODE_TAB)) hud.showScores=!hud.showScores;
-            bool recover=pressed(SDL_SCANCODE_R) || commands.recover;
-            auto start=[&](Mode mode) {game.start(mode);cameraYaw=game.car.yaw;hud.help=false;};
-            if (commands.cycle && !hud.help) start(static_cast<Mode>((int(game.mode)+1)%4));
-            bool one=pressed(SDL_SCANCODE_1),two=pressed(SDL_SCANCODE_2),three=pressed(SDL_SCANCODE_3);
-            if (hud.help) game.service(one||commands.cycle,two||commands.recover,three||commands.restart);
-            else if (one) start(Mode::Circuit);
-            else if (two) start(Mode::Rally);
-            else if (three) start(Mode::Junction);
-            if (pressed(SDL_SCANCODE_F)) start(Mode::Roam);
-            if (pressed(SDL_SCANCODE_RETURN) || (commands.restart && !hud.help)) start(game.mode);
-            if (recover && !hud.help) {game.recover();cameraYaw=game.car.yaw;}
+            if (quit) break;
+            if (commands.guide) hud.help=!hud.help;
+            if (hud.help) {
+                if (commands.recenter) game.nextGaragePage();
+                game.service(commands.cycle,commands.recover,commands.restart);
+            } else if (commands.cycle) start(static_cast<Mode>((int(game.mode)+1)%4));
+            else if (commands.restart) start(game.mode);
+            else if (commands.recover) { game.recover();cameraYaw=game.car.yaw; }
             controls.handbrake=keys[SDL_SCANCODE_SPACE];
             controls.boost=keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
             controls=mergeControls(controls,wheelInput);
+            game.garageButtons(hud.help && focused,controls.handbrake,controls.boost);
+            if (focused) game.paddles(hud.help,commands.shiftDown,commands.shiftUp);
             if (!focused) controls={};
             SDL_GL_GetDrawableSize(window,&width,&height);
         }
@@ -174,7 +219,7 @@ int play(const Options& opts) {
             }
         }
         if (sound) sound->update(game.car.rpm,std::hypot(game.car.vx,game.car.vz),hud.help?0:controls.throttle,
-            hud.help?0:game.car.wheelspin,!hud.help && game.boosting,game.mayhem.score.crashes,game.mayhem.score.kills);
+            hud.help?0:game.car.wheelspin,!hud.help && game.nitro.active,game.mayhem.score.crashes,game.mayhem.score.kills,engineCylinders(game.car.tune,game.car.modelIndex));
         const float aspect=float(std::max(width,1))/std::max(height,1);
         auto cam=seated?seatCamera(game):chaseCamera(game,cameraYaw,aspect);
         cam.aspect=aspect;

@@ -69,6 +69,18 @@ def main():
     run(bt/"aapt2", "link", "-o", unsigned, "-I", platform/"android.jar", "--manifest",
         ROOT/"android/AndroidManifest.xml", "-A", ROOT/"assets", resources)
     with zipfile.ZipFile(unsigned,"a") as apk:
+        # Native XR64 opens real files. Cache the extracted models on the headset
+        # and refresh them when a new build changes their contents.
+        asset_root=ROOT/"assets"
+        game_files=sorted([*asset_root.glob("*.md3"),*(asset_root/"type").glob("*.fzm")])
+        listing=[]
+        revision=hashlib.sha256()
+        for asset in game_files:
+            data=asset.read_bytes()
+            name=asset.relative_to(asset_root).as_posix()
+            listing.append(f"{len(data)} {name}\n")
+            revision.update(name.encode()+b"\0"+hashlib.sha256(data).digest())
+        apk.writestr("assets/runtime-files.txt",revision.hexdigest()+"\n"+"".join(listing))
         apk.write(build/"package/libforzageddon.so","lib/arm64-v8a/libforzageddon.so",zipfile.ZIP_STORED)
         loader_name = "jni/arm64-v8a/libopenxr_loader.so"
         apk.write(loader/loader_name,loader_name.replace("jni/","lib/"),zipfile.ZIP_STORED)

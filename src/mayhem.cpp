@@ -383,6 +383,7 @@ bool Mayhem::wall(Car& car, float oldX, float oldZ, float minX, float minZ, floa
         float side = h.nx*std::cos(car.yaw) - h.nz*std::sin(car.yaw);
         car.roll = std::clamp(car.roll - side*impact*.014f, -.34f, .34f);
         car.yawRate += side * std::min(1.4f, impact*.05f);
+        ++score.wallCrashes;
         crash(car.x-h.nx, car.z-h.nz, impact, "WALL CRASH");
         wallCooldown = .7f;
     }
@@ -494,6 +495,7 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
             crash(target.x,target.z,severity,direct?"SMASH":"CHAIN SMASH");
         } else if (severity>=6.f && !target.wrecked) {
             target.wrecked=true;
+            if (target.kind==ActorKind::Traffic) ++score.takedowns;
             crash(target.x,target.z,severity,direct?(target.kind==ActorKind::Traffic?"TAKEDOWN":"OBSTACLE HIT"):"PILEUP");
         }
         if (direct && severity>=4.f)

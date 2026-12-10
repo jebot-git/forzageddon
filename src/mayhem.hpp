@@ -43,7 +43,7 @@ struct GlassSplash {
 };
 
 struct Score {
-    int kills{}, crashes{}, burnouts{}, chain{};
+    int kills{}, crashes{}, burnouts{}, chain{}, takedowns{}, wallCrashes{};
     int killPoints{}, crashPoints{}, burnoutPoints{}, gorePoints{};
     int total() const { return killPoints + crashPoints + burnoutPoints + gorePoints; }
 };

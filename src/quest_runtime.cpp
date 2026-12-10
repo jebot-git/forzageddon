@@ -1,3 +1,4 @@
+#include <sstream>
 // Native Quest presenter for the shared XR64 game world.
 #ifndef XR_USE_PLATFORM_ANDROID
 #define XR_USE_PLATFORM_ANDROID
@@ -52,18 +53,31 @@ Function extension(XrInstance instance,const char* name) {
 std::filesystem::path copyAssets(ANativeActivity* activity) {
     const auto root=std::filesystem::path(activity->internalDataPath)/"assets";
     std::filesystem::create_directories(root/"type");
-    for(const char* item:{"rally.md3","coupe.md3","spectator.md3","marshal.md3","cargo.md3",
-                          "gib_head.md3","gib_torso.md3","gib_arm.md3","gib_leg.md3","type/display.fzm","type/instrument.fzm"}) {
-        using Asset=std::unique_ptr<AAsset,decltype(&AAsset_close)>;
-        Asset asset(AAssetManager_open(activity->assetManager,item,AASSET_MODE_STREAMING),AAsset_close);
+    using Asset=std::unique_ptr<AAsset,decltype(&AAsset_close)>;
+    Asset index(AAssetManager_open(activity->assetManager,"runtime-files.txt",AASSET_MODE_BUFFER),AAsset_close);
+    if(!index || !AAsset_getBuffer(index.get())) throw std::runtime_error("Missing APK runtime asset list");
+    std::istringstream listing(std::string(static_cast<const char*>(AAsset_getBuffer(index.get())),
+                                           AAsset_getLength(index.get())));
+    std::string revision,previous,item;
+    listing>>revision;
+    std::ifstream(root/".revision")>>previous;
+    std::uintmax_t expected;
+    while(listing>>expected>>item) {
+        const auto dest=root/item;
+        std::error_code ec;
+        if(revision==previous && std::filesystem::file_size(dest,ec)==expected && !ec) continue;
+        Asset asset(AAssetManager_open(activity->assetManager,item.c_str(),AASSET_MODE_STREAMING),AAsset_close);
         if(!asset) throw std::runtime_error(std::string("Missing APK asset ")+item);
-        std::ofstream out(root/item,std::ios::binary|std::ios::trunc);
+        auto temp=dest; temp+=".tmp";
+        std::ofstream out(temp,std::ios::binary|std::ios::trunc);
         std::array<char,16384> data{};
         int n{};
         while((n=AAsset_read(asset.get(),data.data(),data.size()))>0) out.write(data.data(),n);
         out.close();
-        if(n<0||!out) throw std::runtime_error(std::string("Could not extract ")+item);
+        if(n<0||!out||std::filesystem::file_size(temp)!=expected) throw std::runtime_error("Could not extract "+item);
+        std::filesystem::rename(temp,dest);
     }
+    if(revision!=previous) std::ofstream(root/".revision",std::ios::trunc)<<revision;
     return root;
 }
 
@@ -155,7 +169,7 @@ struct Buttons {
 };
 class Touch {
     XrActionSet actions{};
-    XrAction steer{},pedals{},throttle{},brake{},handbrake{},boost{},cycle{},recover{},menu{},recenter{},restart{};
+    XrAction shiftDown{},shiftUp{},steer{},pedals{},throttle{},brake{},handbrake{},boost{},cycle{},recover{},menu{},recenter{},restart{};
     XrSession session{};
     bool boolean(XrAction action,bool press) const {
         XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
@@ -193,6 +207,8 @@ public:
             bindings.push_back({action,path(source)});
         };
         const auto analog=XR_ACTION_TYPE_FLOAT_INPUT,button=XR_ACTION_TYPE_BOOLEAN_INPUT;
+        bind(shiftDown,button,"shift_down","Left shift paddle","/user/hand/left/input/squeeze/value");
+        bind(shiftUp,button,"shift_up","Right shift paddle","/user/hand/right/input/squeeze/value");
         bind(steer,analog,"steer","Steering","/user/hand/left/input/thumbstick/x");
         bind(pedals,analog,"pedals","Combined pedals","/user/hand/right/input/thumbstick/y");
         bind(throttle,analog,"throttle","Accelerator","/user/hand/right/input/trigger/value");
@@ -228,6 +244,8 @@ public:
         float alt=stick(axis(pedals));
         b.car.throttle=std::max(axis(throttle),alt);
         b.car.brake=std::max(axis(brake),-alt);
+        b.car.shiftDown=boolean(shiftDown,true);
+        b.car.shiftUp=boolean(shiftUp,true);
         b.car.handbrake=boolean(handbrake,false);
         b.car.boost=boolean(boost,false);
         b.cycle=boolean(cycle,true); b.recover=boolean(recover,true); b.menu=boolean(menu,true);
@@ -307,7 +325,7 @@ class Quest {
         create.next=&androidInfo;
         std::snprintf(create.applicationInfo.applicationName,XR_MAX_APPLICATION_NAME_SIZE,"Forzageddon");
         std::snprintf(create.applicationInfo.engineName,XR_MAX_ENGINE_NAME_SIZE,"XR64");
-        create.applicationInfo.applicationVersion=2;
+        create.applicationInfo.applicationVersion=3;
         create.applicationInfo.engineVersion=1;
         create.applicationInfo.apiVersion=XR_MAKE_VERSION(1,0,0);
         create.enabledExtensionCount=2;
@@ -422,7 +440,13 @@ class Quest {
             input.restart|=buttons.restart;
             input.menu|=buttons.guide;
             if(input.menu) help=!help;
-            if(input.recenter) recenterRequested=true;
+            game.garageButtons(help,input.car.handbrake,input.car.boost);
+            game.paddles(help,input.car.shiftDown||buttons.shiftDown,input.car.shiftUp||buttons.shiftUp);
+            input.car.shiftDown=input.car.shiftUp=false;
+            if(input.recenter) {
+                if(help) game.nextGaragePage();
+                else recenterRequested=true;
+            }
             if(help) game.service(input.cycle,input.recover,input.restart);
             else {
                 if(input.cycle) game.start(static_cast<fz::Mode>((int(game.mode)+1)%4));
@@ -510,6 +534,7 @@ class Quest {
     }
 public:
     explicit Quest(android_app* app):app(app),wheel(app->activity),scene(copyAssets(app->activity)) {
+        game.useGarageFile(std::filesystem::path(app->activity->internalDataPath)/"garage.cfg");
         app->userData=this;
         app->onAppCmd=[](android_app* a,int32_t cmd){static_cast<Quest*>(a->userData)->command(cmd);};
         app->onInputEvent=[](android_app* a,AInputEvent* e)->int32_t {

@@ -1,12 +1,30 @@
 #pragma once
 
 #include "damage.hpp"
+#include "roster.hpp"
 #include <array>
+#include <cstddef>
+#include <cstdint>
 
 namespace fz {
 enum class Surface { Asphalt, Gravel, Grass };
 enum class RallySetup { Tarmac, Gravel, Raid };
-float vehicleMass(RallySetup); // Kilograms.
+float vehicleMass(RallySetup,int modelIndex=0); // Kilograms.
+
+enum class TuneItem { Engine, Gearbox, Drive, FinalDrive, Tires, Suspension, Brakes, Steering, Shifting, Count };
+struct VehicleTune {
+    bool operator==(const VehicleTune&) const = default;
+    std::array<std::uint8_t,static_cast<std::size_t>(TuneItem::Count)> choices{};
+};
+const char* tuneName(TuneItem);
+const char* tuneValue(const VehicleTune&,TuneItem,int modelIndex=0);
+float ratedPowerKw(const VehicleTune&,int modelIndex=0);
+DriveLayout driveLayout(const VehicleTune&,int modelIndex=0);
+int engineCylinders(const VehicleTune&,int modelIndex=0);
+int tuneIndex(const VehicleTune&,TuneItem);
+void setTuneIndex(VehicleTune&,TuneItem,int);
+void cycleTune(VehicleTune&,TuneItem,int delta=1);
+bool isManual(const VehicleTune&);
 
 struct WheelContact {
     float normalLoad{}, compression{}, slip{}; // Newtons, metres, and normalised combined slip.
@@ -19,21 +37,24 @@ struct Car {
     // Metres, metres per second and radians. Forward is +Z at zero yaw.
     float x{}, z{}, yaw{}, vx{}, vz{}, y{}, pitch{}, roll{};
     float wheelspin{}, yawRate{}, steeringAngle{}, verticalSpeed{};
+    int modelIndex{};
     RallySetup setup{RallySetup::Tarmac};
+    VehicleTune tune{};
     Damage damage{};
     std::array<WheelContact, 4> wheels{}; // Front left, front right, rear left, rear right.
     std::array<float,4> wheelAngles() const {
         return {wheels[0].angle, wheels[1].angle, wheels[2].angle, wheels[3].angle};
     }
     bool airborne{}, initialized{};
-    int gear{1}; // Forward ratios 1..6; the brake pedal engages reverse at walking speed.
+    int gear{1}; // -1 reverse, 0 neutral, 1..6 forward.
+    bool shiftUpHeld{}, shiftDownHeld{};
     float rpm{1000.f}, landingSpeed{}, pitchRate{}, rollRate{}, shiftTime{};
     float previousHeight{}, lastTravel{}; // Used by the uniform-height compatibility overload.
 };
 
 struct Controls {
     float throttle{}, brake{}, steer{}; // Pedals 0..1, steer -1..1, +1 turns right.
-    bool handbrake{}, boost{};
+    bool handbrake{}, boost{}, shiftUp{}, shiftDown{};
 };
 
 using HeightSampler = float (*)(float x, float z);

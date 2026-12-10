@@ -32,7 +32,7 @@ QuestWheel::QuestWheel(ANativeActivity* activity) : activity(activity) {
     mapping.handbrake = AKEYCODE_BUTTON_A;
     mapping.boost = AKEYCODE_BUTTON_B;
     mapping.commandButtons = {AKEYCODE_BUTTON_X, AKEYCODE_BUTTON_Y, AKEYCODE_BUTTON_L1,
-                              AKEYCODE_BUTTON_R1, AKEYCODE_BUTTON_START};
+                              AKEYCODE_BUTTON_R1, AKEYCODE_BUTTON_START, AKEYCODE_BUTTON_L2, AKEYCODE_BUTTON_R2};
     mapping.throttleInvert = mapping.brakeInvert = false;
     if (activity->externalDataPath) mapping.load(std::string(activity->externalDataPath) + "/wheel.cfg");
     if (activity->internalDataPath) mapping.load(std::string(activity->internalDataPath) + "/wheel.cfg");

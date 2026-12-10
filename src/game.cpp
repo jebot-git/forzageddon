@@ -75,12 +75,7 @@ Gate Game::startPose() const {
     g.z -= std::cos(g.yaw)*14;
     return g;
 }
-void Game::service(bool changeBody,bool changeSetup,bool changePaint) {
-    if (changeBody) body=body==ModelKind::Car?ModelKind::Coupe:ModelKind::Car;
-    if (changeSetup) car.setup=static_cast<RallySetup>((static_cast<int>(car.setup)+1)%3);
-    if (changePaint) paint=(paint+1)%4;
-}
-const char* Game::bodyName() const { return body==ModelKind::Car?"CINDER R4":"VELA S2"; }
+const char* Game::bodyName() const { return carSpec(car.modelIndex).name; }
 const char* Game::setupName() const {
     switch (car.setup) {
     case RallySetup::Tarmac: return "TARMAC";
@@ -98,23 +93,30 @@ iron::Vec3 Game::paintColor() const {
     return colors.at(paint);
 }
 void Game::positionCar(Gate pose) {
+    const int index=car.modelIndex;
     const auto setup=car.setup;
+    const auto tune=car.tune;
     car = {};
     car.setup=setup;
+    car.tune=tune; car.modelIndex=index;
+    pendingUp=pendingDown=false;
     car.x = pose.x; car.z = pose.z; car.yaw = pose.yaw;
     car.y = groundHeight(car.x,car.z);
 }
 GhostSample Game::captureGhost() const {
-    return {elapsed,car.x,car.y,car.z,car.yaw,car.pitch,car.roll,body,car.setup,car.damage};
+    return {elapsed,car.x,car.y,car.z,car.yaw,car.pitch,car.roll,body,car.setup,car.damage,car.tune,bodyKit};
 }
 void Game::start(Mode next) {
     mode = next;
+    career.beginRun();
+    catalog=car.modelIndex;
+    inspectedPart=-1;
     mayhem = {};
     populate(mayhem);
     elapsed = worldTime = crashFlash = airborneTime = airDistance = landingNotice = jumpDistance = 0;
     checkpoint = resultScore = 0;
-    finished = boosting = false;
-    boost = 1;
+    finished=false;
+    nitro={};
     recording.clear();
     positionCar(startPose());
     if (racing()) recording.push_back(captureGhost());
@@ -128,16 +130,17 @@ void Game::recover() {
     positionCar(pose);
     car.damage=damage;
     mayhem.resetVehicleEffects();
+    nitro.interrupt();
     airborneTime=airDistance=jumpDistance=landingNotice=0;
 }
 
 void Game::step(Controls input, float dt) {
     const float x = car.x, z = car.z;
-    const int previousScore = mayhem.score.total(), crashes = mayhem.score.crashes;
-    boosting = input.boost && input.throttle > 0 && boost >= dt * .28f;
-    input.boost = boosting;
-    if (boosting) boost -= dt * .28f;
-    mayhem.playerMass=vehicleMass(car.setup);
+    input.shiftUp|=pendingUp; input.shiftDown|=pendingDown;
+    pendingUp=pendingDown=false;
+    const Score previous=mayhem.score;
+    input.boost=nitro.engage(input.boost && input.throttle>.05f && car.gear>0 && !input.handbrake,dt);
+    mayhem.playerMass=vehicleMass(car.setup,car.modelIndex);
     drive(car,input,driveHeight,driveSurface,dt);
     // The elevated back and side of a launch deck stop a car approaching from below.
     // Once the car climbs the deck, its wheels may leave any edge.
@@ -163,8 +166,11 @@ void Game::step(Controls input, float dt) {
         mayhem.wall(car,x,z,-outer,lim,outer,outer);
     }
     mayhem.step(car,x,z,dt,groundHeight,colliders());
-    boost = std::min(1.f, boost + (mayhem.score.total()-previousScore)*.0004f + (boosting ? 0.f : dt*.018f));
-    crashFlash = mayhem.score.crashes > crashes ? 1.f : std::max(0.f,crashFlash - dt*2.7f);
+    const int chainBefore=nitro.chain;
+    nitro.update(car,mayhem,x,z,dt,mayhem.score.takedowns-previous.takedowns,
+                 mayhem.score.wallCrashes-previous.wallCrashes,mayhem.score.burnoutPoints-previous.burnoutPoints);
+    if (nitro.chain>chainBefore) mayhem.score.burnoutPoints+=100*std::min(nitro.chain,8);
+    crashFlash = mayhem.score.crashes > previous.crashes ? 1.f : std::max(0.f,crashFlash - dt*2.7f);
     landingNotice=std::max(0.f,landingNotice-dt);
     if (car.airborne) {
         airborneTime+=dt;
@@ -176,6 +182,8 @@ void Game::step(Controls input, float dt) {
         }
         airborneTime=airDistance=0;
     }
+    careerNoticeTime=std::max(0.f,careerNoticeTime-dt);
+    updateCareer(false);
     worldTime += dt;
     if (finished || mode == Mode::Roam) return;
     elapsed += dt;
@@ -196,6 +204,7 @@ void Game::step(Controls input, float dt) {
         junctionBest = std::max(junctionBest,resultScore);
     }
     finished = true;
+    updateCareer(true);
 }
 
 bool Game::ghostAt(float time, GhostSample& out) const {
@@ -209,7 +218,7 @@ bool Game::ghostAt(float time, GhostSample& out) const {
     const float t = (time-a.time)/(b->time-a.time);
     out = {time,std::lerp(a.x,b->x,t),std::lerp(a.y,b->y,t),std::lerp(a.z,b->z,t),
            a.yaw+t*std::remainder(b->yaw-a.yaw,2*iron::pi),
-           std::lerp(a.pitch,b->pitch,t),std::lerp(a.roll,b->roll,t),a.body,a.setup,a.damage};
+           std::lerp(a.pitch,b->pitch,t),std::lerp(a.roll,b->roll,t),a.body,a.setup,a.damage,a.tune,a.bodyKit};
     return true;
 }
 }

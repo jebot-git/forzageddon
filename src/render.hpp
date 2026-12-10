@@ -3,6 +3,7 @@
 #include "matrix.hpp"
 #include "xr64.hpp"
 #include <filesystem>
+#include <optional>
 #include <algorithm>
 
 namespace fz {
@@ -35,7 +36,17 @@ class Scene {
     ActorModels models;
     Dashboard hud;
     unsigned submitted{};
-    iron::WorldMesh combined;
+    iron::WorldMesh combined, bonnet;
+    struct BonnetKey {
+        ModelKind body;
+        RallySetup setup;
+        VehicleTune tune;
+        unsigned paint;
+        int kit,front,left,right,rear;
+        bool operator==(const BonnetKey&) const = default;
+    };
+    std::optional<BonnetKey> bonnetKey;
+    void appendBonnet(const Game&);
 public:
     explicit Scene(const std::filesystem::path&);
     const iron::WorldMesh& environment() const { return scenery; }

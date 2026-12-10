@@ -74,13 +74,15 @@ Camera chaseCamera(const Game& g,float yaw,float aspect) {
     Vec3 forward=unit(focus+heading*4.f-eye);
     Vec3 right=unit({forward.z,0,-forward.x});
     Vec3 up{right.z*forward.y,forward.z*right.x-forward.x*right.z,-right.x*forward.y};
-    return {eye,right,up,forward,aspect,.50f+std::min(speed*.0018f,.08f)+(g.boosting?.035f:0.f)};
+    return {eye,right,up,forward,aspect,.50f+std::min(speed*.0018f,.08f)+(g.nitro.active?.035f:0.f)};
 }
 
 Camera seatCamera(const Game& g) {
     const float s=std::sin(g.car.yaw),c=std::cos(g.car.yaw);
     Vec3 right{c,0,-s},forward{s,0,c};
-    Vec3 origin=Vec3{g.car.x,g.car.y+1.33f,g.car.z} + right*(-.30f);
+    const float height=1.33f+1.15f*(carSpec(g.car.modelIndex).cgHeight-.49f);
+    const float cabForward=g.car.modelIndex==8 || g.car.modelIndex==9?.48f:0.f;
+    Vec3 origin=Vec3{g.car.x,g.car.y+height,g.car.z}+right*(-.30f)+forward*cabForward;
     return {origin,right,{0,1,0},forward,1.56f,.58f};
 }
 
@@ -167,7 +169,10 @@ void glassMarks(iron::WorldMesh& m,const Game& g) {
 void serviceModel(iron::WorldMesh& mesh,const ActorModels& models,const Camera& cam,const Game& g,bool vr) {
     auto [x,y,w,split]=ServiceLayout::forAspect(cam.aspect);
     size_t begin=mesh.size();
-    models.appendCar(mesh,g.body,{0,0,0},2.22f,.13f,0,g.paintColor(),g.car.setup,g.car.damage);
+    const bool locked=g.browsingLocked();
+    models.appendCar(mesh,g.previewBody(),{},2.22f,.13f,0,locked?Vec3{.57f,.62f,.70f}:g.paintColor(),
+                     locked?RallySetup::Tarmac:g.car.setup,locked?Damage{}:g.car.damage,0,std::array<float,4>{},
+                     locked?VehicleTune{}:g.car.tune,locked?0:g.bodyKit);
     const float px=x+split*.50f, py=y+167.f, scale=std::min(57.f,split*.15f);
     for (size_t i=begin;i<mesh.size();++i) {
         auto p=mesh[i].position;
@@ -177,31 +182,98 @@ void serviceModel(iron::WorldMesh& mesh,const ActorModels& models,const Camera& 
             cam.right*((sx-cam.aspect*360)/360*cam.slope*d)+cam.up*((360-sy)/360*cam.slope*d);
     }
 }
+void exhaustFlame(iron::WorldMesh& mesh,const Game& g) {
+    const auto& car=g.car;
+    const float sn=std::sin(car.yaw),cs=std::cos(car.yaw);
+    const Vec3 forward{sn,0,cs},right{cs,0,-sn};
+    const int springs=tuneIndex(car.tune,TuneItem::Suspension);
+    const float lift=(car.setup==RallySetup::Raid?.135f:car.setup==RallySetup::Gravel?.052f:0.f)
+                     +(springs==1?.103f:springs==2?-.065f:0.f);
+    const float tail=-2.055f+.14f*car.damage.rear;
+    const Vec3 root=Vec3{car.x,car.y+.29f+lift+std::sin(car.pitch)*tail,car.z}+forward*tail;
+    const float length=.74f+.22f*std::sin(g.worldTime*70.f);
+    for (float side:{-.67f,-.47f}) {
+        const Vec3 base=root+right*side;
+        const Vec3 tip=base-forward*length;
+        for (int i=0;i<6;++i) {
+            auto ring=[&](int j) {
+                const float a=j*iron::pi/3;
+                return base+right*(.058f*std::cos(a))+Vec3{0,.055f*std::sin(a),0};
+            };
+            triangle(mesh,ring(i),ring(i+1),tip,i%2?Vec3{.11f,.40f,1.f}:Vec3{.24f,.77f,1.f});
+        }
+    }
+}
+
 void cockpit(iron::WorldMesh& mesh,const Game& g) {
     // All dimensions are metres in the seated driver's local frame.
     auto cam=seatCamera(g);
     auto point=[&](float x,float y,float z){return cam.eye+cam.right*x+cam.up*y+cam.forward*z;};
     const Vec3 enamel=g.paintColor(),cream{.92f,.85f,.68f},dash{.10f,.12f,.135f};
-    const float nose=g.body==ModelKind::Coupe?2.16f:1.88f;
-    const float dent=g.car.damage.front*.105f;
-    const float left=dent+g.car.damage.left*.035f, right=dent+g.car.damage.right*.035f;
-    quad(mesh,point(-.61f,-.41f,.84f),point(1.23f,-.41f,.84f),
-         point(1.12f-right*.2f,-.62f+right*.55f,nose-right),point(-.54f+left*.2f,-.62f+left*.55f,nose-left),enamel);
-    quad(mesh,point(-.21f,-.40f,.85f),point(-.02f,-.40f,.85f),
-         point(-.04f,-.61f+left*.55f,nose-left),point(-.20f,-.61f+left*.55f,nose-left),cream);
     quad(mesh,point(-.70f,-.32f,.66f),point(1.30f,-.32f,.66f),
          point(1.25f,-.41f,.88f),point(-.65f,-.41f,.88f),dash);
     quad(mesh,point(-.70f,-.59f,.61f),point(1.30f,-.59f,.61f),
          point(1.30f,-.32f,.66f),point(-.70f,-.32f,.66f),dash*.62f);
-    if (g.car.setup==RallySetup::Raid) {
-        for (float x:{-.24f,-.02f,.58f,.8f}) {
-            auto lamp=[&](int i) {
-                float a=i*iron::pi/4;
-                return point(x+.093f*std::cos(a),-.46f+dent*.55f+.093f*std::sin(a),nose-.03f-dent);
-            };
-            for (int i=0;i<8;++i) triangle(mesh,point(x,-.46f+dent*.55f,nose-.035f-dent),lamp(i),lamp(i+1),dash);
+    // The scuttle closes the cut at the base of the windscreen. The wiper
+    // trough and blades bridge the visible bonnet and the dashboard.
+    quad(mesh,point(-.70f,-.322f,.67f),point(1.25f,-.322f,.67f),
+         point(1.23f,-.236f,1.08f),point(-.68f,-.236f,1.08f),dash*.65f);
+    quad(mesh,point(-.68f,-.238f,1.06f),point(1.23f,-.238f,1.06f),
+         point(1.21f,-.277f,1.45f),point(-.66f,-.277f,1.45f),enamel*.74f);
+    for (float x:{-.61f,.22f}) {
+        quad(mesh,point(x,-.247f,.995f),point(x+.012f,-.247f,.995f),
+             point(x+.49f,-.230f,1.073f),point(x+.49f,-.228f,1.058f),dash*.32f);
+    }
+    // The binnacle sits behind the steering wheel. Its dials remain attached to
+    // the chassis when the driver leans towards them in stereo.
+    auto dial=[&](float x,float radius,float value) {
+        const float y=-.296f,z=.642f;
+        auto at=[&](float angle,float r,float dz) {
+            return point(x+r*std::sin(angle),y+r*std::cos(angle),z+dz);
+        };
+        for (int i=0;i<24;++i) {
+            float a=i*iron::pi/12,b=(i+1)*iron::pi/12;
+            quad(mesh,at(a,radius,0),at(b,radius,0),at(b,radius*.86f,-.004f),
+                 at(a,radius*.86f,-.004f),i<12?dash*1.7f:dash);
+            triangle(mesh,at(0,0,-.004f),at(a,radius*.86f,-.004f),at(b,radius*.86f,-.004f),dash*.29f);
+        }
+        for (int i=0;i<=10;++i) {
+            const float a=-2.20f+i*.44f;
+            quad(mesh,at(a-.027f,radius*.62f,-.007f),at(a+.027f,radius*.62f,-.007f),
+                 at(a+.027f,radius*.80f,-.007f),at(a-.027f,radius*.80f,-.007f),
+                 i>=9?Vec3{1.f,.23f,.09f}:cream);
+        }
+        const float a=-2.20f+4.40f*std::clamp(value,0.f,1.f);
+        triangle(mesh,at(a-1.6f,.004f,-.009f),at(a+1.6f,.004f,-.009f),at(a,radius*.72f,-.009f),{1,.33f,.08f});
+    };
+    dial(-.069f,.068f,g.car.rpm/8500.f);
+    dial(.068f,.061f,std::hypot(g.car.vx,g.car.vz)*3.6f/220.f);
+    for (float x:{.39f,.55f,.91f}) {
+        quad(mesh,point(x-.066f,-.378f,.656f),point(x+.066f,-.378f,.656f),
+             point(x+.066f,-.329f,.662f),point(x-.066f,-.329f,.662f),dash*.27f);
+        for (int i=0;i<3;++i) {
+            float y=-.37f+i*.015f;
+            quad(mesh,point(x-.06f,y,.651f),point(x+.06f,y,.651f),
+                 point(x+.06f,y+.005f,.651f),point(x-.06f,y+.005f,.651f),dash*1.7f);
         }
     }
+    for (float x:{-.65f,1.22f}) {
+        const float inset=x<0?.12f:-.15f;
+        quad(mesh,point(x,-.63f,.71f),point(x+.042f,-.63f,.71f),
+             point(x+inset+.046f,.4f,.42f),point(x+inset,.4f,.42f),dash*.72f);
+    }
+    // Header, door cards and footwell connect the instrument panel to the cab
+    // when a headset user leans sideways or looks down.
+    quad(mesh,point(-.54f,.397f,.421f),point(1.13f,.397f,.421f),
+         point(1.13f,.444f,.38f),point(-.54f,.444f,.38f),dash*.62f);
+    for (float x:{-.67f,1.24f}) {
+        quad(mesh,point(x,-.35f,.71f),point(x,-.35f,-.87f),
+             point(x,-.83f,-.87f),point(x,-.83f,.71f),dash*.54f);
+        quad(mesh,point(x,-.346f,.71f),point(x,-.346f,-.87f),
+             point(x+.025f,-.33f,-.87f),point(x+.025f,-.33f,.71f),dash*1.12f);
+    }
+    quad(mesh,point(-.68f,-.78f,-.86f),point(1.25f,-.78f,-.86f),
+         point(1.25f,-.64f,.68f),point(-.68f,-.64f,.68f),dash*.31f);
     const float turn=g.car.steeringAngle*5.7f;
     auto rim=[&](float a,float r) {
         float rise=r*std::cos(a);
@@ -221,6 +293,45 @@ void cockpit(iron::WorldMesh& mesh,const Game& g) {
 }
 Scene::Scene(const std::filesystem::path& assets):scenery(staticWorld()),models(assets),hud(assets/"type") {
     vertices.reserve(48000);
+}
+void Scene::appendBonnet(const Game& g) {
+    const auto& d=g.car.damage;
+    const BonnetKey key{g.body,g.car.setup,g.car.tune,g.paint,g.bodyKit,d.front,d.left,d.right,d.rear};
+    if (!bonnetKey || *bonnetKey!=key) {
+        iron::WorldMesh shell;
+        models.appendCar(shell,g.body,{},0,0,0,g.paintColor(),g.car.setup,d,0,std::array<float,4>{},g.car.tune,g.bodyKit);
+        bonnet.clear();
+        // Keep the outside of the car ahead of the dashboard. Clip triangles at
+        // the scuttle so a long bonnet panel cannot leave a hole at the near edge.
+        const auto seat=seatCamera(g);
+        const float scuttle=.78f+dot3(seat.eye-Vec3{g.car.x,g.car.y,g.car.z},seat.forward);
+        const float glassHeight=seat.eye.y-g.car.y-.11f;
+        for (size_t t=0;t<shell.size();t+=3) {
+            if (std::max({shell[t].position.y,shell[t+1].position.y,shell[t+2].position.y})>glassHeight) continue;
+            std::array<iron::WorldVertex,4> polygon;
+            int n=0;
+            for (int j=0;j<3;++j) {
+                auto a=shell[t+j],b=shell[t+(j+1)%3];
+                const bool keepA=a.position.z>=scuttle,keepB=b.position.z>=scuttle;
+                if (keepA) polygon[n++]=a;
+                if (keepA!=keepB) {
+                    const float u=(scuttle-a.position.z)/(b.position.z-a.position.z);
+                    polygon[n++]={a.position+(b.position-a.position)*u,a.color+(b.color-a.color)*u};
+                }
+            }
+            for (int j=1;j+1<n;++j) {
+                bonnet.push_back(polygon[0]); bonnet.push_back(polygon[j]); bonnet.push_back(polygon[j+1]);
+            }
+        }
+        bonnetKey=key;
+    }
+    const auto cam=seatCamera(g);
+    const Vec3 origin{g.car.x,g.car.y,g.car.z};
+    for (auto v:bonnet) {
+        const auto p=v.position;
+        v.position=origin+cam.right*p.x+cam.up*p.y+cam.forward*p.z;
+        vertices.push_back(v);
+    }
 }
 const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions options) {
     vertices.clear();
@@ -255,10 +366,12 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
     GhostSample ghost;
     if (g.ghostAt(g.elapsed,ghost) && std::hypot(ghost.x-g.car.x,ghost.z-g.car.z)>2.7f)
         models.appendCar(vertices,ghost.body,{ghost.x,ghost.y,ghost.z},ghost.yaw,ghost.pitch,ghost.roll,
-                         {.32f,.84f,1},ghost.setup,ghost.damage);
+                         {.32f,.84f,1},ghost.setup,ghost.damage,0,std::array<float,4>{},ghost.tune,ghost.bodyKit);
     shadow(vertices,g.car.x,g.car.z,g.car.yaw,1.04f,2.18f);
-    if (options.vr) cockpit(vertices,g);
-    else models.appendCar(vertices,g.body,{g.car.x,g.car.y,g.car.z},g.car.yaw,g.car.pitch,g.car.roll,g.paintColor(),g.car.setup,g.car.damage,g.car.steeringAngle,g.car.wheelAngles());
+    if (options.vr) { appendBonnet(g); cockpit(vertices,g); }
+    else models.appendCar(vertices,g.body,{g.car.x,g.car.y,g.car.z},g.car.yaw,g.car.pitch,g.car.roll,g.paintColor(),g.car.setup,g.car.damage,g.car.steeringAngle,
+                          g.car.wheelAngles(),g.car.tune,g.bodyKit);
+    if (!options.vr && g.nitro.active) exhaustFlame(vertices,g);
     if (options.vr) glassMarks(vertices,g);
     if (options.help) serviceModel(vertices,models,cam,g,options.vr);
     hud.append(vertices,cam,g,options);

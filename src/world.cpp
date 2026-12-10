@@ -643,46 +643,85 @@ struct ActorPose {
 };
 Vec3 colored(Vec3 a,Vec3 b) { return {a.x*b.x,a.y*b.y,a.z*b.z}; }
 }
-ActorModels::ActorModels(const std::filesystem::path& dir) {
-    constexpr const char* names[]{"rally.md3","marshal.md3","cargo.md3","coupe.md3",
-                                 "gib_head.md3","gib_torso.md3","gib_arm.md3","gib_leg.md3","spectator.md3"};
-    for(size_t k=0;k<models_.size();++k) {
-        vesper::md3::Model model(dir/names[k]);
-        const bool car=(k==size_t(ModelKind::Car)||k==size_t(ModelKind::Coupe));
-        if(car&&model.frameCount()!=13)
-            throw std::runtime_error(std::string(names[k])+" must contain intact and 12 damage frames");
-        for(size_t si=0;si<model.surfaces().size();++si) {
-            const auto& surface=model.surfaces()[si];
-            Part part;
-            std::string_view material=surface.name;
-            if(car) {
-                auto split=material.find('.');
-                const auto group=material.substr(0,split);
-                if(group=="tarmac") part.setup=int(RallySetup::Tarmac);
-                else if(group=="gravel") part.setup=int(RallySetup::Gravel);
-                else if(group=="raid") part.setup=int(RallySetup::Raid);
-                if(split==material.npos) throw std::runtime_error("Unnamed car setup or material");
-                material.remove_prefix(split+1);
-                part.wheel=material.ends_with(".wheel");
-                if(part.wheel) material.remove_suffix(6);
-                part.paint=material=="paint";
-            }
-            const auto color=paint(material);
-            for(size_t f=0;f<model.frameCount();++f) {
-                auto sampled=model.sample(si,float(f));
-                if(f) part.deltas.emplace_back().reserve(part.base.size());
-                size_t corner=0;
-                for(const auto& tri:surface.triangles) for(auto index:tri) {
-                    auto p=sampled.positions[index];
-                    Vec3 v{p[0],p[1],p[2]};
-                    if(f) part.deltas.back().push_back(v-part.base[corner++].position);
-                    else part.base.push_back({v,color});
-                }
-            }
-            light(part.base);
-            models_[k].push_back(std::move(part));
+namespace {
+constexpr std::array cars{ModelKind::Car,ModelKind::Coupe,ModelKind::Larch,ModelKind::Meridian,
+    ModelKind::Pika,ModelKind::Kestrel,ModelKind::Union,ModelKind::Brass,ModelKind::Parcel,ModelKind::Nomad,
+    ModelKind::Tundra,ModelKind::Solstice,ModelKind::Breakwater,ModelKind::Switchback,ModelKind::Outrider,ModelKind::Vector};
+bool isCar(ModelKind kind) {return std::find(cars.begin(),cars.end(),kind)!=cars.end();}
+}
+ModelKind modelForCar(int rosterIndex) {return rosterIndex>=0&&size_t(rosterIndex)<cars.size()?cars[size_t(rosterIndex)]:cars.front();}
+const char* modelAssetName(ModelKind kind) {
+    constexpr std::array names{"rally.md3","marshal.md3","cargo.md3","coupe.md3","gib_head.md3",
+        "gib_torso.md3","gib_arm.md3","gib_leg.md3","spectator.md3","larch.md3","meridian.md3",
+        "pika.md3","kestrel.md3","union.md3","brass.md3","parcel.md3","nomad.md3","tundra.md3",
+        "solstice.md3","breakwater.md3","switchback.md3","outrider.md3","vector.md3"};
+    static_assert(names.size()==size_t(ModelKind::Count));
+    return names.at(size_t(kind));
+}
+ActorModels::ActorModels(const std::filesystem::path& dir):directory_(dir) {}
+const std::vector<ActorModels::Part>& ActorModels::partsFor(ModelKind kind) const {
+    const size_t k=size_t(kind);
+    lastUse_.at(k)=++useCounter_;
+    if(!models_[k].empty()) return models_[k];
+    // Traffic reuses the two starter bodies. Cache three other chassis for the
+    // driven car, lap ghost and catalog preview, including their crush poses.
+    if(kind>=ModelKind::Larch) {
+        size_t active=0,oldest=k;
+        for(size_t i=size_t(ModelKind::Larch);i<models_.size();++i) if(!models_[i].empty()) {
+            ++active;
+            if(lastUse_[i]<lastUse_[oldest]) oldest=i;
         }
+        if(active>=3) std::vector<Part>{}.swap(models_[oldest]);
     }
+    std::vector<Part> parts;
+    const char* filename=modelAssetName(kind);
+    vesper::md3::Model model(directory_/filename);
+    const bool car=isCar(kind);
+    if(car&&model.frameCount()!=13)
+        throw std::runtime_error(std::string(filename)+" must contain intact and 12 damage frames");
+    for(size_t si=0;si<model.surfaces().size();++si) {
+        const auto& surface=model.surfaces()[si];
+        Part part;
+        std::string_view material=surface.name;
+        material=material.substr(0,material.find('#'));
+        if(car) {
+            auto split=material.find('.');
+            const auto group=material.substr(0,split);
+            if(group=="tarmac") part.setup=int(RallySetup::Tarmac);
+            else if(group=="gravel") part.setup=int(RallySetup::Gravel);
+            else if(group=="raid") part.setup=int(RallySetup::Raid);
+            else if(group=="club") part.bodyKit=0;
+            else if(group=="sport") part.bodyKit=1;
+            else if(group=="works") part.bodyKit=2;
+            if(split==material.npos) throw std::runtime_error("Unnamed car setup or material");
+            material.remove_prefix(split+1);
+            part.wheel=material.ends_with(".wheel");
+            if(part.wheel) material.remove_suffix(6);
+            part.paint=material=="paint"||material=="bakedpaint";
+        }
+        const auto color=paint(material);
+        const bool baked=car&&(material=="bakedpaint"||material=="bakedfinish");
+        for(size_t f=0;f<model.frameCount();++f) {
+            auto sampled=model.sample(si,float(f));
+            if(f) part.deltas.emplace_back().reserve(part.base.size());
+            size_t corner=0;
+            for(const auto& tri:surface.triangles) for(auto index:tri) {
+                auto p=sampled.positions[index];
+                Vec3 v{p[0],p[1],p[2]};
+                if(f) part.deltas.back().push_back(v-part.base[corner++].position);
+                else if(baked) {
+                    auto uv=surface.uv[index];
+                    auto word=(int(uv[1]*256.f)<<8)|int(uv[0]*256.f);
+                    Vec3 albedo{((word>>11)&31)/31.f,((word>>5)&63)/63.f,(word&31)/31.f};
+                    part.base.push_back({v,albedo});
+                } else part.base.push_back({v,color});
+            }
+        }
+        light(part.base);
+        parts.push_back(std::move(part));
+    }
+    models_[k]=std::move(parts);
+    return models_[k];
 }
 void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,float pitch,
                             float roll,Vec3 livery,RallySetup setup,const Damage& damage,
@@ -691,11 +730,16 @@ void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,flo
 }
 void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,float pitch,
                             float roll,Vec3 livery,RallySetup setup,const Damage& damage,
-                            float wheelSteer,const std::array<float,4>& wheelAngles) const {
-    if(body!=ModelKind::Car&&body!=ModelKind::Coupe) throw std::invalid_argument("Expected a car model");
+                            float wheelSteer,const std::array<float,4>& wheelAngles,
+                            const VehicleTune& tune,int bodyKit) const {
+    if(!isCar(body)) throw std::invalid_argument("Expected a car model");
     const ActorPose pose(pos,yaw,pitch,roll);
-    const float lift=setup==RallySetup::Raid?.135f:(setup==RallySetup::Gravel?.052f:0.f);
-    const float axleHeight=setup==RallySetup::Raid?.448f:(setup==RallySetup::Gravel?.401f:.377f);
+    const int tires=tuneIndex(tune,TuneItem::Tires), springs=tuneIndex(tune,TuneItem::Suspension);
+    const auto tireSetup=tires==1?RallySetup::Tarmac:(tires==2&&setup!=RallySetup::Raid?RallySetup::Gravel:setup);
+    auto radius=[](RallySetup s){return s==RallySetup::Raid?.448f:(s==RallySetup::Gravel?.401f:.377f);};
+    const float axleHeight=radius(tireSetup);
+    float lift=setup==RallySetup::Raid?.135f:(setup==RallySetup::Gravel?.052f:0.f);
+    lift+=axleHeight-radius(setup)+(springs==1?.103f:(springs==2?-.065f:0.f));
     std::array<float,4> cosSpin, sinSpin;
     for(size_t i=0;i<wheelAngles.size();++i) {
         cosSpin[i]=std::cos(wheelAngles[i]);
@@ -707,8 +751,9 @@ void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,flo
     size_t count=0;
     for(size_t i=0;i<levels.size();++i)
         if(levels[i]>0) samples[count++]=i*3+size_t(std::min(levels[i],3)-1);
-    for(const Part& part:models_[size_t(body)]) {
-        if(part.setup!=-1&&part.setup!=int(setup)) continue;
+    for(const Part& part:partsFor(body)) {
+        if(part.setup!=-1&&part.setup!=int(part.wheel?tireSetup:setup)) continue;
+        if(part.bodyKit!=-1&&part.bodyKit!=bodyKit) continue;
         for(size_t i=0;i<part.base.size();++i) {
             const auto& vertex=part.base[i];
             auto p=vertex.position;
@@ -733,12 +778,12 @@ void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,flo
 }
 void ActorModels::append(WorldMesh& out,ModelKind kind,Vec3 pos,float yaw,float pitch,
                          float roll,Vec3 tint,float frame) const {
-    if(kind==ModelKind::Car||kind==ModelKind::Coupe) {
+    if(isCar(kind)) {
         appendCar(out,kind,pos,yaw,pitch,roll,colored(rgb(0xf5794e),tint),RallySetup::Tarmac,{});
         return;
     }
     const ActorPose pose(pos,yaw,pitch,roll);
-    for(const Part& part:models_[size_t(kind)]) {
+    for(const Part& part:partsFor(kind)) {
         for(size_t i=0;i<part.base.size();++i) {
             const auto& v=part.base[i];
             auto p=v.position;

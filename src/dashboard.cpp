@@ -75,9 +75,20 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         return x;
     };
     c.stereo=opt.vr;
-    const auto gear=g.car.vx*std::sin(g.car.yaw)+g.car.vz*std::cos(g.car.yaw)<-.5f
-                    ?std::string("R"):"G"+std::to_string(g.car.gear);
+    const std::string gear=std::string(isManual(g.car.tune)?"M ":"A ")+
+        (g.car.gear<0?"R":g.car.gear==0?"N":std::to_string(g.car.gear));
+    const std::string nitroText=g.nitro.chain?"BURNOUT  X"+std::to_string(g.nitro.chain):
+                                (g.nitro.noticeTime>0 && g.nitro.notice?g.nitro.notice:"");
+    const int rpm=50*int(std::round(g.car.rpm/50.f));
+    const std::string tach=std::to_string(rpm)+" RPM";
     const std::string jump=g.car.airborne?"AIRBORNE":("JUMP  "+std::to_string(int(std::round(g.jumpDistance)))+" M");
+    auto chainGauge=[&](float x,float y) {
+        if (!g.nitro.chaining()) return;
+        c.box(x,y,176,21,ink);
+        label(x+7,y+15,"CHAIN",10,yellow,true);
+        for (int i=0;i<8;++i)
+            c.box(x+54+i*14,y+8,11,5,g.nitro.chainProgress()*8>i+.25f?yellow:rail,.8f);
+    };
     if (opt.help) {
         auto [x,y,w,split]=ServiceLayout::forAspect(cam.aspect);
         float right=x+split+17;
@@ -86,47 +97,100 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         c.box(x,y,w,5,orange,.85f);
         c.box(x+12,y+62,split-14,150,panel,.86f);
         label(x+16,y+43,"SERVICE PARK",29,white,true);
-        label(x+16,y+234,opt.touch?"X   BODY":"1   BODY",11,orange);
-        label(x+16,y+261,g.bodyName(),21,white,true);
-        label(x+16,y+285,opt.touch?"Y   SETUP":"2   SETUP",11,orange);
-        label(x+16,y+311,g.setupName(),20,white,true);
-        label(x+16,y+331,g.car.setup==RallySetup::Raid?"Long travel / all-terrain tires":
-              g.car.setup==RallySetup::Gravel?"Gravel tires / compliant springs":"Road tires / stiff springs",13,muted);
-        label(x+16,y+360,opt.touch?"RIGHT STICK CLICK   PAINT":"3   PAINT",11,orange);
-        c.box(x+17,y+373,17,17,g.paintColor(),.74f);
-        label(x+42,y+388,g.paintName(),15,white,true);
-        label(right,y+44,"DRIVER GUIDE",20,muted,true);
-        auto row=[&](int i,const char* key,const char* text) {
-            label(right,y+79+i*25,key,11,orange,true);
-            label(right+95,y+79+i*25,text,12,white);
-        };
-        if (opt.touch) {
-            row(0,"LEFT STICK","Steer / click to center seat");
-            row(1,"TRIGGERS","Right gas / left brake and reverse");
-            row(2,"A  /  B","Handbrake / boost");
-            row(3,"X  /  Y","Cycle events / recover on track");
-            row(4,"RIGHT CLICK","Restart event on track");
-            row(5,"WHEEL","Event / recover / replay tune the car");
+        const auto& spec=carSpec(g.catalog);
+        const bool locked=g.browsingLocked();
+        const auto carLabel=(opt.touch?std::string("X  CAR  "):std::string("1 / 4  CAR  "))+
+                            std::to_string(g.catalog+1)+" / "+std::to_string(carCount);
+        label(x+16,y+229,carLabel,10,orange,true);
+        label(x+16,y+254,spec.name,20,white,true);
+        label(x+16,y+275,spec.category,12,muted);
+        const VehicleTune previewTune=locked?VehicleTune{}:g.car.tune;
+        const auto previewSetup=locked?RallySetup::Tarmac:g.car.setup;
+        label(x+16,y+296,std::to_string(int(std::round(ratedPowerKw(previewTune,g.catalog))))+" KW   "+
+              std::to_string(int(vehicleMass(previewSetup,g.catalog)))+" KG   "+
+              driveName(driveLayout(previewTune,g.catalog)),12,white,true);
+        if (locked) {
+            label(x+16,y+336,"LOCKED",16,orange,true);
+            label(x+16,y+364,g.career.carProgress(g.catalog),15,white,true);
+            label(x+16,y+390,"DRIVING  "+std::string(carSpec(g.car.modelIndex).name),11,muted);
         } else {
-            row(0,"WASD","Drive / steer / brake / reverse");
-            row(1,"SPACE / SHIFT","Handbrake / boost");
-            row(2,"1 / 2 / 3 / F","Circuit / rally / junction / free drive");
-            row(3,"R / ENTER","Recover / restart");
-            row(4,"V / TAB","Cockpit camera / score breakdown");
-            row(5,"WHEEL","Event / recover / replay tune the car");
+            label(x+16,y+322,opt.touch?"Y   SETUP":"2   SETUP",10,orange,true);
+            label(x+110,y+322,g.setupName(),14,white,true);
+            label(x+16,y+348,opt.touch?"R CLICK   PAINT":"3   PAINT",10,orange,true);
+            c.box(x+111,y+336,12,12,g.paintColor(),.74f);
+            label(x+131,y+348,g.paintName(),13,white,true);
+            const auto part=g.partLock();
+            label(x+16,y+380,part.empty()?"CAREER SCORE":"PART LOCKED",11,part.empty()?muted:orange,true);
+            label(x+16,y+400,part.empty()?std::to_string(g.career.points):part,14,white,true);
         }
-        label(right,y+255,"BODY DAMAGE",15,white,true);
-        const auto& d=g.car.damage;
-        int idx=0;
-        for (auto [name,level]:std::array<std::pair<const char*,int>,4>{{{"FRONT",d.front},{"REAR",d.rear},{"LEFT",d.left},{"RIGHT",d.right}}}) {
-            float lineY=y+279+idx++*18;
-            label(right,lineY,name,10,muted);
-            for (int j=0;j<3;++j) c.box(right+70+j*20,lineY-7,16,6,j<level?orange:rail,.78f);
+        const float settingsWidth=w-split-32;
+        const bool roster=g.garagePage==Game::GaragePage::Career || (locked && g.garagePage!=Game::GaragePage::Guide);
+        if (g.garagePage==Game::GaragePage::Guide) {
+            label(right,y+43,"DRIVER GUIDE",25,white,true);
+            auto guide=[&](int row,const char* key,const char* action) {
+                label(right,y+80+row*30,key,11,orange,true);
+                label(right+97,y+80+row*30,action,12,white);
+            };
+            guide(0,opt.touch?"LEFT STICK":"WASD","Steer and drive");
+            guide(1,opt.touch?"TRIGGERS":"W / S","Throttle / brake");
+            guide(2,opt.touch?"A / B":"SPACE / SHIFT","Handbrake / nitro");
+            guide(3,opt.touch?"GRIPS":"Q / E","Shift down / up");
+            guide(4,opt.touch?"X / Y":"1 / 2 / 3 / F",opt.touch?"Change event / recover":"Circuit / rally / crash / roam");
+            guide(5,opt.touch?"RIGHT CLICK":"R / ENTER",opt.touch?"Restart event":"Recover / restart");
+            guide(6,opt.touch?"LEFT CLICK":"V / TAB",opt.touch?"Recenter while driving":"Cockpit / score breakdown");
+            label(right,y+307,"NITRO",12,yellow,true);
+            label(right,y+329,"Earn charge with close passes and takedowns.",11,muted);
+            label(right,y+348,"Use a full tank in one burst to chain.",11,muted);
+        } else if (roster) {
+            label(right,y+40,"ROSTER",24,white,true);
+            label(right+126,y+39,std::to_string(g.unlockedCars())+" / 16 OWNED",12,yellow,true);
+            for (int i=0;i<carCount;++i) {
+                const float px=right+(i/8)*settingsWidth*.51f, py=y+63+(i%8)*23;
+                if (i==g.catalog) c.box(px-3,py-13,settingsWidth*.49f,20,panel,.80f);
+                label(px+3,py+1,carSpec(i).name,11,i==g.catalog?yellow:g.career.carUnlocked(i)?white:muted,i==g.catalog);
+            }
+            label(right,y+259,"ACHIEVEMENTS",14,white,true);
+            for (int i=0;i<Career::achievementCount;++i) {
+                const float py=y+280+i*20;
+                label(right,py,g.career.achievementName(i),10,muted,true);
+                label(right+117,py,g.career.achievementEarned(i)?"EARNED":g.career.achievementProgress(i),10,
+                      g.career.achievementEarned(i)?yellow:white);
+            }
+            label(right,y+390,"CIRCUITS "+std::to_string(g.career.circuits)+"    RALLIES "+std::to_string(g.career.rallies),
+                  11,muted);
+        } else {
+            label(right,y+43,"WORKSHOP",25,white,true);
+            for (int i=0;i<Game::optionCount;++i) {
+                const float top=y+57+i*25;
+                const bool selected=i==g.tuneRow;
+                if (selected) {
+                    c.box(right-4,top,settingsWidth,23,panel,.82f);
+                    c.box(right-4,top,3,23,orange,.79f);
+                }
+                label(right+5,top+16,g.optionName(i),11,selected?yellow:muted,true);
+                label(right+102,top+16,g.optionValue(i),12,white,selected);
+            }
+            label(right,y+331,opt.touch?"A / B  Select part":"UP / DOWN  Select part",12,muted);
+            label(right,y+351,opt.touch?"LEFT / RIGHT GRIP  Fit part":"LEFT / RIGHT  Fit part",12,white);
         }
-        label(right,y+372,"KILL "+std::to_string(g.mayhem.score.killPoints)+"    CRASH "+std::to_string(g.mayhem.score.crashPoints),12,muted);
-        label(right,y+392,"BURNOUT "+std::to_string(g.mayhem.score.burnoutPoints)+"    GORE "+std::to_string(g.mayhem.score.gorePoints),12,muted);
-        label(x+16,y+423,opt.touch?"MENU  RESUME":"G / H / ESC  RESUME",12,yellow,true);
+        if (!roster) {
+            const auto& d=g.car.damage;
+            float col=0;
+            for (auto [name,level]:std::array<std::pair<const char*,int>,4>{{{"FRONT",d.front},{"REAR",d.rear},{"LEFT",d.left},{"RIGHT",d.right}}}) {
+                float px=right+col++*settingsWidth*.25f;
+                label(px,y+386,name,10,muted);
+                for (int b=0;b<3;++b) c.box(px+b*13,y+395,10,4,b<level?orange:rail,.78f);
+            }
+        }
+        label(x+16,y+423,opt.touch?"MENU  RESUME":"G / ESC  RESUME",12,yellow,true);
+        label(right,y+423,(opt.touch?std::string("LEFT CLICK  "):std::string("TAB  "))+
+                            (g.garagePage==Game::GaragePage::Guide?"WORKSHOP":g.garagePage==Game::GaragePage::Career?"DRIVER GUIDE":"CAREER"),11,muted);
         return;
+    }
+    if (g.careerNoticeTime>0) {
+        const float x=c.w*.5f-125,y=opt.vr?382.f:38.f;
+        c.box(x,y,250,26,ink);
+        label(x+9,y+19,g.careerNotice,14,yellow,true);
     }
     if (opt.vr) {
         const float x=c.w*.5f-218,y=430;
@@ -134,8 +198,10 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         c.box(x,y,4,64,orange,.85f);
         char speed[12];std::snprintf(speed,sizeof(speed),"%03d",int(std::round(3.6f*std::hypot(g.car.vx,g.car.vz))));
         label(x+12,y+40,speed,29,white,true);
-        label(x+75,y+39,"KM/H",12,muted);
-        for (int i=0;i<10;++i) c.box(x+13+i*8.6f,y+49,6.6f,5,i+.5f<g.boost*10?orange:rail,.8f);
+        label(x+75,y+34,gear,13,yellow,true);
+        label(x+70,y+45,std::to_string(rpm),8,muted);
+        label(x+15,y+64,"NITRO",7,muted);
+        for (int i=0;i<10;++i) c.box(x+13+i*8.6f,y+49,6.6f,5,i+.5f<g.nitro.charge*10?orange:rail,.8f);
         label(x+116,y+25,g.eventName(),15,white,true);
         std::string info="X  SELECT EVENT";
         if (g.racing() && g.target()) {
@@ -154,6 +220,8 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
             c.box(x,y-26,105,24,ink);
             label(x+8,y-8,jump,14,yellow,true);
         }
+        chainGauge(x+186,y+66);
+        if (!nitroText.empty()) { c.box(x,y+66,180,22,panel); label(x+8,y+81,nitroText,11,yellow,true); }
         if (g.racing() && !g.finished) {
             c.box(x+302,y-23,134,21,panel);
             label(x+309,y-7,timeLabel(g.elapsed),12,yellow,true);
@@ -203,6 +271,12 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
     const char* surfaceName=surface==Surface::Asphalt?"ASPHALT":(surface==Surface::Gravel?"GRAVEL":"GRASS");
     label(left+12,607,surfaceName,12,muted,false,1.2f);
     label(left+127,607,gear,14,yellow,true);
+    label(left+105,630,tach,11,muted);
+    chainGauge(left,489);
+    if (!nitroText.empty()) {
+        c.box(left,516,190,28,panel);
+        label(left+12,535,nitroText,14,yellow,true);
+    }
     if (g.landingNotice>0 || g.car.airborne) {
         c.box(left,552,190,28,panel);
         label(left+12,572,jump,14,yellow,true);
@@ -210,9 +284,9 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
     char kmh[12];std::snprintf(kmh,sizeof(kmh),"%03d",int(std::round(speed*3.6f)));
     label(left+10,655,kmh,44,white,true);
     label(left+113,653,"KM/H",14,muted);
-    label(left+12,681,"BOOST",10,g.boosting?yellow:muted,false,.75f);
+    label(left+12,681,"NITRO",10,g.nitro.active?yellow:muted,false,.75f);
     for (int i=0;i<14;++i)
-        c.box(left+54+i*8.6f,673,6.6f,8,i+.5f<g.boost*14?orange:rail,.8f);
+        c.box(left+54+i*8.6f,673,6.6f,8,i+.5f<g.nitro.charge*14?orange:rail,.8f);
     // North-up district map, drawn from the same road network as the terrain.
     float mw=159,mx=right-mw,my=539;
     c.box(mx,my,mw,160,ink);

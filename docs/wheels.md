@@ -31,6 +31,8 @@ recover=3
 recenter=4
 restart=5
 guide=6
+shift_down=7
+shift_up=8
 throttle_invert=1
 brake_invert=1
 steer_deadzone=0.045
@@ -62,3 +64,8 @@ adb shell run-as io.github.jebotgit.forzageddon tee files/wheel.cfg < wheel.cfg
 ```
 
 Desktop input was exercised through an SDL virtual wheel, including simultaneous analog pedals, shared pedals, button navigation, reconnect and focus changes. The Quest input path was cross-compiled for ARM64. Physical wheel and headset behavior remains unverified.
+
+
+## Shift paddles and workshop
+
+Map `shift_down` and `shift_up` to the left and right paddle button indices. SDL defaults to 7 and 8. Android defaults to the L2 and R2 button key codes (104 and 105). In manual mode each press shifts one gear. Selecting reverse requires a nearly stationary car. Neutral disconnects engine torque. In the service park the paddles change the selected part. The handbrake and nitro buttons move between parts, and the recenter button opens the driver guide.

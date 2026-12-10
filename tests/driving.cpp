@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <string_view>
 
 namespace {
 using namespace fz;
@@ -42,6 +43,58 @@ int main() {
     check(asphalt.z > 30 && asphalt.x == 0.f && asphalt.vz > 20.f, "positive Z launch");
     check(asphalt.vz > gravel.vz && gravel.vz > grass.vz, "surface grip and resistance affect launch");
     check(boosted.vz > asphalt.vz + 1.f, "boost accelerates a moving car");
+
+    std::array<float,carCount> launchSpeed{};
+    for(int id=0;id<carCount;++id) {
+        const auto& spec=carSpec(id);
+        Car stock;
+        stock.modelIndex=id;
+        check(std::string_view(tuneValue(stock.tune,TuneItem::Engine,id))==spec.engineName
+              && engineCylinders(stock.tune,id)==spec.cylinders, "factory engine label and cylinder count match fitted engine");
+        check(driveLayout(stock.tune,id)==spec.defaultDrive, "factory driven axle matches model");
+        check(ratedPowerKw(stock.tune,id)==spec.powerKw, "factory rating follows the selected model");
+        setTuneIndex(stock.tune,TuneItem::Engine,1);
+        check(std::lround(ratedPowerKw(stock.tune,id))==211 && engineCylinders(stock.tune,id)==4,
+              "inline-four swap shows its actual rated power and cylinder count on every car");
+        setTuneIndex(stock.tune,TuneItem::Engine,2);
+        check(std::lround(ratedPowerKw(stock.tune,id))==264 && engineCylinders(stock.tune,id)==6,
+              "V6 swap shows its actual rated power and cylinder count on every car");
+        setTuneIndex(stock.tune,TuneItem::Engine,0);
+        const auto first=driveLayout(stock.tune,id);
+        cycleTune(stock.tune,TuneItem::Drive);
+        const auto second=driveLayout(stock.tune,id);
+        cycleTune(stock.tune,TuneItem::Drive);
+        const auto third=driveLayout(stock.tune,id);
+        check(first!=second && first!=third && second!=third, "each model can convert to both alternative layouts");
+        cycleTune(stock.tune,TuneItem::Drive);
+        onTrack(stock,{},1);
+        float weight=0.f;
+        for(const auto& wheel:stock.wheels) weight+=wheel.normalLoad;
+        check(std::abs(weight/9.81f-spec.massKg)<.01f
+              && vehicleMass(RallySetup::Raid,id)==spec.massKg+160.f, "suspension and stage configuration use model mass");
+        onTrack(stock,gas,600);
+        launchSpeed[id]=stock.vz;
+        for(int j=0;j<id;++j) {
+            check(std::string_view(carSpec(j).name)!=spec.name, "each roster entry has a distinct name");
+            check(std::abs(launchSpeed[j]-stock.vz)>.02f, "each factory car delivers a distinct five-second launch");
+        }
+        check(stock.vz>15.f && stock.vz<42.f && !stock.airborne, "factory launch remains in road-speed range");
+    }
+    check(launchSpeed[13]>2.f*launchSpeed[8], "hillclimb hatch out-accelerates the delivery van");
+    check(&carSpec(-1)==&carSpec(0) && &carSpec(carCount)==&carSpec(0), "invalid roster index resolves to starter car");
+    for(int id : {4,15}) {
+        Car car;
+        car.modelIndex=id;
+        onTrack(car,{.throttle=1.f,.handbrake=true},180);
+        const int driven=id==4 ? 0 : 2;
+        check(std::abs(car.wheels[driven].rimSpeed)>8.f && std::abs(car.wheels[2-driven].rimSpeed)<.01f,
+              "factory front- and rear-wheel-drive burnouts spin their respective axles");
+    }
+    Car prototype{.vz=100.f/3.6f,.modelIndex=15}, tourer{.vz=100.f/3.6f,.modelIndex=7};
+    for(auto car : {&prototype,&tourer}) {
+        for(int i=0;i<1200 && car->vz>.5f;++i) onTrack(*car,{.brake=1.f},1);
+    }
+    check(prototype.z<29.f && tourer.z>40.f, "model tire grip changes actual stopping distance");
 
     Car turning = asphalt, sliding = asphalt;
     run(turning, {.steer = 1.f}, 75);
@@ -123,6 +176,75 @@ int main() {
     Car raidCar; raidCar.setup = RallySetup::Raid; onTrack(raidCar,{},1);
     check(raidCar.wheels[0].compression > .18f && raidCar.wheels[0].normalLoad > 3200.f,
           "raid chassis has greater mass and droop travel");
+
+    VehicleTune profile;
+    for (int i=0; i<static_cast<int>(TuneItem::Count); ++i) {
+        const auto item=static_cast<TuneItem>(i);
+        cycleTune(profile,item,-1);
+        check(tuneIndex(profile,item)>0 && *tuneName(item) && *tuneValue(profile,item), "garage cycles backward through named parts");
+        cycleTune(profile,item,1);
+        check(tuneIndex(profile,item)==0, "garage parts wrap to default");
+    }
+    Car stick; setTuneIndex(stick.tune,TuneItem::Shifting,1);
+    onTrack(stick,{.shiftDown=true},30);
+    check(stick.gear==0, "holding downshift enters neutral once");
+    onTrack(stick,{.throttle=1.f,.boost=true},120);
+    check(stick.gear==0 && stick.rpm>6000.f && std::abs(stick.vz)<.001f && stick.wheelspin<.01f,
+          "neutral free revs with no boost or drive at the wheels");
+    onTrack(stick,{.shiftDown=true},1); onTrack(stick,gas,140);
+    check(stick.gear==-1 && stick.vz < -2.f, "manual reverse uses throttle");
+    onTrack(stick,{.shiftUp=true},1); onTrack(stick,{},1); onTrack(stick,{.shiftUp=true},1);
+    check(stick.gear==0, "reverse-to-forward interlock while rolling backward");
+    onTrack(stick,{.brake=1.f},120); onTrack(stick,{.shiftUp=true},1); onTrack(stick,gas,1200);
+    check(stick.gear==1 && stick.vz>14.f && stick.vz<22.f, "manual first stays on limiter until driver shifts");
+    onTrack(stick,{.throttle=1.f,.shiftUp=true},180);
+    check(stick.gear==2 && stick.vz>22.f, "manual upshift engages next ratio only once");
+    onTrack(stick,{.shiftDown=true},1);
+    check(stick.gear==2, "dangerous over-rev downshift is rejected");
+
+    Car reverseAuto; onTrack(reverseAuto,{.brake=1.f},160);
+    check(reverseAuto.gear==-1 && reverseAuto.vz<-2.f, "automatic reverse selects reverse gear");
+    onTrack(reverseAuto,gas,300);
+    check(reverseAuto.gear>=1 && reverseAuto.vz>2.f, "automatic brake-to-forward transition");
+    Car weaker; setTuneIndex(weaker.tune,TuneItem::Engine,1); onTrack(weaker,gas,360);
+    check(weaker.vz+2.f<intact.vz, "engine swap changes acceleration at full throttle");
+    Car close{.vz=13.f}, wide=close;
+    setTuneIndex(close.tune,TuneItem::Shifting,1); setTuneIndex(wide.tune,TuneItem::Shifting,1);
+    close.gear=wide.gear=3;
+    setTuneIndex(close.tune,TuneItem::Gearbox,1); setTuneIndex(wide.tune,TuneItem::Gearbox,2);
+    onTrack(close,{.throttle=.5f},60); onTrack(wide,{.throttle=.5f},60);
+    check(close.rpm>wide.rpm+500.f, "gearbox ratios change shaft speed in the same gear");
+    Car engaged{.vz=15.f}, coasting=engaged;
+    setTuneIndex(engaged.tune,TuneItem::Shifting,1); setTuneIndex(coasting.tune,TuneItem::Shifting,1);
+    coasting.gear=0; onTrack(engaged,{},120); onTrack(coasting,{},120);
+    check(engaged.vz+.25f<coasting.vz,"closed throttle in first produces more engine braking than neutral");
+    Car shortDiff{.vz=14.f}, tallDiff=shortDiff;
+    setTuneIndex(shortDiff.tune,TuneItem::Shifting,1); setTuneIndex(tallDiff.tune,TuneItem::Shifting,1);
+    shortDiff.gear=tallDiff.gear=3;
+    setTuneIndex(shortDiff.tune,TuneItem::FinalDrive,1); setTuneIndex(tallDiff.tune,TuneItem::FinalDrive,2);
+    onTrack(shortDiff,{.throttle=.5f},60); onTrack(tallDiff,{.throttle=.5f},60);
+    check(shortDiff.rpm>tallDiff.rpm+650.f && shortDiff.vz>tallDiff.vz, "short final drive multiplies wheel torque and RPM");
+    for(int axle=1;axle<=2;++axle) {
+        Car single; setTuneIndex(single.tune,TuneItem::Drive,axle);
+        onTrack(single,{.throttle=1.f,.handbrake=true},180);
+        const int driven=axle==1?0:2, held=axle==1?2:0;
+        check(std::abs(single.wheels[driven].rimSpeed)>8.f && std::abs(single.wheels[held].rimSpeed)<.01f,
+              "two-wheel-drive standing burnout follows the driven axle");
+    }
+    Car frontBias{.vz=25.f}, rearBias=frontBias;
+    setTuneIndex(frontBias.tune,TuneItem::Brakes,1); setTuneIndex(rearBias.tune,TuneItem::Brakes,2);
+    onTrack(frontBias,{.brake=.55f},120); onTrack(rearBias,{.brake=.55f},120);
+    check(frontBias.vz+1.f<rearBias.vz && rearBias.wheels[2].rimSpeed+3.f<rearBias.wheels[0].rimSpeed,
+          "brake package changes stopping power and rear lockup");
+    Car quick, gentle; setTuneIndex(quick.tune,TuneItem::Steering,1); setTuneIndex(gentle.tune,TuneItem::Steering,2);
+    onTrack(quick,{.steer=1.f},9); onTrack(gentle,{.steer=1.f},9);
+    check(quick.steeringAngle>gentle.steeringAngle+.1f, "quick steering rack reaches more lock per tick");
+    Car soft, firm; setTuneIndex(soft.tune,TuneItem::Suspension,1); setTuneIndex(firm.tune,TuneItem::Suspension,2);
+    onTrack(soft,{},30); onTrack(firm,{},30);
+    check(soft.wheels[0].compression>firm.wheels[0].compression+.04f, "long travel spring increases droop reserve");
+    Car slick, looseTire; setTuneIndex(slick.tune,TuneItem::Tires,1); setTuneIndex(looseTire.tune,TuneItem::Tires,2);
+    onTrack(slick,gas,360,level,loose); onTrack(looseTire,gas,360,level,loose);
+    check(looseTire.vz>slick.vz+2.f, "loose compound grips gravel better than the tarmac slick");
 
     Car jumper{.z=-15.f,.vz=24.f};
     float airtime=0.f, apex=0.f, landing=0.f;

@@ -14,14 +14,15 @@ float advancePhase(float phase, float hz) {
 }
 }
 
-void EngineSound::update(float engineRpm,float speedMps,float throttle,float wheelspin,bool boosting,int cumulativeCrashes,int cumulativeKills) {
+void EngineSound::update(float engineRpm,float speedMps,float throttle,float wheelspin,bool boosting,int cumulativeCrashes,int cumulativeKills,int cylinders) {
     const float speed = std::clamp(std::abs(speedMps), 0.f, 100.f);
     const float loadNow = std::clamp(throttle, 0.f, 1.f);
     const float spin = std::clamp(wheelspin, 0.f, 1.f);
-    // Four cylinders in a four-stroke engine produce two firing pulses per revolution.
-    frequency = std::clamp(engineRpm,750.f,7500.f)/30.f;
+    // Each cylinder fires once per two crank revolutions.
+    frequency = std::clamp(engineRpm,750.f,8500.f)*cylinders/120.f;
     pedal = loadNow;
     slip = spin;
+    jet=boosting?1.f:0.f;
     air = std::min(speed / 48.f + (boosting ? 0.3f : 0.f), 1.f);
     if (cumulativeCrashes > lastCrashes) newCrash = true;
     if (cumulativeKills > lastKills) newKill = true;
@@ -32,12 +33,14 @@ void EngineSound::update(float engineRpm,float speedMps,float throttle,float whe
 void EngineSound::render(float* samples, int frames) {
     const float rpmTarget=frequency.load(std::memory_order_relaxed), loadTarget=pedal.load(std::memory_order_relaxed);
     const float skidTarget=slip.load(std::memory_order_relaxed), windTarget=air.load(std::memory_order_relaxed);
+    const float jetTarget=jet.load(std::memory_order_relaxed);
     if (newCrash.exchange(false)) crash=1;
     if (newKill.exchange(false)) {thud=1; thudPhase=0;}
     for (int i = 0; i < frames; ++i) {
         rpm += 0.00027f * (rpmTarget - rpm);
         load += 0.0006f * (loadTarget - load);
         skid += 0.0007f * (skidTarget - skid);
+        jetLevel+=.0015f*(jetTarget-jetLevel);
         wind += 0.00045f * (windTarget - wind);
         noiseState = noiseState * 1664525u + 1013904223u;
         const float noise = static_cast<float>(noiseState >> 8) * (2.f / 16777216.f) - 1.f;
@@ -51,7 +54,7 @@ void EngineSound::render(float* samples, int frames) {
         const float tires = skid * (0.095f * std::sin(tau * tirePhase) + 0.22f * hissNoise);
         const float impact = crash * (0.45f * hissNoise + 0.9f * rumbleNoise)
                            + thud * (0.36f * std::sin(tau * thudPhase) + 0.3f * rumbleNoise);
-        samples[i] = std::clamp(motor * (0.047f + 0.065f * load) + tires
+        samples[i] = std::clamp(jetLevel*.20f*(noise-hissNoise) + motor * (0.047f + 0.065f * load) + tires
                                 + 0.13f * wind * rumbleNoise + impact, -0.95f, 0.95f);
         crash = crash > 0.0001f ? crash * 0.99984f : 0.f;
         thud = thud > 0.0001f ? thud * 0.99972f : 0.f;

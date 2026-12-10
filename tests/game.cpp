@@ -86,6 +86,7 @@ int main() {
     require(near(game.car.x, route.front().x) && near(game.car.z, route.front().z)
             && game.car.vx == 0 && game.car.vz == 0, "Recovery stops at the last cleared gate");
     finish(game);
+    require(game.career.circuits==1 && game.career.carUnlocked(3),"Circuit completion unlocks the Meridian");
     float circuitRecord = game.elapsed;
     require(near(game.best(),circuitRecord), "First circuit finish records the time");
     game.start(Mode::Circuit);
@@ -107,6 +108,7 @@ int main() {
     idle(game, 26);
     finish(game);
     require(near(game.best(),game.elapsed), "Rally finish records its own time");
+    require(game.career.rallies==1 && game.career.carUnlocked(4),"Rally completion unlocks the Pika");
     game.start(Mode::Circuit);
     require(near(game.best(),circuitRecord), "Returning to the circuit restores its record");
 
@@ -116,6 +118,7 @@ int main() {
     while (game.elapsed < Game::junctionDuration - 2*tick) game.step({},tick);
     require(!game.finished, "Junction runs until the deadline");
     idle(game, 4);
+    require(game.career.junctions==1 && game.career.carUnlocked(8),"Junction awards the Parcel Express once");
     int junctionRecord = game.resultScore;
     require(game.finished && near(game.elapsed,Game::junctionDuration) && junctionRecord > 0
             && junctionRecord == game.mayhem.score.total() && near(game.best(),float(junctionRecord)),
@@ -145,6 +148,13 @@ int main() {
     require(ghostGame.ghostAt(.3f,ghost) && ghost.body==ModelKind::Coupe &&
             ghost.setup==RallySetup::Gravel && ghost.damage.left==2,
             "Best-run ghost preserves recorded body, setup and damage");
+    Game careerDrive;
+    require(careerDrive.unlockedCars()==2,"Exactly two cars in a new career");
+    for (int i=0;i<14*120;++i) careerDrive.step({.throttle=1.f,.handbrake=true},tick);
+    require(careerDrive.career.points==careerDrive.mayhem.score.total() && careerDrive.career.carUnlocked(2),
+            "Scoring a standing burnout in free drive unlocks the Larch");
+    careerDrive.browseCar(2);
+    require(careerDrive.car.modelIndex==2 && careerDrive.body==modelForCar(2),"Unlocked car becomes playable");
     for (const Ramp& ramp:ramps()) {
         Game jump;
         jump.car.x=ramp.x;

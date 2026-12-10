@@ -27,14 +27,14 @@ int main() {
     {
         fz::Wheel wheel;
         set(1, 32767); set(2, 32767); wheel.sample(true);
-        for (int i = 2; i <= 6; ++i) button(i, true);
+        for (int i = 2; i <= 8; ++i) button(i, true);
         wheel.sample(true);
         auto commands = wheel.commands();
-        check(commands.cycle && commands.recover && commands.recenter && commands.restart && commands.guide,
-              "five navigation buttons map to five distinct commands");
+        check(commands.cycle && commands.recover && commands.recenter && commands.restart && commands.guide && commands.shiftDown && commands.shiftUp,
+              "navigation buttons and shift paddles map to distinct commands");
         wheel.sample(true);
         check(!wheel.commands().cycle, "held button emits one cycle");
-        for (int i = 2; i <= 6; ++i) button(i, false);
+        for (int i = 2; i <= 8; ++i) button(i, false);
         wheel.sample(true);
         button(2, true); SDL_JoystickUpdate(); button(2, false); SDL_JoystickUpdate();
         wheel.sample(true);

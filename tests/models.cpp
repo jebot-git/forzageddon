@@ -30,6 +30,26 @@ void verifyCar(const ActorModels& models,ModelKind kind) {
     require(intact.size()>300,"Car lost its silhouette");
     const auto gravel=render(models,kind,RallySetup::Gravel),raid=render(models,kind,RallySetup::Raid);
     require(different(intact,gravel)&&different(gravel,raid)&&different(intact,raid),"Three distinct setups");
+    auto customized=[&](int kit,int tires,int springs) {
+        Mesh mesh;
+        VehicleTune tune;
+        setTuneIndex(tune,TuneItem::Tires,tires);
+        setTuneIndex(tune,TuneItem::Suspension,springs);
+        models.appendCar(mesh,kind,{},0,0,0,{1,0,0},RallySetup::Tarmac,{},0,std::array<float,4>{},tune,kit);
+        return mesh;
+    };
+    auto sport=customized(1,0,0),works=customized(2,0,0);
+    require(different(intact,sport)&&different(sport,works)&&different(intact,works),"Three independent body kits");
+    require(different(works,customized(2,2,0)),"Tire tuning changes the fitted tire");
+    auto soft=customized(0,0,1),firm=customized(0,0,2);
+    require(soft.size()==intact.size()&&firm.size()==intact.size(),"Spring changes preserve the shell");
+    size_t raised=0,fixed=0;
+    for(size_t i=0;i<intact.size();++i) {
+        const float delta=soft[i].position.y-firm[i].position.y;
+        if(std::abs(delta)<.0001f) ++fixed;
+        else {require(delta>.15f,"Soft springs raise the chassis");++raised;}
+    }
+    require(raised>100&&fixed>100,"Tire contact height is independent of springs");
     const auto yawed=render(models,kind,RallySetup::Tarmac,{},.4f);
     const auto rolling=render(models,kind,RallySetup::Tarmac,{},0,1.3f);
     require(different(intact,yawed)&&different(intact,rolling),"Wheel poses change geometry");
@@ -84,15 +104,27 @@ void verifyCar(const ActorModels& models,ModelKind kind) {
 }
 void run(const std::filesystem::path& dir) {
     ActorModels models(dir);
-    for(const char* body:{"rally.md3","coupe.md3"}) {
-        vesper::md3::Model model(dir/body);
-        require(model.frameCount()==13,"Both bodies have four sets of crush frames");
+    std::array<iron::Vec3,16> dimensions;
+    for(size_t i=0;i<dimensions.size();++i) {
+        const auto kind=modelForCar(int(i));
+        vesper::md3::Model model(dir/modelAssetName(kind));
+        require(model.frameCount()==13,"Every chassis has four sets of crush frames");
         require(model.frames().back().name=="right_3","Frame order matches impact regions");
+        require(model.surfaces().size()<=32,"MD3 v15 surface budget");
+        for(const auto& surface:model.surfaces())
+            require(surface.uv.size()<=4096&&surface.triangles.size()<=8192,"MD3 v15 index limits");
+        verifyCar(models,kind);
+        const auto intact=render(models,kind,RallySetup::Tarmac);
+        iron::Vec3 lo=intact.front().position,hi=lo;
+        for(auto v:intact) {
+            lo={std::min(lo.x,v.position.x),std::min(lo.y,v.position.y),std::min(lo.z,v.position.z)};
+            hi={std::max(hi.x,v.position.x),std::max(hi.y,v.position.y),std::max(hi.z,v.position.z)};
+        }
+        dimensions[i]=hi-lo;
+        for(size_t j=0;j<i;++j)
+            require(iron::length(dimensions[j]-dimensions[i])>.015f,"Every base car has a distinct silhouette envelope");
     }
-    verifyCar(models,ModelKind::Car);
-    verifyCar(models,ModelKind::Coupe);
-    require(different(render(models,ModelKind::Car,RallySetup::Tarmac),
-                      render(models,ModelKind::Coupe,RallySetup::Tarmac)),"Separate body silhouettes");
+    require(modelForCar(-1)==ModelKind::Car&&modelForCar(16)==ModelKind::Car,"Invalid roster ID uses starter");
     for(auto kind:{ModelKind::Pedestrian,ModelKind::Spectator}) {
         Mesh left,right;
         models.append(left,kind,{},0,0,0,{1,1,1},0);

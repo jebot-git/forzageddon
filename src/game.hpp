@@ -1,6 +1,9 @@
 #pragma once
 
 #include "mayhem.hpp"
+#include "nitro.hpp"
+#include "career.hpp"
+#include "roster.hpp"
 #include "world.hpp"
 #include <array>
 #include <string>
@@ -12,6 +15,8 @@ struct GhostSample {
     ModelKind body{ModelKind::Car};
     RallySetup setup{RallySetup::Tarmac};
     Damage damage{};
+    VehicleTune tune{};
+    int bodyKit{};
 };
 struct Record { float time{}; std::vector<GhostSample> path; };
 
@@ -22,6 +27,28 @@ public:
     void recover();
     // In the paused service menu these are the event, recover and replay buttons.
     void service(bool body,bool setup,bool paint);
+    void useGarageFile(const std::filesystem::path&);
+    void browseCar(int delta);
+    void nextGaragePage();
+    int unlockedCars() const;
+    bool browsingLocked() const { return !career.carUnlocked(catalog); }
+    ModelKind previewBody() const { return modelForCar(catalog); }
+    std::string partLock() const;
+    void selectTune(int delta);
+    void adjustTune(int delta);
+    void toggleShifting();
+    void paddles(bool garage,bool down,bool up);
+    void garageButtons(bool garage,bool previous,bool next);
+    const char* optionName(int row) const;
+    const char* optionValue(int row) const;
+    static constexpr int optionCount=int(TuneItem::Count)+1;
+    int tuneRow{},bodyKit{};
+    enum class GaragePage { Workshop, Career, Guide };
+    GaragePage garagePage{GaragePage::Workshop};
+    Career career;
+    int catalog{};
+    std::string careerNotice;
+    float careerNoticeTime{};
     const char* setupName() const;
     const char* bodyName() const;
     const char* paintName() const;
@@ -39,13 +66,23 @@ public:
     unsigned paint{};
     Mayhem mayhem;
     Mode mode = Mode::Roam;
-    float elapsed{}, worldTime{}, boost = 1, crashFlash{};
+    Nitro nitro;
+    float elapsed{}, worldTime{}, crashFlash{};
     int checkpoint{}, resultScore{};
     float jumpDistance{},landingNotice{};
-    bool finished{}, boosting{};
+    bool finished{};
     static constexpr float junctionDuration = 45.f;
 
 private:
+    struct Build { unsigned paint{}; RallySetup setup{}; VehicleTune tune{}; int kit{}; };
+    std::array<Build,carCount> builds{};
+    int inspectedPart{-1};
+    void updateCareer(bool finishedEvent);
+    std::filesystem::path garagePath;
+    bool previousRow{},nextRow{},pendingDown{},pendingUp{},garageWasOpen{};
+    void rememberBuild();
+    void applyBuild();
+    void saveGarage();
     std::array<Record,2> records;
     std::vector<GhostSample> recording;
     int junctionBest{};

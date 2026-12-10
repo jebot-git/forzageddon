@@ -28,7 +28,11 @@ const std::vector<WorldBox>& colliders();
 const std::vector<Gate>& asphaltGates();
 const std::vector<Gate>& gravelGates();
 
-enum class ModelKind { Car, Pedestrian, Crate, Coupe, GibHead, GibTorso, GibArm, GibLeg, Spectator };
+enum class ModelKind { Car, Pedestrian, Crate, Coupe, GibHead, GibTorso, GibArm, GibLeg, Spectator,
+                       Larch, Meridian, Pika, Kestrel, Union, Brass, Parcel, Nomad,
+                       Tundra, Solstice, Breakwater, Switchback, Outrider, Vector, Count };
+ModelKind modelForCar(int rosterIndex);
+const char* modelAssetName(ModelKind);
 
 class ActorModels {
 public:
@@ -42,16 +46,21 @@ public:
                    float wheelSteer = 0, float wheelSpin = 0) const;
     void appendCar(iron::WorldMesh&, ModelKind body, iron::Vec3 pos, float yaw,
                    float pitch, float roll, iron::Vec3 livery, RallySetup, const Damage&,
-                   float wheelSteer, const std::array<float,4>& wheelAngles) const;
+                   float wheelSteer, const std::array<float,4>& wheelAngles,
+                   const VehicleTune& tune = {}, int bodyKit = 0) const;
 private:
     struct Part {
         iron::WorldMesh base;
         // Deltas retain the exact vertex order of the MD3 surface. Cars store
         // three progressive shapes per panel and pedestrians store a walk pose.
         std::vector<std::vector<iron::Vec3>> deltas;
-        int setup{-1};
+        int setup{-1}, bodyKit{-1};
         bool paint{}, wheel{};
     };
-    std::array<std::vector<Part>,9> models_;
+    const std::vector<Part>& partsFor(ModelKind) const;
+    std::filesystem::path directory_;
+    mutable std::array<std::vector<Part>,size_t(ModelKind::Count)> models_;
+    mutable std::array<uint64_t,size_t(ModelKind::Count)> lastUse_{};
+    mutable uint64_t useCounter_{};
 };
 }

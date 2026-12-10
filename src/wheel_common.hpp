@@ -15,11 +15,12 @@ inline Controls mergeControls(Controls a, const Controls& b) {
     a.brake = std::max(a.brake, b.brake);
     a.handbrake |= b.handbrake;
     a.boost |= b.boost;
+    a.shiftUp |= b.shiftUp; a.shiftDown |= b.shiftDown;
     return a;
 }
 
 struct WheelCommands {
-    bool cycle{}, recover{}, recenter{}, restart{}, guide{};
+    bool cycle{}, recover{}, recenter{}, restart{}, guide{}, shiftDown{}, shiftUp{};
 };
 
 // Same ordering for command bindings, history, and the platform-neutral result.
@@ -31,18 +32,18 @@ public:
     }
     WheelCommands take(unsigned bufferedPresses = 0) {
         for (size_t i = 0; i < pending.size(); ++i) pending[i] |= (bufferedPresses & (1u << i)) != 0;
-        WheelCommands result{pending[0], pending[1], pending[2], pending[3], pending[4]};
+        WheelCommands result{pending[0], pending[1], pending[2], pending[3], pending[4], pending[5], pending[6]};
         pending.fill(false);
         return result;
     }
 private:
-    std::array<bool, 5> held{}, pending{};
+    std::array<bool, 7> held{}, pending{};
 };
 
 struct WheelMapping {
     int steer{0}, throttle{1}, brake{2}, combined{-1}, handbrake{0}, boost{1};
-    static constexpr std::array<const char*, 5> commandNames{"cycle", "recover", "recenter", "restart", "guide"};
-    std::array<int, 5> commandButtons{2, 3, 4, 5, 6};
+    static constexpr std::array<const char*, 7> commandNames{"cycle", "recover", "recenter", "restart", "guide", "shift_down", "shift_up"};
+    std::array<int, 7> commandButtons{2, 3, 4, 5, 6, 7, 8};
     bool steerInvert{}, throttleInvert{true}, brakeInvert{true}, combinedInvert{};
     bool throttleHalf{}, brakeHalf{}, trace{};
     float steerDeadzone{0.045f}, pedalDeadzone{0.035f};

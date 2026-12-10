@@ -10,7 +10,7 @@ add_library(forzageddon SHARED
   "${GLUE}/android_native_app_glue.c"
   "${ROOT}/engine/src/collision.cpp" "${ROOT}/engine/src/md3.cpp" "${ROOT}/engine/src/mesh_renderer.cpp"
   "${ROOT}/src/quest_runtime.cpp" "${ROOT}/src/quest_audio.cpp" "${ROOT}/src/engine_sound.cpp" "${ROOT}/src/quest_wheel.cpp"
-  "${ROOT}/src/game.cpp" "${ROOT}/src/driving.cpp" "${ROOT}/src/mayhem.cpp"
+  "${ROOT}/src/game.cpp" "${ROOT}/src/nitro.cpp" "${ROOT}/src/garage.cpp" "${ROOT}/src/roster.cpp" "${ROOT}/src/career.cpp" "${ROOT}/src/driving.cpp" "${ROOT}/src/mayhem.cpp"
   "${ROOT}/src/world.cpp" "${ROOT}/src/render.cpp" "${ROOT}/src/dashboard.cpp")
 target_include_directories(forzageddon PRIVATE "${GLUE}" "${ROOT}/src" "${ROOT}/engine/include"
   "${OPENXR_AAR}/prefab/modules/headers/include")

@@ -23,9 +23,9 @@ DriveAudio::~DriveAudio() {
 }
 
 void DriveAudio::update(float engineRpm,float speedMps, float throttle, float wheelspin, bool boosting,
-                        int cumulativeCrashes, int cumulativeKills) {
+                        int cumulativeCrashes, int cumulativeKills,int cylinders) {
     if (!device) return;
-    synth.update(engineRpm,speedMps,throttle,wheelspin,boosting,cumulativeCrashes,cumulativeKills);
+    synth.update(engineRpm,speedMps,throttle,wheelspin,boosting,cumulativeCrashes,cumulativeKills,cylinders);
 }
 
 void SDLCALL DriveAudio::callback(void* self, Uint8* bytes, int length) {
