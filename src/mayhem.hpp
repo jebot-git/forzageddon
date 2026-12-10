@@ -35,7 +35,7 @@ struct Explosion {
     static constexpr float duration=1.3f;
 };
 
-enum class EffectKind { Spark, Shard, Smoke, Gore, Splat };
+enum class EffectKind { Spark, Shard, Smoke, Gore, Splat, Spray };
 struct Effect {
     EffectKind kind{};
     float x{}, y{}, z{}, r{}, g{}, b{}, size{};
@@ -59,7 +59,7 @@ struct GlassSplash {
 
 struct Score {
     int kills{}, crashes{}, burnouts{}, chain{}, takedowns{}, wallCrashes{};
-    int explosions{}, trafficTotalled{};
+    int explosions{}, trafficTotalled{}, terrainCrashes{}, riverWrecks{};
     int killPoints{}, crashPoints{}, burnoutPoints{}, gorePoints{};
     int total() const { return killPoints + crashPoints + burnoutPoints + gorePoints; }
 };
@@ -84,6 +84,9 @@ public:
               GroundSampler ground=nullptr, std::span<const WorldBox> walls={});
     bool wall(Car& car, float previousX, float previousZ,
               float minX, float minZ, float maxX, float maxZ);
+    void terrainCrash(Car&,float normalSpeed,float normalX,float normalZ);
+    void waterSplash(const Car&,float depth,float impactSpeed);
+    void flood(Car&);
     void resetVehicleEffects();
 
 private:
@@ -91,7 +94,7 @@ private:
     std::array<WheelMark,4> tires{};
     std::uint32_t randomState{0x9efu};
     float chainTime{}, wallCooldown{}, burnoutClock{}, smokeClock{};
-    bool burning{};
+    bool burning{}, terrainLoss{};
     float random();
     void burst(EffectKind kind, float x, float z, float vx, float vz, int count);
     void announce(const char* label, int points);

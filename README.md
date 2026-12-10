@@ -6,7 +6,7 @@ A single-player open-world racing and rally game for desktop and seated OpenXR o
 
 ## Play on Linux desktop
 
-The v0.6.0 release includes an x86-64 build tested on Ubuntu 26.04 with SDL2, OpenGL, EGL, GLX, X11 and the OpenXR loader installed. Extract the archive and launch the game. Press **B** for the region map, **G** for the workshop or **V** for the cockpit. [Download the Linux build](https://github.com/jebot-git/forzageddon/releases/download/v0.6.0/forzageddon-linux-x86_64.tar.gz)
+Build the current checkout using the instructions below. The published v0.6.0 archive also runs on x86-64 Ubuntu 26.04 with SDL2, OpenGL, EGL, GLX, X11 and the OpenXR loader installed. Press **B** for the region map, **G** for the workshop or **V** for the cockpit. [Download the Linux build](https://github.com/jebot-git/forzageddon/releases/download/v0.6.0/forzageddon-linux-x86_64.tar.gz)
 
 ```sh
 tar -xzf forzageddon-linux-x86_64.tar.gz
@@ -15,7 +15,7 @@ tar -xzf forzageddon-linux-x86_64.tar.gz
 
 ## Play on Quest 3
 
-Download the development APK from the [prototype release](https://github.com/jebot-git/forzageddon/releases/tag/v0.6.0). With developer mode enabled and the headset authorized for USB debugging, install and launch it with Android platform tools.
+Build the current development APK using the Android instructions below, or download the [v0.6.0 APK](https://github.com/jebot-git/forzageddon/releases/tag/v0.6.0). With developer mode enabled and the headset authorized for USB debugging, install and launch it with Android platform tools.
 
 ```sh
 adb install -r forzageddon-quest3.apk
@@ -29,12 +29,13 @@ Sit at the wheel before launch. The cockpit anchors to your initial seated pose.
 | Steer | Left stick | A / D or ← / → |
 | Throttle / brake (automatic reverses at a stop) | Right / left trigger, or right stick up / down | W / S or ↑ / ↓ |
 | Handbrake / nitro | A / B | Space / Shift |
-| Choose an event | X cycles all race starts, the junction and free drive | N cycles all events, 1 circuit, 2 rally, 3 junction, F free drive |
+| Pin an event in free drive | X cycles event destinations | N cycles all destinations, 1 circuit, 2 rally, 3 junction |
+| Leave an active event | X, then right stick click | F, then Enter |
 | Recover car | Y | R |
-| Start at a race marker, service at a garage, or replay the current event | Right stick click | Enter |
+| Enter a nearby event, confirm solo entry, or service at a garage | Right stick click | Enter |
 | Open region map | Menu, then left stick click to the map page | B |
 | Pin previous / next destination on the map | A / B or grips | ↑ / ↓ |
-| Start selected race or travel to selected garage from the map | Right stick click | Enter |
+| Pin selected event or travel to selected garage from the map | Right stick click | Enter |
 | Center seat | Left stick click | C in desktop OpenXR |
 | Service park and pause | Menu | G or H |
 | In service park, browse cars / stage setup / paint | X / Y / right stick click | 1 or 4 / 2 / 3 |
@@ -50,7 +51,9 @@ Sit at the wheel before launch. The cockpit anchors to your initial seated pose.
 
 The playable region spans 8.45 × 9.22 km. Roads, settlement locations, building sites and waterways come from an offline OpenStreetMap extract, with hills sampled from NASA/USGS SRTM elevations. The four regional tarmac circuits and three gravel stages use connected roads at real-world scale. The longest rally runs just over 12 km. Cinder Vale adds Foundry Circuit and Switchback Run. [Map data and provenance](data/region/README.md)
 
-Open the region map and select a start or garage. The highlighted approach follows the road network from your car and updates as you drive. The map also shows the selected regional race course. Press **B** to resume driving with the waypoint pinned, or **Enter** to go straight to the selected grid or garage. If you drive there yourself, slow down at the race flag or service canopy and press **Enter**. Garages repair the car and open the workshop. The race flags and canopies use models from Kenney’s CC0 Racing Kit. [Kenney Racing Kit](https://kenney.nl/assets/racing-kit)
+Open the region map and select a start or garage. The highlighted approach follows the road network from your car and updates as you drive. The map also shows the selected regional race course. Press **Enter** on a race to pin it, then drive to its roadside sign. Stop within 10 metres and press **Enter** to inspect the event. **Enter** starts the solo run and **Esc** backs out. Circuits, rally stages and Crash Junction all use this entry flow. The results screen returns you to free drive where you finished. Selecting a garage on the map still offers fast travel. Garages repair the car and open the workshop. The race flags and canopies use models from Kenney’s CC0 Racing Kit. [Kenney Racing Kit](https://kenney.nl/assets/racing-kit)
+
+The main roads carry two lanes. Narrow paved lanes and gravel tracks have distinct shoulders, with wheel tracks that follow the bends. Shingle banks mark river edges. Village streets have walking traffic on clear verges.
 
 Terrain, road surfaces, trees, buildings and service props stream in 256 m chunks. Detail meshes are prepared off the render thread for a moving 5 × 5 neighborhood, with elevation geometry available while they load. Each eye tests which batches are in view and which are fully hidden by opaque scenery. Driving surfaces, race gates and building collisions are available independently of visual loading.
 
@@ -68,7 +71,7 @@ Career score and race results persist across launches. Earn 500 points for the L
 
 Choose one of four paint colors and a stage setup. Tarmac has slicks and stiff springs. Gravel raises the car and fits block tread and mudflaps. Raid adds taller tires, long-travel suspension, four auxiliary lamps and a skid plate. Each setup changes tire grip, spring travel and gearing. Customize each chassis further in the workshop. Swap the engine, six-speed gearbox, driven axles (AWD, FWD or RWD) and final drive. Tune the tire compound, spring package, brake bias and steering rack. Fit a Club, Sport or Works body kit independently of the mechanical setup. [Gearing and handling specifications](docs/driving-references.md)
 
-Automatic controls use the brake pedal for reverse at a stop. In manual, shift sequentially through reverse, neutral and six forward gears. The throttle powers the selected gear, and the brake pedal slows the car in either direction. The HUD shows shift mode, gear and RPM. The transmission protects against over-revving on a downshift. The engine sound follows the selected cylinder count and RPM.
+Automatic controls use the brake pedal for reverse at a stop. In manual, shift sequentially through reverse, neutral and six forward gears. The throttle powers the selected gear, and the brake pedal slows the car in either direction. The chase HUD shows shift mode, gear and RPM. In the cockpit, read speed, gear and engine RPM on the instrument panel. Two side mirrors and the interior rearview mirror show the road behind you. The transmission protects against over-revving on a downshift. The engine sound follows the selected cylinder count and RPM.
 
 A crash can crush the front, rear, left or right side through three damage stages. Several sides can deform at once. The service park shows each panel’s condition. Ordinary recovery retains dents. Recovering a totalled car replaces the chassis. Starting a new event repairs the car. The workshop saves a separate build for each car across events and launches.
 
@@ -91,13 +94,15 @@ Press **T** to advance to the next time of day and **Y** to change the forecast.
 - **Crash Junction** gives you 45 seconds to score. Checking a traffic car sends the wreck into other vehicles and breakable cargo. Successive crashes within three seconds increase the multiplier. Two launch ramps let you clear movable barriers and tire stacks or land among traffic. Pedestrian impacts award kill and gore points, scatter tumbling MD3 pieces, and leave blood that tires can carry across the road. Frontal hits can splash the windshield in the seated view. Witnesses scatter from a nearby impact when they can see it. Each pedestrian leaves six pieces from their own model, including their hair and clothing. Lamps and signposts bend on contact and can break loose under a harder strike by the player or a moving wreck.
 - **Free Drive** starts on Foundry Boulevard. Hold throttle and handbrake at low speed to score a standing burnout. Release the handbrake to launch. Tire spin earns nitro.
 
-![Switchback Run, captured from the left OpenXR eye on a simulated headset](docs/switchback-openxr.png)
+![Cockpit instruments and all three mirrors during a run in Cinder Vale](docs/driver-seat.jpg)
 
 ## Total losses
 
+Shallow water slows the car and deep immersion floods the engine. A flooded car recovers automatically after 3.5 seconds, or you can recover immediately. On dry ground, landing damage depends on how fast the chassis closes on the slope. A hard cliff landing can total the car.
+
 A hard impact can total the player car or a traffic vehicle. Several smaller hits can also exhaust the chassis, even after a panel reaches its final deformation stage. A light traffic check can still send a rival spinning with enough momentum to cause a pileup.
 
-A total loss produces a fireball, sparks, flying bodywork and trailing smoke. The scorched wreck keeps its momentum. The blast can push nearby vehicles and cargo or finish off another damaged car. Each destroyed traffic car earns a one-time 300-point bonus multiplied by the current crash chain.
+A collision that totals the chassis produces a fireball, sparks, flying bodywork and trailing smoke. The scorched wreck keeps its momentum. The blast can push nearby vehicles and cargo or finish off another damaged car. Each destroyed traffic car earns a one-time 300-point bonus multiplied by the current crash chain.
 
 When **CAR TOTALLED** appears, use **R**, Touch **Y**, or the wheel’s recover button to get moving again. In timed races recovery returns you to the last checkpoint and adds three seconds. The driver guide and workshop show remaining body integrity after damage.
 
@@ -146,7 +151,7 @@ A deterministic offscreen drive runs through the same simulation and produces an
 
 ## Verification and references
 
-The 20 automated tests cover regional road connectivity, terrain seams and tyre contact, chunk residency, occlusion, map navigation, destruction, nitro, gearing, career saves, wheel input and rendering. With live traffic, the stock car completed the seven regional races using steering and pedals. It crossed all 245 ordered checkpoints over 37.84 km. Glyn Forest Traverse crossed 48 physics chunks without a crash or recovery. A separate 1.03 km rendering sweep held 25 resident chunks and installed at most one detail mesh per frame during continuous travel. The region map and a rainy stage were tested in simulated OpenXR at 1120 × 1120 per eye. Frame timing on a physical Quest 3 remains unmeasured.
+The 22 automated tests cover regional road connectivity, terrain seams, swept chassis contact, shallow and deep river crossings, cliff landings, settlement populations, mirror optics, event entry and results, streaming, driving and career saves. The cockpit was also tested with both eyes of a simulated OpenXR headset at 1120 × 1120 per eye. In the v0.6.0 regional driving check, the stock car completed the seven regional races using steering and pedals. It crossed all 245 ordered checkpoints over 37.84 km. Glyn Forest Traverse crossed 48 physics chunks without a crash or recovery. A separate 1.03 km rendering sweep held 25 resident chunks and installed at most one detail mesh per frame during continuous travel. The region map and a rainy stage were tested in simulated OpenXR at 1120 × 1120 per eye. Frame timing on a physical Quest 3 remains unmeasured.
 
 The car bodies use CC0 meshes from the supplied OpenGameArt list. Both pedestrian meshes use pixiv’s CC0 VRoid hair samples. The authoring notes document sources, licenses, and the conversion to animated MD3. Gameplay and builds use the baked files in `assets/`. [Car sources and authoring](docs/model-references.md) · [Pedestrian sources and authoring](docs/pedestrian-models.md)
 

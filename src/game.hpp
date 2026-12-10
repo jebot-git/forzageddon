@@ -13,7 +13,7 @@
 
 namespace fz {
 enum class Mode { Roam, Circuit, Rally, Junction };
-enum class SiteAction { None, Race, Garage };
+enum class SiteAction { None, Preview, Race, Garage, Continue };
 struct RaceSite {
     Mode mode;
     int routeIndex, regionIndex;
@@ -37,6 +37,12 @@ public:
     void start(Mode);
     void start(Mode,int routeIndex);
     void nextEvent();
+    void pinEvent(Mode);
+    void requestLeave() { if (mode!=Mode::Roam && !finished) leaving=true; }
+    bool eventPanelOpen() const { return offered>=0 || leaving || finished; }
+    int offeredRace() const { return offered; }
+    bool confirmingLeave() const { return leaving; }
+    bool handleEventPanel(bool confirm, bool dismiss);
     int activeRaceSite() const { return raceSite; }
     int routeIndex() const;
     int nearbyRaceSite() const;
@@ -92,7 +98,8 @@ public:
     float elapsed{}, worldTime{}, crashFlash{};
     int checkpoint{}, resultScore{};
     float jumpDistance{},landingNotice{};
-    bool finished{};
+    bool finished{},submerged{};
+    float waterImmersion{},waterRecoveryTime{};
     static constexpr float junctionDuration = 45.f;
 
 private:
@@ -105,12 +112,17 @@ private:
     void rememberBuild();
     void applyBuild();
     void saveGarage();
+    int offered{-1};
+    bool leaving{};
+    void resumeRoam();
     int raceSite{-1}, servicedGarage{-1};
     std::array<int,2> preferredRoute{};
     std::vector<Record> records;
     std::optional<std::pair<int,int>> physicsCell;
     std::vector<WorldBox> localWalls;
     void refreshWalls();
+    float splashCooldown{};
+    void updateWater(float oldX,float oldY,float oldZ,float fallSpeed,float dt);
     SiteAction nearbySite(int& index) const;
     std::vector<GhostSample> recording;
     int junctionBest{};

@@ -1,5 +1,7 @@
 #include "region.hpp"
 #include "materials.hpp"
+#include "region_props.hpp"
+#include "arms.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -17,10 +19,7 @@ void checkMesh(int cx,int cz){
     for(size_t i=0;i<groundVertices;i+=3){
         const auto& v=mesh[i]; const auto a=v.position,b=mesh[i+1].position,c=mesh[i+2].position;
         require(std::isfinite(a.x+a.y+a.z+b.x+b.y+b.z+c.x+c.y+c.z),"nonfinite mesh");
-        if(v.textured!=3)continue;
-        auto material=Material(int(v.oneSided));
-        if(material!=Material::Moor&&material!=Material::Asphalt&&material!=Material::Gravel&&
-            material!=Material::Steel&&material!=Material::Concrete)continue;
+        require(v.textured==3,"untextured regional ground");
         double tri=((double(b.z)-a.z)*(c.x-a.x)-(double(b.x)-a.x)*(c.z-a.z))*.5;
         require(tri>=-1.e-3,"ground triangle winding");
         area+=tri;
@@ -107,6 +106,32 @@ int main(){
             require(std::abs(groundHeight(x,140)-groundHeight(x+.05f,140))<.06f,"foundry exit step");
         }
         checkMesh(0,0);checkMesh(1,0);checkMesh(20,-19);
+        // The mapped river reach at Aberllefenni has a submerged
+        // driveable bed, shallow shingle edges and a downstream current.
+        float deepest=0,shallowest=10;
+        for(float x=5156;x<5186;x+=.25f){
+            auto water=regionWater(x,5.2f);
+            if(water.depth<=0)continue;
+            deepest=std::max(deepest,water.depth);shallowest=std::min(shallowest,water.depth);
+            require(std::abs(water.surfaceY-groundHeight(x,5.2f)-water.depth)<.002f,"riverbed height");
+            require(std::abs(driveHeight(x,5.2f)-groundHeight(x,5.2f))<.002f,"wet tyre contact");
+            require(std::hypot(water.flowX,water.flowZ)>.3f,"missing river current");
+        }
+        require(deepest>2.2f&&shallowest<.25f,"river cross section");
+        for(const auto& road:roads)for(auto p:road.points)
+            require(regionWater(p.x,p.z).depth==0,"wet roadway or bridge");
+        // A service canopy must have exterior and under-roof lighting.
+        iron::WorldMesh canopy;appendServiceTent(canopy,0,0,0,.4f);
+        int outer=0,under=0;
+        for(size_t i=0;i<canopy.size();i+=3){
+            auto a=canopy[i],b=canopy[i+1],c=canopy[i+2];
+            require(a.textured==3,"invalid service prop backface selector");
+            if(a.oneSided!=float(Material::Canvas)||a.position.y<4.f)continue;
+            auto n=iron::cross(b.position-a.position,c.position-a.position);
+            if(n.y>.01f)++outer;
+            if(n.y<-.01f)++under;
+        }
+        require(outer>=8&&under>=8,"missing canopy normals");
         require(regionGeometry(-40,0).empty(),"out-of-bounds chunk");
         std::cout<<roads.size()<<" connected roads, "<<length/1000<<" km, "<<circuits<<" paved circuits and "<<rallies<<" forest stages\n";
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

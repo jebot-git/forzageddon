@@ -36,6 +36,10 @@ struct WheelContact {
     float rimSpeed{}, previousHeight{}; // Circumferential wheel speed in m/s.
 };
 
+struct TerrainImpact {
+    float speed{}, normalX{}, normalZ{}; // Closing speed normal to the surface, and horizontal normal components.
+};
+
 struct Car {
     // Metres, metres per second and radians. Forward is +Z at zero yaw.
     float x{}, z{}, yaw{}, vx{}, vz{}, y{}, pitch{}, roll{};
@@ -49,6 +53,7 @@ struct Car {
         return {wheels[0].angle, wheels[1].angle, wheels[2].angle, wheels[3].angle};
     }
     bool airborne{}, initialized{};
+    TerrainImpact terrainImpact{};
     int gear{1}; // -1 reverse, 0 neutral, 1..6 forward.
     bool shiftUpHeld{}, shiftDownHeld{};
     float rpm{1000.f}, landingSpeed{}, pitchRate{}, rollRate{}, shiftTime{};
@@ -62,6 +67,7 @@ struct Controls {
 
 using HeightSampler = float (*)(float x, float z);
 using SurfaceSampler = Surface (*)(float x, float z);
-void drive(Car&, const Controls&, HeightSampler, SurfaceSampler, float dt, RoadCondition road={});
+void drive(Car&, const Controls&, HeightSampler, SurfaceSampler, float dt, RoadCondition road={},
+           HeightSampler solidTerrain=nullptr);
 void drive(Car&, const Controls&, Surface uniformSurface, float centreHeight, float dt, RoadCondition road={});
 } // namespace fz

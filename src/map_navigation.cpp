@@ -41,6 +41,7 @@ const char* pinLabel(PinKind kind) {
     switch (kind) {
     case PinKind::Circuit: return "CIRCUIT";
     case PinKind::Rally: return "RALLY STAGE";
+    case PinKind::Junction: return "CRASH JUNCTION";
     case PinKind::Garage: return "SERVICE GARAGE";
     }
     return "";
@@ -49,7 +50,7 @@ const std::vector<MapPin>& mapPins() {
     static const auto pins=[] {
         std::vector<MapPin> out;
         for (const auto& site:raceSites())
-            out.push_back({site.name,{site.start.x,site.start.z},site.mode==Mode::Circuit?PinKind::Circuit:PinKind::Rally,site.regionIndex});
+            out.push_back({site.name,{site.start.x,site.start.z},site.mode==Mode::Junction?PinKind::Junction:site.mode==Mode::Circuit?PinKind::Circuit:PinKind::Rally,site.regionIndex});
         for (const auto& garage:regionGarages())
             out.push_back({garage.name,{garage.spawn.x,garage.spawn.z},PinKind::Garage,-1});
         return out;
@@ -69,11 +70,10 @@ std::string locationName(RoadPoint p) {
 bool activateMapDestination(Game& g) {
     if (!selectedPin(g)) return false;
     const auto& sites=raceSites();
-    if (size_t(g.mapSelection)<sites.size()) {
-        const auto& site=sites[g.mapSelection];
-        g.start(site.mode,site.routeIndex);
-    } else g.travelToGarage(g.mapSelection-int(sites.size()));
-    g.mapSelection=-1;
+    if (size_t(g.mapSelection)>=sites.size()) {
+        if (g.mode!=Mode::Roam || !g.travelToGarage(g.mapSelection-int(sites.size()))) return false;
+        g.mapSelection=-1;
+    }
     return true;
 }
 const MapPin* selectedPin(const Game& g) {

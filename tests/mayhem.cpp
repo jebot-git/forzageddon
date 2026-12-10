@@ -317,9 +317,36 @@ void verifyRunovers() {
     for (const auto& p:crowd.gibs) require(std::isfinite(p.vx+p.vy+p.vz+p.life),"Gib simulation remains finite");
 }
 
+void terrainConsequences() {
+    using namespace fz;
+    Car car; Mayhem city;
+    city.terrainCrash(car,7,0,0);
+    require(!city.score.crashes && car.damage.integrity==1,"A normal ramp landing incurs no destruction penalty");
+    city.terrainCrash(car,14,-1,0);
+    require(city.score.terrainCrashes==1 && city.score.crashes==1 && car.damage.right>0 &&
+            car.damage.integrity<1 && !car.damage.totalled && city.latest.find("CLIFF IMPACT")!=std::string::npos,
+            "Rock face damages the struck panel and posts a contextual crash");
+    city.terrainCrash(car,14,-1,0);
+    require(city.score.terrainCrashes==1,"Sustained contact with the same bank scores a single impact");
+    for(int i=0;i<120;++i)city.step(car,car.x,car.z,tick);
+    city.terrainCrash(car,31,0,0);
+    city.step(car,car.x,car.z,tick);
+    require(car.damage.totalled && !car.damage.flooded && city.score.explosions==1 && city.latest=="CLIFF WRECK",
+            "A destructive dry landing totals the player once with a cliff-specific result");
+    Mayhem river; Car sunk;
+    river.waterSplash(sunk,2.1f,20);
+    river.flood(sunk);river.flood(sunk);
+    river.step(sunk,0,0,tick);
+    require(sunk.damage.totalled && sunk.damage.flooded && river.score.riverWrecks==1 && river.score.crashes==1 &&
+            !river.score.explosions && !river.score.crashPoints && !river.effects.empty() &&
+            std::all_of(river.effects.begin(),river.effects.end(),[](const Effect& p){return p.kind==EffectKind::Spray && p.y>2;}),
+            "River wreck stalls the car once and throws spray at the waterline without a fireball");
+}
+
 }
 
 int main() {
+    terrainConsequences();
     using namespace fz;
     Car car{};
     Mayhem city;

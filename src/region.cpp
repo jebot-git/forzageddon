@@ -30,6 +30,11 @@ struct RawStream {unsigned offset,count;int widthDm;};
 
 constexpr float oldEdge=252.f;
 const WorldBox boundaries{demLeft,demBottom,demRight,demTop};
+float roadWidth(const RawRoad& raw){
+    // Leave room for a rally car's outside wheels and an oncoming car on lanes.
+    float source=raw.halfCm*.01f;
+    return source+(raw.gravel?.70f:source<4.f?.45f:.20f);
+}
 RoadPoint decode(RawPoint p) {return {p.x*.1f,p.z*.1f};}
 int chunkAt(float metres) {return int(std::floor(metres/regionChunkSize));}
 float distance(RoadPoint a,RoadPoint b){return std::hypot(b.x-a.x,b.z-a.z);}
@@ -101,11 +106,28 @@ std::vector<RoadPoint> gradeSamples(const std::vector<RoadPoint>& points){
     }
     return out;
 }
+std::vector<RoadPoint> roundedRoad(const std::vector<RoadPoint>& line){
+    std::vector<RoadPoint> out{line.front()};
+    for(size_t i=1;i+1<line.size();++i){
+        auto a=line[i-1],b=line[i],c=line[i+1];
+        float ab=distance(a,b),bc=distance(b,c);
+        if(ab<1.f||bc<1.f){out.push_back(b);continue;}
+        float ux=(b.x-a.x)/ab,uz=(b.z-a.z)/ab,vx=(c.x-b.x)/bc,vz=(c.z-b.z)/bc;
+        if(ux*vx+uz*vz>.981f){out.push_back(b);continue;}
+        float trim=std::min({3.4f,ab*.22f,bc*.22f});
+        RoadPoint enter{b.x-ux*trim,b.z-uz*trim},leave{b.x+vx*trim,b.z+vz*trim};
+        out.push_back(enter);
+        out.push_back({.25f*(enter.x+2*b.x+leave.x),.25f*(enter.z+2*b.z+leave.z)});
+        out.push_back(leave);
+    }
+    out.push_back(line.back());return out;
+}
 struct GradeSegment {unsigned a,b;float width;};
 struct RoadGrades {
     static constexpr int step=32,columns=(demRight-demLeft)/step,rows=(demTop-demBottom)/step;
     struct Node {RoadPoint p;float y;};
     std::vector<Node> nodes;
+    std::vector<float> earthwork=std::vector<float>((columns+1)*(rows+1));
     std::vector<GradeSegment> segments;
     std::vector<std::vector<unsigned>> index=std::vector<std::vector<unsigned>>(columns*rows);
     static int col(float x){return std::clamp(int((x-demLeft)/step),0,columns-1);}
@@ -119,7 +141,7 @@ struct RoadGrades {
             return it->second;
         };
         auto add=[&](const std::vector<RoadPoint>& line,float w,bool gravel){
-            auto samples=gradeSamples(line);unsigned a=node(samples[0]);
+            auto samples=gradeSamples(roundedRoad(line));unsigned a=node(samples[0]);
             for(size_t j=1;j<samples.size();++j){
                 unsigned b=node(samples[j]);auto p=nodes[a].p,q=nodes[b].p;
                 float rise=distance(p,q)*(gravel?.205f:.125f);
@@ -134,7 +156,7 @@ struct RoadGrades {
         };
         for(auto raw:mapRoads){
             std::vector<RoadPoint> line;for(unsigned i=0;i<raw.count;++i)line.push_back(decode(mapPoints[raw.offset+i]));
-            add(line,raw.halfCm*.01f,raw.gravel);
+            add(line,roadWidth(raw),raw.gravel);
         }
         add({{252,140},{278,140},{302,149},decode(connectorEnd)},5.5f,false);
         // A hairpin or two parallel village lanes can lie only a few metres
@@ -180,6 +202,35 @@ struct RoadGrades {
         };
         auto cuts=envelope(1),fills=envelope(-1);
         for(size_t i=0;i<nodes.size();++i)nodes[i].y=.5f*(cuts[i]-fills[i]);
+        // A wide, continuous cut/fill field moves the surrounding hillside
+        // toward the road datum before the narrow shoulder is levelled. This
+        // keeps a heaped 8 m embankment from forming at the old 7 m transition.
+        std::vector<float> weights(earthwork.size());
+        for(const auto& n:nodes){
+            float delta=n.y-relief().height(n.p.x,n.p.z);
+            float reach=std::clamp(35.f+4.f*std::abs(delta),35.f,108.f);
+            int i0=col(n.p.x-reach),i1=std::min(columns,col(n.p.x+reach)+1);
+            int j0=row(n.p.z-reach),j1=std::min(rows,row(n.p.z+reach)+1);
+            for(int j=j0;j<=j1;++j)for(int i=i0;i<=i1;++i){
+                float x=demLeft+i*step-n.p.x,z=demBottom+j*step-n.p.z;
+                float t=std::max(0.f,1.f-(x*x+z*z)/(reach*reach));
+                float kernel=t*t*t;
+                size_t id=size_t(j)*(columns+1)+i;
+                earthwork[id]+=delta*kernel;weights[id]+=kernel;
+            }
+        }
+        for(int j=0;j<=rows;++j)for(int i=0;i<=columns;++i){
+            float outer=float(std::max(std::abs(demLeft+i*step),std::abs(demBottom+j*step)));
+            float apron=std::clamp((outer-288.f)/160.f,0.f,1.f);
+            size_t id=j*(columns+1)+i;
+            earthwork[id]*=apron*apron*(3-2*apron)/(weights[id]+.65f);
+        }
+    }
+    float surrounding(float x,float z)const{
+        int i=col(x),j=row(z);
+        float u=std::clamp((x-demLeft)/step-i,0.f,1.f),v=std::clamp((z-demBottom)/step-j,0.f,1.f);
+        auto p=earthwork.data()+j*(columns+1)+i;
+        return lerp(lerp(p[0],p[1],u),lerp(p[columns+1],p[columns+2],u),v);
     }
     bool affects(float l,float b,float r,float t)const{
         float x=(l+r)*.5f,z=(b+t)*.5f,reach=std::hypot(r-l,t-b)*.5f+9.1f;
@@ -193,10 +244,12 @@ struct RoadGrades {
             }
         return false;
     }
-    float height(float x,float z)const{
+    float height(float x,float z,float* roadCover=nullptr)const{
+        if(roadCover)*roadCover=0;
         float terrain=relief().height(x,z);
         float seam=std::max(std::abs(x),std::abs(z))-oldEdge;
         if(seam<=0)return terrain;
+        terrain+=surrounding(x,z);
         float sum=0,weights=0,coverage=0;
         for(auto id:index[row(z)*columns+col(x)]){
             auto seg=segments[id];auto a=nodes[seg.a],b=nodes[seg.b];
@@ -213,17 +266,137 @@ struct RoadGrades {
             weight=weight*weight*weight*weight;
             sum+=weight*lerp(a.y,b.y,std::clamp(projection,-.15f,1.15f));weights+=weight;
         }
+        if(roadCover)*roadCover=coverage;
         if(weights<=1.e-10f)return terrain;
         return lerp(terrain,sum/weights,coverage*std::min(1.f,seam/24));
     }
 };
 const RoadGrades& grades(){static const RoadGrades value;return value;}
 
-enum class Layer { Paint,Asphalt,Gravel,Shoulder,Water };
-struct Patch {Polygon points;paving::Bounds bounds;Layer kind;};
+float channelWidth(const RawStream& w){return w.widthDm>10?8.2f:1.55f;}
+float channelScale(RoadPoint p){
+    return 1.f+.13f*std::sin(p.x*.028f+p.z*.013f)+.065f*std::cos(p.z*.075f-p.x*.033f);
+}
+float shingleWidth(RoadPoint p,float side){
+    return 1.15f+.73f*std::sin(p.x*.047f+p.z*.051f+side*2.15f);
+}
+std::vector<RoadPoint> streamLine(RawStream stream){
+    std::vector<RoadPoint> points;
+    for(unsigned i=0;i<stream.count;++i)points.push_back(decode(waterPoints[stream.offset+i]));
+    std::vector<RoadPoint> line{points.front()};
+    for(size_t i=1;i+1<points.size();++i){
+        auto a=points[i-1],b=points[i],c=points[i+1];
+        float ab=distance(a,b),bc=distance(b,c);
+        if(ab<.15f||bc<.15f)continue;
+        float trim=std::min({stream.widthDm>10?17.f:5.f,ab*.37f,bc*.37f});
+        RoadPoint enter{lerp(b.x,a.x,trim/ab),lerp(b.z,a.z,trim/ab)},leave{lerp(b.x,c.x,trim/bc),lerp(b.z,c.z,trim/bc)};
+        for(int k=0;k<=4;++k){
+            float v=k*.25f,u=1-v;
+            line.push_back({u*u*enter.x+2*u*v*b.x+v*v*leave.x,u*u*enter.z+2*u*v*b.z+v*v*leave.z});
+        }
+    }
+    line.push_back(points.back());return line;
+}
+struct HydroSample {
+    float depth{},surface{},flowX{},flowZ{},bank{},width{},distance{};
+};
+struct Hydrology {
+    static constexpr int step=64,columns=(demRight-demLeft)/step,rows=(demTop-demBottom)/step;
+    struct Reach {RoadPoint a,b;float width,yA,yB,invLength,speed;};
+    std::vector<Reach> reaches;
+    std::vector<std::vector<unsigned>> index=std::vector<std::vector<unsigned>>(columns*rows);
+    static int col(float x){return std::clamp(int((x-demLeft)/step),0,columns-1);}
+    static int row(float z){return std::clamp(int((z-demBottom)/step),0,rows-1);}
+    Hydrology(){
+        for(auto w:mapStreams){
+            if(w.count<2)continue;
+            auto pts=gradeSamples(streamLine(w));
+            float width=channelWidth(w),bankWidth=width*1.2f+7;
+            std::vector<float> y(pts.size());
+            for(size_t n=0;n<pts.size();++n){
+                auto a=pts[n?n-1:0],b=pts[std::min(n+1,pts.size()-1)];
+                float len=std::max(.01f,distance(a,b));float nx=(b.z-a.z)/len,nz=(a.x-b.x)/len;
+                // The lower bank is a more stable valley-floor estimate than a
+                // single hillside DEM return. Fine streams retain downhill fall.
+                auto p=pts[n];
+                float center=grades().height(p.x,p.z);
+                y[n]=std::min({center,grades().height(p.x+nx*width,p.z+nz*width),
+                                     grades().height(p.x-nx*width,p.z-nz*width)})-.16f;
+            }
+            auto elevation=y;
+            for(size_t n=1;n+1<y.size();++n)y[n]=.22f*elevation[n-1]+.56f*elevation[n]+.22f*elevation[n+1];
+            // OSM waterway vertices are ordered downstream. Pool uphill DEM
+            // noise into level reaches, keeping the current direction stable.
+            struct Pool {float sum;size_t count;};
+            std::vector<Pool> pools;
+            for(float level:y){
+                pools.push_back({level,1});
+                while(pools.size()>1){
+                    auto& left=pools[pools.size()-2];const auto right=pools.back();
+                    if(left.sum/left.count>=right.sum/right.count)break;
+                    left.sum+=right.sum;left.count+=right.count;pools.pop_back();
+                }
+            }
+            size_t k=0;
+            for(auto pool:pools)for(size_t n=0;n<pool.count;++n)y[k++]=pool.sum/pool.count;
+            for(size_t i=1;i<pts.size();++i){
+                auto a=pts[i-1],b=pts[i];float len=distance(a,b);if(len<.1f)continue;
+                auto id=unsigned(reaches.size());float speed=width>4?.95f:.54f;
+                reaches.push_back({a,b,width,y[i-1],y[i],1.f/len,speed});
+                for(int j=row(std::min(a.z,b.z)-bankWidth);j<=row(std::max(a.z,b.z)+bankWidth);++j)
+                    for(int k=col(std::min(a.x,b.x)-bankWidth);k<=col(std::max(a.x,b.x)+bankWidth);++k)
+                        index[j*columns+k].push_back(id);
+            }
+        }
+    }
+    HydroSample sample(float x,float z)const{
+        HydroSample out; float scores=0,levels=0;
+        for(auto id:index[row(z)*columns+col(x)]){
+            auto& seg=reaches[id];float dx=(seg.b.x-seg.a.x)*seg.invLength,dz=(seg.b.z-seg.a.z)*seg.invLength;
+            float t=std::clamp(((x-seg.a.x)*dx+(z-seg.a.z)*dz)*seg.invLength,0.f,1.f);
+            float d=std::hypot(x-lerp(seg.a.x,seg.b.x,t),z-lerp(seg.a.z,seg.b.z,t));
+            float width=seg.width*channelScale({lerp(seg.a.x,seg.b.x,t),lerp(seg.a.z,seg.b.z,t)});
+            float falloff=std::clamp((width+7.f-d)/7.f,0.f,1.f);
+            if(falloff<=0)continue;
+            float w=std::max(.001f,1.f-d/(width+7.f));w=w*w*w;
+            levels+=w*lerp(seg.yA,seg.yB,t);scores+=w;
+            out.bank=std::max(out.bank,falloff*falloff*(3-2*falloff));
+            float u=std::clamp(1-d/width,0.f,1.f);
+            float depth=(seg.width>4.f?2.45f:.50f)*u*(2-u);
+            if(depth>out.depth){
+                out.depth=depth;out.width=seg.width;out.distance=d;
+                out.flowX=dx*seg.speed;out.flowZ=dz*seg.speed;
+            }
+        }
+        if(scores>0)out.surface=levels/scores;
+        return out;
+    }
+    bool affects(float l,float b,float r,float t)const{
+        const float cx=(l+r)*.5f,cz=(b+t)*.5f,rad=.5f*std::hypot(r-l,t-b);
+        for(int j=row(b);j<=row(t);++j)for(int k=col(l);k<=col(r);++k)for(auto id:index[j*columns+k]){
+            auto& q=reaches[id];float dx=q.b.x-q.a.x,dz=q.b.z-q.a.z;
+            float f=std::clamp(((cx-q.a.x)*dx+(cz-q.a.z)*dz)*q.invLength*q.invLength,0.f,1.f);
+            if(std::hypot(cx-q.a.x-dx*f,cz-q.a.z-dz*f)<=q.width*1.2f+7.f+rad)return true;
+        }
+        return false;
+    }
+};
+const Hydrology& hydro(){static const Hydrology h;return h;}
+float landOrWater(float x,float z){
+    float cover=0,y=grades().height(x,z,&cover);
+    if(cover>=.9999f||std::max(std::abs(x),std::abs(z))<=oldEdge)return y;
+    auto h=hydro().sample(x,z);
+    return lerp(y,h.surface,h.bank*(1-cover));
+}
+bool detailed(float l,float b,float r,float t){return grades().affects(l,b,r,t)||hydro().affects(l,b,r,t);}
+
+enum class Layer { Paint,Asphalt,Rut,Gravel,Shoulder,Water,Shore };
+struct Patch {Polygon points;paving::Bounds bounds;Layer kind;RoadPoint axis,origin;float station;};
 struct Prop {float x,z,yaw;bool tent;};
 struct Tree {float x,z,height,radius;};
-struct Chunk {std::vector<Tree> trees;std::vector<size_t> patches;std::vector<RegionBuilding> buildings;std::vector<WorldBox> colliders;std::vector<Prop> props;};
+struct BankFeature {float x,z,r,spin;bool reeds;};
+struct BridgeEdge {RoadPoint a,b;bool timber;};
+struct Chunk {std::vector<BankFeature> bank;std::vector<BridgeEdge> bridgeEdges;std::vector<Tree> trees;std::vector<size_t> patches;std::vector<RegionBuilding> buildings;std::vector<WorldBox> colliders;std::vector<Prop> props;};
 
 template<class F> void visitChunks(float xmin,float zmin,float xmax,float zmax,F f) {
     for(int z=chunkAt(zmin);z<=chunkAt(zmax);++z)for(int x=chunkAt(xmin);x<=chunkAt(xmax);++x)f(x,z);
@@ -244,11 +417,11 @@ struct Region {
     std::vector<Patch> patches;
     std::map<std::pair<int,int>,Chunk> chunks;
 
-    void patch(Polygon p,Layer kind) {
+    void patch(Polygon p,Layer kind,RoadPoint axis={},RoadPoint origin={},float station=0) {
         if(p.size()==4)p=paving::hull(std::move(p));
         if(!paving::hasArea(p))return;
         auto bounds=paving::bounds(p);size_t index=patches.size();
-        patches.push_back({std::move(p),bounds,kind});
+        patches.push_back({std::move(p),bounds,kind,axis,origin,station});
         visitChunks(float(bounds.left),float(bounds.bottom),float(bounds.right),float(bounds.top),
                     [&](int x,int z){chunks[{x,z}].patches.push_back(index);});
     }
@@ -257,7 +430,7 @@ struct Region {
         for(int i=0;i<10;++i){double a=i*6.283185307179586/10;q.push_back({p.x+w*std::cos(a),p.z+w*std::sin(a)});}
         patch(std::move(q),kind);
     }
-    void run(const std::vector<RoadPoint>& points,float width,Layer kind,bool line) {
+    void run(const std::vector<RoadPoint>& points,float width,Layer kind,bool line,float lateral=0) {
         std::vector<RoadPoint> normals;
         for(size_t j=1;j<points.size();++j){
             auto a=points[j-1],b=points[j];float length=std::max(.01f,distance(a,b));
@@ -266,12 +439,17 @@ struct Region {
         auto corner=[&](size_t i,float w){
             auto a=normals[i?i-1:0],b=normals[std::min(i,normals.size()-1)];
             float scale=1.f/std::max(.62f,1.f+a.x*b.x+a.z*b.z);
+            if(kind==Layer::Water||kind==Layer::Shore){
+                float side=w<0?-1.f:1.f;
+                w*=channelScale(points[i]);
+                if(kind==Layer::Shore)w+=side*shingleWidth(points[i],side)*(width>4.f?1.f:.35f);
+            }
             return offset(points[i],a.x+b.x,a.z+b.z,w*scale);
         };
         float travelled=0;
         for(size_t i=0;i<normals.size();++i) {
-            Polygon quad{corner(i,-width),corner(i,width),corner(i+1,width),corner(i+1,-width)};
-            if(!line)patch(std::move(quad),kind);
+            Polygon quad{corner(i,lateral-width),corner(i,lateral+width),corner(i+1,lateral+width),corner(i+1,lateral-width)};
+            if(!line)patch(std::move(quad),kind,{-normals[i].z,normals[i].x},points[i],travelled);
             auto a=points[i],b=points[i+1];float length=distance(a,b);
             if(line&&length>7) {
                 auto p=[&](float t,float side){return offset({lerp(a.x,b.x,t/length),lerp(a.z,b.z,t/length)},normals[i].x,normals[i].z,side);};
@@ -287,14 +465,16 @@ struct Region {
         auto layer=road.surface==Surface::Asphalt?Layer::Asphalt:Layer::Gravel;
         // The narrow edge variation is a second area class. The visible mesh
         // partitions both into the DEM triangles, so junctions have one owner.
-        auto samples=gradeSamples(road.points);
+        auto line=roundedRoad(road.points);
+        auto samples=gradeSamples(line);
 
-        run(samples,road.halfWidth+.68f,Layer::Shoulder,false);
+        run(samples,road.halfWidth+(layer==Layer::Asphalt?.30f:.50f),Layer::Shoulder,false);
         run(samples,road.halfWidth,layer,false);
-        if(road.halfWidth>=4.f&&layer==Layer::Asphalt)run(road.points,road.halfWidth,Layer::Paint,true);
+        if(layer==Layer::Gravel)for(float side:{-.96f,.96f})run(samples,.35f,Layer::Rut,false,side);
+        if(road.halfWidth>=3.55f&&layer==Layer::Asphalt)run(line,road.halfWidth,Layer::Paint,true);
         for(auto p:{road.points.front(),road.points.back()}) {
             if(p.x==oldEdge&&p.z==140.f)continue;
-            disc(p,road.halfWidth+.68f,Layer::Shoulder);disc(p,road.halfWidth,layer);
+            disc(p,road.halfWidth+(layer==Layer::Asphalt?.30f:.50f),Layer::Shoulder);disc(p,road.halfWidth,layer);
         }
         roads.push_back(std::move(road));
     }
@@ -326,6 +506,27 @@ struct Region {
             }
         });
         return ok;
+    }
+    void bridge(const Road& road){
+        // The extracted way starts and ends at the surveyed abutments.
+        // Leave the entire shoulder clear and keep the vehicle barrier outside.
+        for(size_t i=1;i<road.points.size();++i){
+            auto a=road.points[i-1],b=road.points[i];float len=distance(a,b);
+            if(len<1.f)continue;
+            float dx=(b.x-a.x)/len,dz=(b.z-a.z)/len;
+            for(float side:{-1.f,1.f}){
+                float shift=side*(road.halfWidth+.68f);
+                RoadPoint p{a.x+shift*dz,a.z-shift*dx},q{b.x+shift*dz,b.z-shift*dx};
+                // Short connected solid sections follow the geometry even on a diagonal.
+                int count=int(std::ceil(len));
+                for(int n=0;n<count;++n){
+                    float t=(n+.5f)/count,x=lerp(p.x,q.x,t),z=lerp(p.z,q.z,t);
+                    float hx=.16f+std::abs(dx)*len/(2*count),hz=.16f+std::abs(dz)*len/(2*count);
+                    solid({x-hx,z-hz,x+hx,z+hz});
+                }
+                chunks[{chunkAt(.5f*(p.x+q.x)),chunkAt(.5f*(p.z+q.z))}].bridgeEdges.push_back({p,q,road.surface==Surface::Gravel});
+            }
+        }
     }
     void roadside(Gate at,bool tent) {
         const float radius=tent?5.8f:.85f;
@@ -365,6 +566,29 @@ struct Region {
             if(!out.gates.empty()&&std::hypot(b.x-out.gates.back().x,b.z-out.gates.back().z)<45)out.gates.pop_back();
             out.gates.push_back({b.x,b.z,heading(out.path[out.path.size()-2],b)});
             roadside(out.start,false);routes.push_back(std::move(out));
+        }
+    }
+    void riverMargins(){
+        unsigned seed=57791;
+        auto random=[&](){seed=1664525u*seed+1013904223u;return (seed>>8)/16777216.f;};
+        for(auto raw:mapStreams){
+            auto line=streamLine(raw);float width=channelWidth(raw),next=3+random()*11;
+            for(size_t i=1;i<line.size();++i){
+                auto a=line[i-1],b=line[i];float len=distance(a,b);
+                while(next<len){
+                    float t=next/len,side=random()<.5f?-1.f:1.f;bool reeds=random()<.56f;
+                    RoadPoint p{lerp(a.x,b.x,t),lerp(a.z,b.z,t)};
+                    float off=side*(width*channelScale(p)+(reeds?.8f:lerp(-.85f,.65f,random())));
+                    p.x+=off*(b.z-a.z)/len;p.z-=off*(b.x-a.x)/len;
+                    if(surface(p.x,p.z)==Surface::Grass&&std::max(std::abs(p.x),std::abs(p.z))>oldEdge+2){
+                        float radius=(reeds?.48f:.28f)+.53f*random();
+                        chunks[{chunkAt(p.x),chunkAt(p.z)}].bank.push_back({p.x,p.z,radius,6.28318f*random(),reeds});
+                        if(!reeds&&radius>.62f)solid({p.x-radius*.51f,p.z-radius*.45f,p.x+radius*.51f,p.z+radius*.45f});
+                    }
+                    next+=(width>4?5.f:19.f)+random()*(width>4?10.f:25.f);
+                }
+                next-=len;
+            }
         }
     }
     void forest() {
@@ -407,15 +631,19 @@ struct Region {
     }
     Region() {
         for(auto raw:mapRoads){
-            Road r{{},raw.gravel?Surface::Gravel:Surface::Asphalt,raw.halfCm*.01f};
+            Road r{{},raw.gravel?Surface::Gravel:Surface::Asphalt,roadWidth(raw)};
             for(unsigned j=0;j<raw.count;++j)r.points.push_back(decode(mapPoints[raw.offset+j]));
+            if(std::binary_search(std::begin(bridgeWays),std::end(bridgeWays),raw.osmWay))bridge(r);
             addRoad(std::move(r));
         }
         addRoad({{{252,140},{278,140},{302,149},decode(connectorEnd)},Surface::Asphalt,5.5f});
         for(auto w:mapStreams){
-            std::vector<RoadPoint> pts;
-            for(unsigned j=0;j<w.count;++j)pts.push_back(decode(waterPoints[w.offset+j]));
-            run(pts,w.widthDm*.1f,Layer::Water,false);
+            auto pts=streamLine(w);float width=channelWidth(w);
+            run(pts,width,Layer::Shore,false);run(pts,width,Layer::Water,false);
+            for(auto p:{pts.front(),pts.back()}){
+                float w=width*channelScale(p);
+                disc(p,w+.5f,Layer::Shore);disc(p,w,Layer::Water);
+            }
         }
         for(auto& [key,chunk]:chunks)std::stable_sort(chunk.patches.begin(),chunk.patches.end(),
             [&](size_t a,size_t b){return patches[a].kind<patches[b].kind;});
@@ -438,6 +666,7 @@ struct Region {
         chunks[{-1,-1}].props.push_back({-12,-12,0,true});
         for(float x:{-15.65f,-8.35f})for(float z:{-15.65f,-8.35f})solid({x-.12f,z-.12f,x+.12f,z+.12f});
         events();
+        riverMargins();
         forest();
     }
 };
@@ -451,16 +680,30 @@ const WorldBox& regionBounds(){return boundaries;}
 const std::vector<RegionBuilding>& regionBuildings(int cx,int cz){return region().chunk(cx,cz).buildings;}
 const std::vector<WorldBox>& regionColliders(int cx,int cz){return region().chunk(cx,cz).colliders;}
 Surface regionSurface(float x,float z){return region().surface(x,z);}
-float regionLandscapeHeight(float x,float z){return grades().height(x,z);}
+float regionLandscapeHeight(float x,float z){return landOrWater(x,z);}
+RegionWater regionWater(float x,float z){
+    if(std::max(std::abs(x),std::abs(z))<=oldEdge||x<demLeft||z<demBottom||x>=demRight||z>=demTop)return {};
+    auto h=hydro().sample(x,z);if(h.depth<=0)return {};
+    const auto& d=region();
+    for(auto id:d.chunk(chunkAt(x),chunkAt(z)).patches){
+        const auto& patch=d.patches[id];
+        if(!in(patch,x,z))continue;
+        if(patch.kind<=Layer::Shoulder)return {};
+        if(patch.kind==Layer::Water)return {h.depth,regionHeight(x,z),h.flowX,h.flowZ};
+    }
+    return {};
+}
 namespace {
 struct Finish {Material tile; Vec3 tint; float span;};
 Finish finish(Layer layer){
     switch(layer){
-    case Layer::Paint: return {Material::Concrete,rgb(0xf6e4ae),1};
-    case Layer::Asphalt: return {Material::Asphalt,rgb(0xf0f0ef),2.3f};
-    case Layer::Gravel: return {Material::Gravel,rgb(0xffefd7),2.5f};
-    case Layer::Shoulder: return {Material::Gravel,rgb(0xaa9b78),3};
-    case Layer::Water: return {Material::Steel,rgb(0x63939f),8};
+    case Layer::Paint: return {Material::Concrete,rgb(0xf0f0dc),.9f};
+    case Layer::Asphalt: return {Material::Asphalt,rgb(0xf7f5ef),1.25f};
+    case Layer::Rut: return {Material::Gravel,rgb(0xc5c3b3),1.1f};
+    case Layer::Gravel: return {Material::Gravel,rgb(0xdad7c3),1.15f};
+    case Layer::Shoulder: return {Material::Verge,rgb(0xcdbfa4),1.1f};
+    case Layer::Water: return {Material::Water,rgb(0xe4f0e9),5.2f};
+    case Layer::Shore: return {Material::Shingle,rgb(0xaaa79a),1.05f};
     }
     return {Material::Moor,rgb(0x97a16b),5};
 }
@@ -474,19 +717,34 @@ Cell cellAt(Cell c,float x,float z,int step){
 }
 struct PlanePair {
     Cell box;float sw,se,ne,nw;
-    explicit PlanePair(Cell c):box(c),sw(grades().height(c.l,c.b)),se(grades().height(c.r,c.b)),
-        ne(grades().height(c.r,c.t)),nw(grades().height(c.l,c.t)){}
+    explicit PlanePair(Cell c):box(c),sw(landOrWater(c.l,c.b)),se(landOrWater(c.r,c.b)),
+        ne(landOrWater(c.r,c.t)),nw(landOrWater(c.l,c.t)){}
     float height(float x,float z)const{
         double u=(double(x)-box.l)/(box.r-box.l),v=(double(z)-box.b)/(box.t-box.b);
         return float(v>u?sw+(nw-sw)*v+(ne-nw)*u:sw+(se-sw)*u+(ne-se)*v);
     }
 };
-void groundPolygon(WorldMesh& m,const PlanePair& plane,const Polygon& polygon,Finish f,bool grass){
+void groundPolygon(WorldMesh& m,const PlanePair& plane,const Polygon& polygon,Finish f,bool grass,const Patch* patch=nullptr){
     if(polygon.size()<3)return;
     const auto vertex=[&](P v){
         float x=float(v.x),z=float(v.z),y=plane.height(x,z);
         float shade=grass?(woods(x,z)?.78f:.94f)+.10f*std::sin(x*.004f+z*.007f)+.055f*std::cos(z*.011f):1.f;
-        return iron::WorldVertex{{x,y,z},f.tint*shade,x/f.span,z/f.span,3,float(f.tile)};
+        float u=x/f.span,vv=z/f.span;
+        Vec3 tint=f.tint;
+        if(patch&&(patch->axis.x!=0||patch->axis.z!=0)){
+            float dx=x-patch->origin.x,dz=z-patch->origin.z;
+            u=(dx*patch->axis.z-dz*patch->axis.x)/f.span;
+            vv=(patch->station+dx*patch->axis.x+dz*patch->axis.z)/f.span;
+        }
+        if(f.tile==Material::Water){
+            auto water=hydro().sample(x,z);
+            float deep=std::min(1.f,water.depth/2.f);
+            tint=(rgb(0x7d9282)*(1-deep)+rgb(0x497678)*deep)*
+                 (.97f+.025f*std::sin(x*.14f+z*.29f)+.02f*std::cos(z*.16f-x*.071f));
+            // An unbroken world-space field crosses adjacent river segments.
+            u=(x*.93f+z*.37f)/4.3f;vv=(-x*.37f+z*.93f)/3.7f;
+        }
+        return iron::WorldVertex{{x,y,z},tint*shade,u,vv,3,float(f.tile)};
     };
     auto a=vertex(polygon[0]),b=vertex(polygon[1]);
     for(size_t k=2;k<polygon.size();++k){
@@ -508,7 +766,7 @@ void drawCell(WorldMesh& mesh,const std::vector<const Patch*>& candidates,Cell c
             for(auto& piece:rest){
                 if(!paving::overlaps(paving::bounds(piece),patch->bounds)){outside.push_back(std::move(piece));continue;}
                 auto cut=paving::partition(piece,patch->points,outside);
-                groundPolygon(mesh,plane,cut,finish(patch->kind),false);
+                groundPolygon(mesh,plane,cut,finish(patch->kind),false,patch);
             }
             rest.swap(outside);
             if(rest.empty())break;
@@ -526,9 +784,9 @@ void groundCell(WorldMesh& mesh,const Region& d,const Chunk& chunk,float l,float
     std::vector<const Patch*> candidates;
     for(size_t id:chunk.patches)if(paving::overlaps(d.patches[id].bounds,{l,r,b,t}))candidates.push_back(&d.patches[id]);
     Cell c{l,b,r,t};
-    if(!grades().affects(l,b,r,t)){drawCell(mesh,candidates,c);return;}
+    if(!detailed(l,b,r,t)){drawCell(mesh,candidates,c);return;}
     subdivide(c,8,[&](Cell sub){
-        if(!grades().affects(sub.l,sub.b,sub.r,sub.t)){drawCell(mesh,candidates,sub);return;}
+        if(!detailed(sub.l,sub.b,sub.r,sub.t)){drawCell(mesh,candidates,sub);return;}
         subdivide(sub,4,[&](Cell fine){drawCell(mesh,candidates,fine);});
     });
 }
@@ -540,18 +798,102 @@ void face(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Material tile,Vec3 tint,float span=3
 void quad(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Vec3 d,Material tile,Vec3 tint,float span=3.f){
     face(m,a,b,c,tile,tint,span);face(m,a,c,d,tile,tint,span);
 }
-void conifer(WorldMesh& m,const Tree& tree){
-    float x=tree.x,z=tree.z,h=tree.height,y=regionHeight(x,z)-.2f;
-    constexpr int sides=4;
-    const float rotation=std::fmod(x*.27f+z*.54f,6.2831853f);
-    const float value=.93f+.13f*std::sin(rotation);
-    for(int i=0;i<sides;++i){
-        auto pos=[&](int side,float radius,float dy){float angle=rotation+side*6.2831853f/sides;return Vec3{x+radius*std::sin(angle),y+dy,z+radius*std::cos(angle)};};
-        quad(m,pos(i,.23f,0),pos(i+1,.23f,0),pos(i+1,.16f,h*.39f),pos(i,.16f,h*.39f),Material::Bark,rgb(0x826957));
-        for(int level=0;level<2;level++){
-            float base=level?.51f:.24f,tip=level?1.f:.82f,r=tree.radius*(level?.70f:1.f);
-            face(m,pos(i,r,base*h),pos(i+1,r,base*h),{x,y+tip*h,z},Material::Needles,rgb(level?0x739167:0x486958)*value);
+void riverMargin(WorldMesh& m,const BankFeature& bank){
+    float x=bank.x,z=bank.z,r=bank.r,y=regionHeight(x,z);
+    if(bank.reeds){
+        for(int i=0;i<8;++i){
+            float a=bank.spin+2.39f*i,dx=std::cos(a),dz=std::sin(a),offset=r*(i%3)*.16f;
+            Vec3 foot{x+dx*offset,y-.06f,z+dz*offset};
+            Vec3 wing{-dz*r*.065f,0,dx*r*.065f},tip=foot+Vec3{dx*r*.37f,r*(.66f+.18f*(i%3)),dz*r*.37f};
+            face(m,foot-wing,foot+wing,tip,Material::Leaves,rgb(i%2?0x84925c:0x9d9a64),1);
         }
+        return;
+    }
+    auto ring=[&](int i,float scale,float dy){
+        float a=bank.spin+i*1.256637f,rx=r*(.88f+.12f*std::sin(3*a));
+        return Vec3{x+std::sin(a)*scale*rx,y+dy*r,z+std::cos(a)*scale*rx*.75f};
+    };
+    for(int i=0;i<5;++i){
+        auto a=ring(i,1,-.12f),b=ring(i+1,1,-.12f),A=ring(i,.67f,.22f),B=ring(i+1,.67f,.22f);
+        quad(m,a,b,B,A,Material::Stone,rgb(0x8c9185),.72f);
+        face(m,A,B,{x+r*.08f,y+r*.40f,z},Material::Stone,rgb(0xa6a89b),.72f);
+    }
+}
+void bridgeParapet(WorldMesh& m,const BridgeEdge& edge){
+    auto a=edge.a,b=edge.b;float len=distance(a,b),nx=(b.z-a.z)/len,nz=(a.x-b.x)/len;
+    float ya=regionHeight(a.x,a.z),yb=regionHeight(b.x,b.z);
+    const auto point=[&](float t,float side,float up){
+        return Vec3{lerp(a.x,b.x,t)+nx*side,lerp(ya,yb,t)+up,lerp(a.z,b.z,t)+nz*side};
+    };
+    float thickness=edge.timber?.11f:.17f;float foot=edge.timber?.54f:.03f,top=.81f;
+    auto tile=edge.timber?Material::Bark:Material::Masonry;
+    auto tint=rgb(edge.timber?0x9d8a66:0xa9a7a0);
+    for(float side:{-thickness,thickness}){
+        auto A=point(0,side,foot),B=point(1,side,foot),C=point(1,side,top),D=point(0,side,top);
+        if(side<0)quad(m,A,B,C,D,tile,tint,1.35f);else quad(m,D,C,B,A,tile,tint,1.35f);
+    }
+    quad(m,point(0,-thickness,top),point(1,-thickness,top),point(1,thickness,top),point(0,thickness,top),tile,tint*1.08f,1.2f);
+    for(float t:{0.f,1.f}){
+        float w=t>0?thickness:-thickness;
+        quad(m,point(t,-w,foot),point(t,w,foot),point(t,w,top),point(t,-w,top),tile,tint,1.25f);
+    }
+    int posts=std::max(1,int(std::round(len/(edge.timber?2.4f:7.f))));
+    for(int i=0;i<=posts;++i){
+        float t=float(i)/posts,p=.105f/len;
+        for(float side:{-.20f,.20f}){
+            float along=side>0?-p:p;
+            quad(m,point(t-along,side,-.08f),point(t+along,side,-.08f),point(t+along,side,.88f),point(t-along,side,.88f),
+                 edge.timber?Material::Bark:Material::Concrete,tint*.94f,1.f);
+        }
+        quad(m,point(t+p,-.20f,.88f),point(t+p,.20f,.88f),point(t-p,.20f,.88f),point(t-p,-.20f,.88f),tile,tint,1.f);
+    }
+}
+void treeMesh(WorldMesh& m,const Tree& tree){
+    float x=tree.x,z=tree.z,h=tree.height,y=regionHeight(x,z)-.23f;
+    const float spin=std::fmod(x*.27f+z*.54f,6.2831853f);
+    const float seed=.5f+.5f*std::sin(x*3.3f+z*1.94f);
+    const bool deciduous=seed>(woods(x,z)?.85f:.38f);
+    auto point=[&](float angle,float radius,float dy){
+        return Vec3{x+radius*std::sin(angle),y+dy,z+radius*std::cos(angle)};
+    };
+    float clearTrunk=deciduous?.60f:.34f;
+    for(int i=0;i<5;++i){
+        float a=spin+i*1.256637f,b=a+1.256637f;
+        quad(m,point(a,.27f,0),point(b,.27f,0),point(b,.16f,h*clearTrunk),point(a,.16f,h*clearTrunk),
+             Material::Bark,rgb(deciduous?0x9d8f78:0x867b65),1.2f);
+    }
+    if(!deciduous){
+        // Alternate projecting boughs and recessed gaps around each whorl.
+        // Successive tiers face different directions and have drooping tips.
+        for(int level=0;level<3;++level){
+            float base=.19f+.19f*level,tip=.66f+.17f*level;
+            auto rim=[&](int i){
+                float a=spin+i*.785398f+level*.59f;
+                float branch=(i%2?.63f:1.f)*(.92f+.1f*std::sin(a*3+spin));
+                return point(a,tree.radius*branch*(1.f-.19f*level),h*(base+(i%2?.068f:0.f)));
+            };
+            for(int i=0;i<8;++i){
+                auto tint=rgb(level==0?0x456754:level==1?0x53785c:0x63805c)*(.90f+.14f*seed);
+                face(m,rim(i),rim(i+1),point(spin+.3f,h*.018f,h*tip),Material::Needles,tint,1.05f);
+            }
+        }
+        return;
+    }
+    // Rounded rowan/oak crowns use an irregular lower skirt and a narrower
+    // sunlit shoulder. A lateral crown shift breaks the plantation silhouette.
+    float broad=tree.radius*1.18f;
+    auto crown=[&](int i,bool upper){
+        float a=spin+i*1.047198f+(upper?.23f:0.f);
+        float r=broad*(upper?.74f:1.f)*(.88f+.13f*std::cos(3*a+spin));
+        auto p=point(a,r,h*((upper?.85f:.55f)+.05f*std::sin(3*a+spin)));
+        p.x+=.12f*broad*std::sin(spin);return p;
+    };
+    auto dark=rgb(seed>.87f?0x777e47:0x657947),light=rgb(seed>.87f?0xadb06a:0x91a05d);
+    for(int i=0;i<6;++i){
+        auto a=crown(i,false),b=crown(i+1,false),A=crown(i,true),B=crown(i+1,true);
+        face(m,point(spin,0,h*.38f),b,a,Material::Leaves,dark*.81f,1.15f);
+        quad(m,a,b,B,A,Material::Leaves,dark*(.91f+.08f*std::cos(i+spin)),1.15f);
+        face(m,A,B,point(spin,broad*.18f,h),Material::Leaves,light,1.15f);
     }
 }
 }
@@ -565,9 +907,9 @@ float regionHeight(float x,float z){
     if(hit.valid&&inside(hit.plane.box))return hit.plane.height(x,z);
     auto& r=relief();size_t i=Relief::cell(r.xs,x),j=Relief::cell(r.zs,z);
     Cell c{r.xs[i],r.zs[j],r.xs[i+1],r.zs[j+1]};
-    if(grades().affects(c.l,c.b,c.r,c.t)){
+    if(detailed(c.l,c.b,c.r,c.t)){
         c=cellAt(c,x,z,8);
-        if(grades().affects(c.l,c.b,c.r,c.t))c=cellAt(c,x,z,4);
+        if(detailed(c.l,c.b,c.r,c.t))c=cellAt(c,x,z,4);
     }
     hit.valid=true;hit.plane=PlanePair(c);return hit.plane.height(x,z);
 }
@@ -587,7 +929,9 @@ iron::WorldMesh regionGeometry(int cx,int cz,size_t& terrainVertices){
         }
     terrainVertices=out.size();
     for(const auto& building:c.buildings)appendVillageBuilding(out,building);
-    for(const auto& tree:c.trees)conifer(out,tree);
+    for(const auto& f:c.bank)riverMargin(out,f);
+    for(const auto& edge:c.bridgeEdges)bridgeParapet(out,edge);
+    for(const auto& tree:c.trees)treeMesh(out,tree);
     for(auto p:c.props){
         auto append=p.tent?appendServiceTent:appendRaceFlag;
         append(out,p.x,groundHeight(p.x,p.z),p.z,p.yaw);

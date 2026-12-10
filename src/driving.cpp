@@ -146,8 +146,85 @@ float engineForce(Car& car,const Setup& setup,const Gearbox& box,const EngineSpe
     return (power-drag)*.90f/tireRadius*(car.shiftTime>.045f?.21f:1.f);
 }
 
-template<class Sample>
-void tick(Car& car, const Controls& input, const Sample& sample, float dt, RoadCondition road) {
+struct ChassisPose { float x,y,z,yaw,pitch,roll; };
+struct Probe { float x,y,z; };
+Probe probe(const ChassisPose& pose,float side,float fore,float clearance) {
+    const float sn=std::sin(pose.yaw),cs=std::cos(pose.yaw);
+    return {pose.x+cs*side+sn*fore,pose.y+std::sin(pose.pitch)*fore+std::sin(pose.roll)*side+clearance,
+            pose.z-sn*side+cs*fore};
+}
+
+// Sweep the four wheel bump stops and the centre skid plate along the actual
+// chassis motion. Vertical travel cannot skip the heightfield even when the
+// body crosses the entire suspension travel in a single substep.
+template<class Height>
+void sweepTerrain(Car& car,const ChassisPose& start,float travel,const Height& solid,HeightSampler deck) {
+    const ChassisPose end{car.x,car.y,car.z,car.yaw,car.pitch,car.roll};
+    float earliest=2.f,contactX=0,contactZ=0,lift=0;
+    bool hitDeck=false;
+    for (const auto offset:std::array<std::pair<float,float>,5>{{
+            {-halfTrack,halfBase},{halfTrack,halfBase},{-halfTrack,-halfBase},{halfTrack,-halfBase},{0,0}}}) {
+        const float allowance=offset.second==0.f?.19f:travel+.035f;
+        const Probe a=probe(start,offset.first,offset.second,allowance),b=probe(end,offset.first,offset.second,allowance);
+        const float dx=b.x-a.x,dz=b.z-a.z,dy=b.y-a.y;
+        const int steps=std::max(1,int(std::ceil(std::hypot(dx,dz)/.4f)));
+        float previous=0;
+        for (int k=1;k<=steps;++k) {
+            float t=float(k)/steps;
+            const auto floor=[&](float f) {
+                const float x=a.x+dx*f,z=a.z+dz*f;
+                // Solid ground has no underside. A separate launch deck only
+                // catches a descending wheel that was high enough to land on top.
+                if (deck && dy<0) {
+                    const float top=deck(x,z);
+                    if (a.y>=top-.005f) return top;
+                }
+                return solid(x,z);
+            };
+            const auto gap=[&](float f){return a.y+dy*f-floor(f);};
+            const float distance=gap(t);
+            if (distance<-.001f) {
+                float lo=previous,hi=t;
+                for (int n=0;n<8;++n) { float mid=(lo+hi)*.5f; if (gap(mid)>0) lo=mid; else hi=mid; }
+                if (hi<earliest) {
+                    earliest=hi;contactX=a.x+dx*hi;contactZ=a.z+dz*hi;
+                    hitDeck=deck && floor(hi)>solid(contactX,contactZ)+.02f;
+                }
+                lift=std::max(lift,-gap(1.f));
+                break;
+            }
+            previous=t;
+        }
+    }
+    if (earliest>1.f) return;
+    const auto height=[&](float x,float z){return hitDeck?deck(x,z):solid(x,z);};
+    constexpr float spacing=.14f;
+    float nx=(height(contactX-spacing,contactZ)-height(contactX+spacing,contactZ))/(2*spacing);
+    float nz=(height(contactX,contactZ-spacing)-height(contactX,contactZ+spacing))/(2*spacing);
+    const float ny=1.f/std::sqrt(nx*nx+nz*nz+1.f);nx*=ny;nz*=ny;
+    const float closing=-(nx*car.vx+ny*car.verticalSpeed+nz*car.vz);
+    // A tall near-vertical bank is a side impact. Stop at first contact rather
+    // than popping the car onto the top of the cliff.
+    if (ny<.60f && nx*car.vx+nz*car.vz<-1.f) {
+        const float t=std::max(0.f,earliest-.01f);
+        car.x=std::lerp(start.x,end.x,t);car.z=std::lerp(start.z,end.z,t);
+        car.y=std::lerp(start.y,end.y,t);
+    } else {
+        car.y+=lift;
+    }
+    if (closing>0.f) {
+        car.vx+=nx*closing;car.vz+=nz*closing;car.verticalSpeed+=ny*closing;
+        if (closing>car.terrainImpact.speed) car.terrainImpact={closing,nx,nz};
+        car.landingSpeed=std::max(car.landingSpeed,closing);
+    }
+    car.airborne=false;
+}
+
+template<class Sample,class Height>
+void tick(Car& car, const Controls& input, const Sample& sample,const Height& solid,HeightSampler deck,float dt,RoadCondition road) {
+    const ChassisPose start{car.x,car.y,car.z,car.yaw,car.pitch,car.roll};
+    const bool wasAirborne=car.airborne;
+    bool belowWheel=false;
     const auto& spec=carSpec(car.modelIndex);
     const Setup setup = tunedChassis(car,spec);
     const float gas = std::clamp(input.throttle, 0.f, 1.f), brake = std::clamp(input.brake, 0.f, 1.f);
@@ -193,6 +270,7 @@ void tick(Car& car, const Controls& input, const Sample& sample, float dt, RoadC
         const float protrusion = patch.height - bodyHeight;
         // A wheel casts downward from its mount. A tall deck approached from below
         // presents a wall to the collision system, outside this suspension ray.
+        belowWheel|=protrusion>setup.bumpTravel+.48f;
         const float compress = protrusion > setup.bumpTravel + .48f ? 0.f : std::max(0.f, setup.sag + protrusion);
         const float surfaceRise = car.initialized ? std::clamp((patch.height-wheel.previousHeight)/dt, -18.f, 18.f) : 0.f;
         const float closing = surfaceRise - car.verticalSpeed - car.pitchRate*z - car.rollRate*x;
@@ -291,17 +369,20 @@ void tick(Car& car, const Controls& input, const Sample& sample, float dt, RoadC
     car.rollRate = std::clamp((car.rollRate + rollTorque/(setup.mass*.74f)*dt) / (1.f+1.8f*dt), -2.f,2.f);
     car.pitch = std::clamp(car.pitch + car.pitchRate*dt,-.83f,.83f);
     car.roll = std::clamp(car.roll + car.rollRate*dt,-.8f,.8f);
+    if (wasAirborne || car.airborne || belowWheel || car.x!=start.x || car.z!=start.z)
+        sweepTerrain(car,start,setup.bumpTravel,solid,deck);
     car.wheelspin += (driveSlip - car.wheelspin) * (1.f-std::exp(-8.f*dt));
 }
 
 // Physics callers normally use 120 Hz. Bound each spring step for slower fixed clocks.
-template<class Sample>
-void advance(Car& car, const Controls& controls, const Sample& sample, float dt, RoadCondition road) {
+template<class Sample,class Height>
+void advance(Car& car, const Controls& controls,const Sample& sample,const Height& solid,HeightSampler deck,float dt,RoadCondition road) {
+    car.terrainImpact={};
     if (dt <= 0.f || !std::isfinite(dt)) return;
     const int steps = std::max(1, static_cast<int>(std::ceil(std::min(dt, .25f)*120.f)));
     const float step = std::min(dt,.25f)/steps;
     float landing = 0.f;
-    for (int i=0; i<steps; ++i) { tick(car, controls, sample, step,road); landing = std::max(landing,car.landingSpeed); }
+    for (int i=0; i<steps; ++i) { tick(car, controls, sample,solid,deck,step,road); landing = std::max(landing,car.landingSpeed); }
     car.landingSpeed = landing;
 }
 }
@@ -350,8 +431,8 @@ float vehicleMass(RallySetup setup,int modelIndex) {
     return carSpec(modelIndex).massKg + (setupFor(setup).mass-tarmac.mass);
 }
 
-void drive(Car& car, const Controls& controls, HeightSampler height, SurfaceSampler surface, float dt, RoadCondition road) {
-    advance(car, controls, [&](float x,float z) { return Patch{height(x,z),surface(x,z)}; }, dt,road);
+void drive(Car& car, const Controls& controls, HeightSampler height, SurfaceSampler surface, float dt, RoadCondition road,HeightSampler solidTerrain) {
+    advance(car, controls, [&](float x,float z) { return Patch{height(x,z),surface(x,z)}; },solidTerrain?solidTerrain:height,solidTerrain && solidTerrain!=height?height:nullptr,dt,road);
 }
 
 void drive(Car& car, const Controls& controls, Surface uniform, float height, float dt, RoadCondition road) {
@@ -359,7 +440,8 @@ void drive(Car& car, const Controls& controls, Surface uniform, float height, fl
     const float speed = std::hypot(car.vx,car.vz);
     const float slope = speed > .5f && car.lastTravel > .004f ? std::clamp((height-car.previousHeight)/car.lastTravel,-.7f,.7f) : 0.f;
     const float x0=car.x, z0=car.z, dx=car.vx/std::max(speed,.5f), dz=car.vz/std::max(speed,.5f);
-    advance(car, controls, [&](float x,float z) { return Patch{height+slope*((x-x0)*dx+(z-z0)*dz),uniform}; }, dt,road);
+    const auto floor=[&](float x,float z){return height+slope*((x-x0)*dx+(z-z0)*dz);};
+    advance(car,controls,[&](float x,float z){return Patch{floor(x,z),uniform};},floor,nullptr,dt,road);
     car.previousHeight=height; car.lastTravel=std::hypot(car.x-x0,car.z-z0);
 }
 } // namespace fz

@@ -97,7 +97,9 @@ WorldRenderer::WorldRenderer(const iron::WorldMesh& scenery) {
 WorldRenderer::~WorldRenderer() {
     for(auto& [key,cell]:resident) {release(cell.legacy); release(cell.regional);}
     release(backdrop);
-    renderer.release(actors);
+    renderer.release(actors); renderer.release(mirrorGlass); renderer.release(instruments);
+    glDeleteFramebuffers(1,&mirrorFramebuffer); glDeleteTextures(1,&mirrorTexture);
+    glDeleteRenderbuffers(1,&mirrorDepth);
     renderer.release(sky); renderer.release(overlay);
     glDeleteTextures(1,&atlas);
 }
@@ -239,6 +241,9 @@ void WorldRenderer::update(Scene& scene,const Camera& cam,const Game& game,HudOp
     headlights.setSun({env.sunX,env.sunY,env.sunZ},env.daylight*(1.f-.8f*env.cloud),.74f+.10f*env.cloud);
     stream(actors,scene.build(cam,game,hud));
     movingRanges=scene.actorRanges();
+    reflectedVertices=scene.reflectedVertexCount();
+    stream(mirrorGlass,scene.mirrors()); stream(instruments,scene.dashboardInstruments());
+    if(mirrorGlass.count) {mirrorRig=cockpitMirrors(cam); if(!mirrorFramebuffer) openMirrors();}
     stream(sky,scene.sky());
     stream(overlay,scene.overlay());
     const float night=1.f-env.daylight;
@@ -284,8 +289,45 @@ void WorldRenderer::update(Scene& scene,const Camera& cam,const Game& game,HudOp
     headlights.setContacts(contacts,count);
     worldFrame.psxAtlas=atlas;
 }
-void WorldRenderer::draw(const avp::Matrix& projection,int width,int height) {
-    glViewport(0,0,width,height);
+void WorldRenderer::openMirrors() {
+    // All three mirror views share one small atlas and depth buffer. The
+    // headset renders each plate from the current eye before sampling the glass.
+    GLint previous{};
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&previous);
+    glGenTextures(1,&mirrorTexture); glBindTexture(GL_TEXTURE_2D,mirrorTexture);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,mirrorAtlasWidth,mirrorAtlasHeight,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glGenRenderbuffers(1,&mirrorDepth); glBindRenderbuffer(GL_RENDERBUFFER,mirrorDepth);
+    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,mirrorAtlasWidth,mirrorAtlasHeight);
+    glGenFramebuffers(1,&mirrorFramebuffer); glBindFramebuffer(GL_DRAW_FRAMEBUFFER,mirrorFramebuffer);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,mirrorTexture,0);
+    glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,mirrorDepth);
+    const bool ready=glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,previous);
+    if(!ready) throw std::runtime_error("Incomplete cockpit mirror framebuffer");
+}
+void WorldRenderer::drawMirrors(const avp::Matrix& projection) {
+    GLint displayTarget{};
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&displayTarget);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,mirrorFramebuffer);
+    glEnable(GL_SCISSOR_TEST);
+    const auto eye=projectionEye(projection,cameraEye);
+    Visibility view(projection);
+    for(const auto& m:mirrorRig) {
+        const auto across=m.right*m.halfWidth,up=m.up*m.halfHeight;
+        const iron::Vec3 extent{std::abs(across.x)+std::abs(up.x),std::abs(across.y)+std::abs(up.y),
+                                std::abs(across.z)+std::abs(up.z)};
+        if(!view.inFrustum({m.center-extent,m.center+extent})) continue;
+        glViewport(m.x,m.y,m.width,m.height); glScissor(m.x,m.y,m.width,m.height);
+        drawWorld(mirrorProjection(m,eye),true);
+    }
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,displayTarget);
+}
+void WorldRenderer::drawWorld(const avp::Matrix& projection,bool rearView) {
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
     glDepthMask(GL_TRUE);
@@ -302,7 +344,24 @@ void WorldRenderer::draw(const avp::Matrix& projection,int width,int height) {
     worldFrame.viewProjection=projection;
     std::vector<Headlights::Slice> terrain,moving;
     visible(projection,terrain,moving);
+    if(rearView) {
+        // Reflection rays leave the body. The bonnet, dash and windshield belong
+        // exclusively to the forward cabin, including when a mirror sees the driver.
+        for(auto& batch:moving) batch.count=std::min(batch.count,std::max(0,reflectedVertices-batch.first));
+    }
     headlights.draw(worldFrame,headlightStrength,terrain,moving);
+}
+void WorldRenderer::draw(const avp::Matrix& projection,int width,int height) {
+    if(mirrorGlass.count) drawMirrors(projection);
+    glViewport(0,0,width,height);
+    drawWorld(projection,false);
+    iron::MeshFrame unlit;
+    unlit.viewProjection=projection; unlit.psxAtlas=atlas;
+    if(mirrorGlass.count) {
+        unlit.atlas=mirrorTexture;
+        renderer.draw(mirrorGlass,unlit); renderer.draw(instruments,unlit);
+        unlit.atlas=0;
+    }
     // The geometric HUD and service preview retain their own internal depth.
     if(overlay.count) {
         glClear(GL_DEPTH_BUFFER_BIT);

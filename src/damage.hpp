@@ -6,6 +6,6 @@ namespace fz {
 struct Damage {
     int front{}, rear{}, left{}, right{};
     float integrity{1.f};
-    bool totalled{};
+    bool totalled{}, flooded{};
 };
 }

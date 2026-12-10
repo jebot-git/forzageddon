@@ -32,21 +32,24 @@ class Dashboard {
     static Face load(const std::filesystem::path&);
 public:
     explicit Dashboard(const std::filesystem::path&);
+    void appendEventSigns(iron::WorldMesh&,const Camera&,const Game&,bool touch) const;
     void append(iron::WorldMesh&,const Camera&,const Game&,HudOptions) const;
+    void appendInstruments(iron::WorldMesh&,const Camera&,const Game&) const;
 };
 class Scene {
     iron::WorldMesh vertices;
     std::vector<DrawRange> movingRanges;
     ActorModels models;
     Dashboard hud;
-    iron::WorldMesh skyMesh, overlayMesh, bonnet;
+    iron::WorldMesh skyMesh, overlayMesh, bonnet, mirrorGlass, instruments;
+    int cockpitStart{};
     struct BonnetKey {
         ModelKind body;
         RallySetup setup;
         VehicleTune tune;
         unsigned paint;
         int kit,front,left,right,rear;
-        bool totalled;
+        bool totalled,flooded;
         bool operator==(const BonnetKey&) const = default;
     };
     std::optional<BonnetKey> bonnetKey;
@@ -56,6 +59,9 @@ public:
     iron::WorldMesh environment() const { return staticWorld(); }
     const iron::WorldMesh& build(const Camera&, const Game&, HudOptions);
     const std::vector<DrawRange>& actorRanges() const { return movingRanges; }
+    int reflectedVertexCount() const { return cockpitStart; }
+    const iron::WorldMesh& mirrors() const { return mirrorGlass; }
+    const iron::WorldMesh& dashboardInstruments() const { return instruments; }
     const iron::WorldMesh& sky() const { return skyMesh; }
     const iron::WorldMesh& overlay() const { return overlayMesh; }
 };

@@ -419,35 +419,36 @@ class Quest {
             input.recenter|=buttons.recenter;
             input.restart|=buttons.restart;
             input.menu|=buttons.guide;
-            if(input.menu) help=!help;
-            game.garageButtons(help,input.car.handbrake,input.car.boost);
-            game.paddles(help,input.car.shiftDown||buttons.shiftDown,input.car.shiftUp||buttons.shiftUp);
-            input.car.shiftDown=input.car.shiftUp=false;
-            if(input.recenter) {
-                if(help) game.nextGaragePage();
-                else recenterRequested=true;
-            }
-            if(help) {
-                if(input.restart && game.garagePage==fz::Game::GaragePage::Map && fz::activateMapDestination(game)) help=false;
-                else game.service(input.cycle,input.recover,input.restart);
-            }
-            else {
-                if(input.cycle) game.nextEvent();
-                else if(input.restart) {
-                    auto action=game.interact();
-                    if(action==fz::SiteAction::Garage) help=true;
-                    else if(action==fz::SiteAction::None) game.start(game.mode);
+            if (!game.handleEventPanel(input.restart,input.menu || input.cycle || input.recover)) {
+                if(input.menu) help=!help;
+                game.garageButtons(help,input.car.handbrake,input.car.boost);
+                game.paddles(help,input.car.shiftDown||buttons.shiftDown,input.car.shiftUp||buttons.shiftUp);
+                input.car.shiftDown=input.car.shiftUp=false;
+                if(input.recenter) {
+                    if(help) game.nextGaragePage();
+                    else recenterRequested=true;
                 }
-                else if(input.recover) game.recover();
+                if(help) {
+                    if(input.restart && game.garagePage==fz::Game::GaragePage::Map && fz::activateMapDestination(game)) help=false;
+                    else game.service(input.cycle,input.recover,input.restart);
+                }
+                else {
+                    if(input.cycle) game.nextEvent();
+                    else if(input.restart) {
+                        auto action=game.interact();
+                        if(action==fz::SiteAction::Garage) help=true;
+                    }
+                    else if(input.recover) game.recover();
+                }
             }
         }
         constexpr double step=1./120.;
-        if(focused&&!help&&lastTime) {
+        if(focused&&!help&&!game.eventPanelOpen()&&lastTime) {
             remainder+=std::clamp(double(time-lastTime)*1.e-9,0.,.10);
             while(remainder>=step) { game.step(input.car,static_cast<float>(step)); remainder-=step; }
         } else remainder=0;
-        lastTime=focused&&!help?time:0;
-        audio.update(game,input.car,focused&&!help);
+        lastTime=focused&&!help&&!game.eventPanelOpen()?time:0;
+        audio.update(game,input.car,focused&&!help&&!game.eventPanelOpen());
     }
     bool project(XrTime time,std::array<XrCompositionLayerProjectionView,2>& layers) {
         XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};

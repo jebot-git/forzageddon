@@ -46,10 +46,11 @@ void tile(WorldMesh& m,size_t start,Material material,float span) {
         }
     }
 }
-void panel(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Vec3 d,Material material,Vec3 color={1,1,1}) {
+void panel(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Vec3 d,Material material,Vec3 color={1,1,1},bool reverse=false) {
     const auto vertex=[&](Vec3 p,float u,float v) {return iron::WorldVertex{p,color,u,v,3,float(material)};};
     auto A=vertex(a,.001f,.001f),B=vertex(b,.999f,.001f),C=vertex(c,.999f,.999f),D=vertex(d,.001f,.999f);
-    m.insert(m.end(),{A,B,C,A,C,D});
+    if(reverse)m.insert(m.end(),{A,C,B,A,D,C});
+    else m.insert(m.end(),{A,B,C,A,C,D});
 }
 // Clockwise around the ground plane viewed from above; outward-facing sides.
 void box(WorldMesh& m,float x,float y,float z,float w,float h,float d,Vec3 color) {
@@ -386,24 +387,25 @@ void workshop(WorldMesh& m,Building b) {
         for(float zz=z-d/2+1.6f;zz<z+d/2-3.1f;zz+=3.8f,++bay) {
             const float bottom=y+h*.52f,top=bottom+1.65f;
             Material glass=(bay+int(w))%4==0?Material::LitGlass:Material::Glass;
-            panel(m,{face,bottom,zz},{face,bottom,zz+2.7f},{face,top,zz+2.7f},{face,top,zz},glass);
+            panel(m,{face,bottom,zz},{face,bottom,zz+2.7f},{face,top,zz+2.7f},{face,top,zz},glass,{1,1,1},side>0);
         }
         const float zz=z+d*.15f;
-        panel(m,{face,y,zz},{face,y,zz+3.4f},{face,y+2.8f,zz+3.4f},{face,y+2.8f,zz},Material::Shutter,sill);
+        panel(m,{face,y,zz},{face,y,zz+3.4f},{face,y+2.8f,zz+3.4f},{face,y+2.8f,zz},Material::Shutter,sill,side>0);
     }
     const float face=z-d*.5f-.06f, left=x-w*.27f;
-    panel(m,{left,y,face},{left+4.55f,y,face},{left+4.55f,y+3.35f,face},{left,y+3.35f,face},Material::Shutter,sill);
+    panel(m,{left,y,face},{left+4.55f,y,face},{left+4.55f,y+3.35f,face},{left,y+3.35f,face},Material::Shutter,sill,true);
     const float door=x+w*.23f;
-    panel(m,{door,y,face},{door+1.35f,y,face},{door+1.35f,y+2.4f,face},{door,y+2.4f,face},Material::Door);
+    panel(m,{door,y,face},{door+1.35f,y,face},{door+1.35f,y+2.4f,face},{door,y+2.4f,face},Material::Door,{1,1,1},true);
     if(b.color==0xdb9474 || b.color==0x769a99 || b.color==0xc18975) {
         for(int i=0;i<4;i++) {
             float zz=z-d*.42f+i*d*.21f;
             float l=x-w*.39f,r=x+w*.39f,base=y+h+.11f,peak=base+1.15f;
             const auto skylight=m.size();
-            quad(m,{l,base,zz},{r,base,zz},{r,peak,zz+1},{l,peak,zz+1},rgb(0xa6c0b9));
+            quad(m,{l,base,zz},{l,peak,zz+1},{r,peak,zz+1},{r,base,zz},rgb(0xa6c0b9));
             tile(m,skylight,Material::Glass,2.1f);
-            quad(m,{l,peak,zz+1},{r,peak,zz+1},{r,base,zz+d*.18f},{l,base,zz+d*.18f},navy);
-            for(float xx:{l,r}) tri(m,{xx,base,zz},{xx,peak,zz+1},{xx,base,zz+d*.18f},navy);
+            quad(m,{l,peak,zz+1},{l,base,zz+d*.18f},{r,base,zz+d*.18f},{r,peak,zz+1},navy);
+            tri(m,{l,base,zz},{l,base,zz+d*.18f},{l,peak,zz+1},navy);
+            tri(m,{r,base,zz},{r,peak,zz+1},{r,base,zz+d*.18f},navy);
         }
     }
 }
@@ -596,7 +598,10 @@ const std::vector<Road>& roads() {
     return network;
 }
 float groundHeight(float x,float z) {
-    if(std::abs(x)>252.f||std::abs(z)>252.f)return regionHeight(x,z);
+    if(std::abs(x)>252.f||std::abs(z)>252.f){
+        auto water=regionWater(x,z);
+        return water.depth>0?water.surfaceY-water.depth:regionHeight(x,z);
+    }
     float x0=std::floor(x/grid)*grid,z0=std::floor(z/grid)*grid;
     float dx=(x-x0)/grid,dz=(z-z0)/grid;
     float a=elevation(x0,z0),b=elevation(x0,z0+grid);
@@ -905,7 +910,7 @@ void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,flo
             for(size_t j=0;j<count;++j) p=p+part.deltas[samples[j]][i];
             if(!part.wheel) p.y+=lift;
             Vec3 color=part.paint?colored(vertex.color,livery):vertex.color;
-            if(damage.totalled) {
+            if(damage.totalled && !damage.flooded) {
                 // Heat strips the paint on the upper body, leaving muted metal and sooted glass.
                 const float luminance=.30f*color.x+.53f*color.y+.17f*color.z;
                 const float ash=.065f+(.14f+.09f*std::clamp(p.y,0.f,1.f))*luminance;

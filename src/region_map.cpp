@@ -5,6 +5,7 @@ Vec3 color(PinKind kind) {
     switch (kind) {
     case PinKind::Circuit: return circuit;
     case PinKind::Rally: return rally;
+    case PinKind::Junction: return {.98f,.38f,.46f};
     case PinKind::Garage: return service;
     }
     return paper;
@@ -52,6 +53,10 @@ void relief(Canvas& c,const View& view) {
 void symbol(Canvas& c,Point p,PinKind kind,float size,float d) {
     Vec3 tint=color(kind);
     if (kind==PinKind::Garage) c.box(p.x-size,p.y-size,size*2,size*2,tint,d);
+    else if (kind==PinKind::Junction) {
+        c.line({p.x-size,p.y-size},{p.x+size,p.y+size},size*.85f,tint,d);
+        c.line({p.x-size,p.y+size},{p.x+size,p.y-size},size*.85f,tint,d);
+    }
     else if (kind==PinKind::Rally) c.tri({p.x,p.y-size-1},{p.x-size-1,p.y+size},{p.x+size+1,p.y+size},tint,d);
     else {
         c.tri({p.x,p.y-size-1},{p.x-size-1,p.y},{p.x,p.y+size+1},tint,d);

@@ -1,4 +1,5 @@
 #include "region_map.hpp"
+#include "cockpit.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -34,6 +35,38 @@ Dashboard::Face Dashboard::load(const std::filesystem::path& path) {
 }
 Dashboard::Dashboard(const std::filesystem::path& dir):normal(load(dir/"instrument.fzm")),display(load(dir/"display.fzm")){}
 
+void Dashboard::appendInstruments(iron::WorldMesh& mesh,const Camera& cam,const Game& g) const {
+    const auto reading=cockpitReadings(g.car);
+    // A solid, backlit trip computer bolted to the dashboard. Coordinates are
+    // chassis-relative metres, including depth separation for glass and print.
+    auto at=[&](float x,float y,float z){return cam.eye+cam.right*x+cam.up*y+cam.forward*z;};
+    auto box=[&](float x,float y,float w,float h,float z,Vec3 color) {
+        for(auto p:std::array<Point,6>{{{0,0},{w,0},{w,h},{0,0},{w,h},{0,h}}})
+            mesh.push_back({at(x+p.x,y+p.y,z),color});
+    };
+    auto text=[&](float x,float y,std::string_view value,float height,Vec3 col) {
+        const float k=height/700.f;
+        for(unsigned char ch:value) {
+            const auto& glyph=display[ch>=32 && ch<127?ch-32:0];
+            for(auto p:glyph.points) mesh.push_back({at(x+p[0]*k,y+p[1]*k,.681f),col});
+            x+=glyph.advance*k+.0005f;
+        }
+    };
+    constexpr Vec3 amber{1,.72f,.28f},silver{.60f,.70f,.68f};
+    box(.267f,-.330f,.295f,.161f,.696f,{.10f,.12f,.12f});
+    box(.273f,-.284f,.282f,.108f,.687f,{.018f,.026f,.027f});
+    text(.282f,-.209f,"KM/H",.014f,silver);
+    text(.282f,-.258f,std::to_string(reading.speedKmh),.039f,amber);
+    text(.390f,-.209f,"GEAR",.014f,silver);
+    text(.394f,-.257f,reading.gear,.039f,amber);
+    text(.465f,-.209f,"RPM",.014f,silver);
+    text(.462f,-.246f,std::to_string(reading.rpm),.020f,amber);
+    text(.463f,-.268f,isManual(g.car.tune)?"MAN":"AUTO",.010f,silver);
+    text(.282f,-.310f,"N2O",.012f,silver);
+    box(.332f,-.309f,.204f,.008f,.687f,{.19f,.22f,.21f});
+    if(g.nitro.charge>0) box(.332f,-.308f,.204f*std::clamp(g.nitro.charge,0.f,1.f),.006f,.683f,
+                              g.nitro.active?Vec3{.23f,.69f,1.f}:amber);
+}
 void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,HudOptions opt) const {
     Canvas c(mesh,cam);
     auto label=[&](float x,float baseline,std::string_view text,float height,Vec3 col,bool bold=false,float spacing=.45f) {
@@ -47,6 +80,35 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         return x;
     };
     c.stereo=opt.vr;
+    if (g.eventPanelOpen()) {
+        const int id=g.offeredRace()>=0?g.offeredRace():g.activeRaceSite();
+        const auto& site=raceSites().at(id);
+        const auto kind=mapPins().at(id).kind;
+        const Vec3 accent=cartography::color(kind);
+        const float width=std::min(c.w-32.f,460.f),x=(c.w-width)*.5f,y=222.f;
+        c.box(x,y,width,228,ink);
+        c.box(x,y,width,5,accent,.85f);
+        label(x+20,y+35,g.finished?"EVENT COMPLETE":g.confirmingLeave()?"LEAVE EVENT?":pinLabel(kind),14,accent,true);
+        label(x+20,y+78,site.name,std::min(29.f,(width-44)/(site.name.size()*.84f)),white,true);
+        std::string detail;
+        if (g.finished) detail=g.racing()?("Finish time  "+timeLabel(g.elapsed)):std::to_string(g.resultScore)+" points";
+        else if (g.confirmingLeave()) detail="Current event progress will be lost.";
+        else if (site.mode==Mode::Junction) detail="45 seconds   /   Score attack";
+        else {
+            const auto& gates=site.regionIndex>=0?regionRoutes()[site.regionIndex].gates:
+                              site.mode==Mode::Circuit?asphaltGates():gravelGates();
+            detail=std::to_string(gates.size())+" checkpoints";
+            if (site.regionIndex>=0) detail=mapDistance(regionRoutes()[site.regionIndex].length)+"   /   "+detail;
+        }
+        label(x+20,y+111,detail,16,white);
+        label(x+20,y+140,g.bodyName(),13,muted,true);
+        c.box(x+17,y+160,width-34,2,rail,.84f);
+        const std::string key=opt.touch?"R CLICK":"ENTER";
+        label(x+20,y+191,key+"   "+(g.finished || g.confirmingLeave()?"RETURN TO FREE DRIVE":"START SOLO"),14,accent,true);
+        if (!g.finished) label(x+20,y+214,opt.touch?"X   BACK":"ESC   BACK",11,muted);
+        return;
+    }
+    if (opt.vr && !opt.help) return;
     guidance.update({g.car.x,g.car.z},selectedPin(g));
     const std::string gear=std::string(isManual(g.car.tune)?"M ":"A ")+
         (g.car.gear<0?"R":g.car.gear==0?"N":std::to_string(g.car.gear));
@@ -115,8 +177,8 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
             guide(1,opt.touch?"TRIGGERS":"W / S","Throttle / brake");
             guide(2,opt.touch?"A / B":"SPACE / SHIFT","Handbrake / nitro");
             guide(3,opt.touch?"GRIPS":"Q / E","Shift down / up");
-            guide(4,opt.touch?"X / Y":"1 / 2 / 3 / F",opt.touch?"Change event / recover":"Circuit / rally / crash / roam");
-            guide(5,opt.touch?"RIGHT CLICK":"R / ENTER",opt.touch?"Use site / replay":"Recover / use site or replay");
+            guide(4,opt.touch?"X / Y":"1 / 2 / 3 / F",opt.touch?"Pin event or leave / recover":"Pin event / leave event");
+            guide(5,opt.touch?"RIGHT CLICK":"R / ENTER",opt.touch?"Enter nearby site":"Recover / enter nearby site");
             guide(6,opt.touch?"LEFT CLICK":"V / TAB",opt.touch?"Recenter while driving":"Cockpit / score breakdown");
             guide(7,opt.touch?"GRIPS":"Q / E","Set time / weather in guide");
             label(right,y+324,conditions,17,yellow,true);
@@ -156,7 +218,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         if (!roster) {
             const auto& d=g.car.damage;
             if(d.integrity<1.f)
-                label(right,y+369,d.totalled?"TOTAL LOSS":"BODY INTEGRITY   "+std::to_string(int(std::ceil(d.integrity*100)))+"%",11,orange,true);
+                label(right,y+369,d.flooded?"FLOODED":d.totalled?"TOTAL LOSS":"BODY INTEGRITY   "+std::to_string(int(std::ceil(d.integrity*100)))+"%",11,orange,true);
             float col=0;
             for (auto [name,level]:std::array<std::pair<const char*,int>,4>{{{"FRONT",d.front},{"REAR",d.rear},{"LEFT",d.left},{"RIGHT",d.right}}}) {
                 float px=right+col++*settingsWidth*.25f;
@@ -170,65 +232,12 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         return;
     }
     if (g.careerNoticeTime>0) {
-        const float x=c.w*.5f-125,y=opt.vr?382.f:38.f;
+        const float x=c.w*.5f-125,y=38.f;
         c.box(x,y,250,26,ink);
         label(x+9,y+19,g.careerNotice,14,yellow,true);
     }
     const auto prompt=g.sitePrompt();
-    if (opt.vr) {
-        const float x=c.w*.5f-218,y=430;
-        c.box(x,y,436,64,ink);
-        c.box(x,y,4,64,orange,.85f);
-        char speed[12];std::snprintf(speed,sizeof(speed),"%03d",int(std::round(3.6f*std::hypot(g.car.vx,g.car.vz))));
-        label(x+12,y+40,speed,29,white,true);
-        label(x+75,y+34,gear,13,yellow,true);
-        label(x+70,y+45,std::to_string(rpm),8,muted);
-        label(x+15,y+64,"NITRO",7,muted);
-        for (int i=0;i<10;++i) c.box(x+13+i*8.6f,y+49,6.6f,5,i+.5f<g.nitro.charge*10?orange:rail,.8f);
-        label(x+116,y+25,g.eventName(),15,white,true);
-        std::string info="X  SELECT EVENT";
-        if (const auto* pin=selectedPin(g)) {
-            const auto next=guidance.lookAhead({g.car.x,g.car.z},32.f);
-            const float bearing=std::remainder(std::atan2(next.x-g.car.x,next.z-g.car.z)-g.car.yaw,2*iron::pi);
-            const float distance=guidance.path().empty()?std::hypot(pin->point.x-g.car.x,pin->point.z-g.car.z):guidance.distance();
-            info=std::string("PIN  ")+(std::abs(bearing)>2.35f?"BACK":bearing>.4f?"RIGHT":bearing<-.4f?"LEFT":"AHEAD")
-                 +"  "+mapDistance(distance);
-        }
-        if (!prompt.empty()) info=(opt.touch?"R CLICK  ":"ENTER  ")+prompt;
-        if (g.racing() && g.target()) {
-            const Gate gate=*g.target();
-            const Vec3 delta{gate.x-g.car.x,0,gate.z-g.car.z};
-            const float across=delta.x*cam.right.x+delta.z*cam.right.z;
-            const float ahead=delta.x*cam.forward.x+delta.z*cam.forward.z;
-            const char* dir=ahead<0?"BACK":(across>6?"RIGHT":(across< -6?"LEFT":"AHEAD"));
-            info="G"+std::to_string(g.checkpoint+1)+"/"+std::to_string(g.gates().size())+"  "+dir+" "+std::to_string(int(iron::length(delta)))+"M";
-        } else if (g.mode==Mode::Junction) info=timeLabel(Game::junctionDuration-g.elapsed)+" LEFT";
-        if (g.car.damage.totalled) info=opt.touch?"TOTALLED   Y  RECOVER":"TOTALLED   R  RECOVER";
-        else if (g.finished) info=g.racing()?("FINISH "+timeLabel(g.elapsed)):("FINISH "+std::to_string(g.resultScore)+" PTS");
-        label(x+116,y+48,info,std::min(12.f,245.f/std::max(size_t(1),info.size())),yellow);
-        label(x+116,y+62,conditions,9,muted);
-        label(x+302,y+25,"MAYHEM",10,muted,false,1.3f);
-        label(x+302,y+50,std::to_string(g.mayhem.score.total()),21,white,true);
-        if (g.landingNotice>0 || g.car.airborne) {
-            c.box(x,y-26,105,24,ink);
-            label(x+8,y-8,jump,14,yellow,true);
-        }
-        chainGauge(x+186,y+66);
-        if (!nitroText.empty()) { c.box(x,y+66,180,22,panel); label(x+8,y+81,nitroText,11,yellow,true); }
-        if (g.racing() && !g.finished) {
-            c.box(x+302,y-23,134,21,panel);
-            label(x+309,y-7,timeLabel(g.elapsed),12,yellow,true);
-        }
-        if (g.mayhem.noticeTime>0) {
-            c.box(x+110,y-27,188,25,ink);
-            label(x+119,y-9,g.mayhem.latest,13,orange,true);
-        }
-        if (g.mode==Mode::Roam && g.worldTime < 10 && !opt.help) {
-            c.box(x+110,y-56,214,25,panel);
-            label(x+119,y-38,opt.touch?"MENU  SERVICE PARK":"G  SERVICE PARK",13,white);
-        }
-        return;
-    }
+
     const float left=22, top=20, right=c.w-22;
     c.box(left,top,221,42,ink);
     c.box(left,top,6,42,orange,.85f);
@@ -301,21 +310,12 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         }
         c.layer=1;
     }
-    if (g.finished) {
-        c.layer=.67f;
-        float x=c.w/2-147,y=112;
-        c.box(x,y,294,102,ink);
-        c.box(x,y,294,4,orange,.82f);
-        label(x+16,y+29,g.eventName(),16,muted,true);
-        label(x+16,y+62,g.racing()?timeLabel(g.elapsed):std::to_string(g.resultScore)+" PTS",28,white,true);
-        label(x+16,y+86,"BEST "+(g.racing()?timeLabel(g.best()):std::to_string(int(g.best()))),11,yellow);
-        label(x+186,y+86,"ENTER  REPLAY",11,white);
-    } else if (g.car.damage.totalled) {
+    if (g.car.damage.totalled) {
         float x=c.w/2-106;
         c.box(x,585,212,56,ink);
         c.box(x,585,4,56,orange,.85f);
-        label(x+14,611,"CAR TOTALLED",19,orange,true);
-        label(x+14,631,"R   RECOVER CAR",12,white,true);
+        label(x+14,611,g.submerged?"ENGINE FLOODED":"CAR TOTALLED",19,orange,true);
+        label(x+14,631,g.submerged?"RECOVERY IN "+std::to_string(int(std::ceil(g.waterRecoveryTime)))+" S":"R   RECOVER CAR",12,white,true);
     } else if (!prompt.empty()) {
         const float width=std::min(c.w-32,322.f),x=(c.w-width)*.5f;
         c.box(x,642,width,40,ink);
@@ -328,7 +328,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         label(x+59,664,"DRIVE",12,white);
         label(x+124,664,"SPACE",14,orange,true);
         label(x+177,664,"HANDBRAKE",12,white);
-        label(x+12,687,"1  CIRCUIT     2  RALLY     3  CRASH JUNCTION",12,muted);
+        label(x+12,687,"PIN EVENT    1 CIRCUIT    2 RALLY    3 CRASH",12,muted);
     }
 }
 }

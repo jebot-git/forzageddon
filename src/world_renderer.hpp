@@ -2,6 +2,7 @@
 
 #include "mesh_renderer.hpp"
 #include "headlights.hpp"
+#include "cockpit.hpp"
 #include "render.hpp"
 #include <future>
 #include <map>
@@ -30,6 +31,9 @@ private:
     void release(StaticMesh&);
     void upload(StaticMesh&,const ChunkGeometry&);
     void residentAt(const Camera&);
+    void openMirrors();
+    void drawMirrors(const avp::Matrix& projection);
+    void drawWorld(const avp::Matrix& projection,bool rearView);
     void visible(const avp::Matrix&,std::vector<Headlights::Slice>& terrain,std::vector<Headlights::Slice>& moving);
     void casters(std::vector<Headlights::Slice>& terrain,std::vector<Headlights::Slice>& moving) const;
     std::map<ChunkKey,ChunkGeometry> legacySource;
@@ -43,7 +47,10 @@ private:
     iron::MeshRenderer renderer;
     Headlights headlights;
     float headlightStrength{};
-    iron::MeshRenderer::GpuMesh actors,sky,overlay;
+    iron::MeshRenderer::GpuMesh actors,sky,overlay,mirrorGlass,instruments;
+    std::array<Mirror,3> mirrorRig{};
+    GLuint mirrorFramebuffer{},mirrorTexture{},mirrorDepth{};
+    int reflectedVertices{};
     iron::MeshFrame worldFrame;
     GLuint atlas{};
     int wetStep{-1},snowStep{-1};

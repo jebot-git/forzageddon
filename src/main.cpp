@@ -168,11 +168,9 @@ int play(const Options& opts) {
             bool focused=SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS;
             auto wheelInput=wheel->sample(focused);
             auto commands=wheel->commands();
-            auto start=[&](Mode mode) { game.start(mode);cameraYaw=game.car.yaw;hud.help=false; };
             auto interact=[&]() {
                 auto action=game.interact();
                 if (action==SiteAction::Garage) hud.help=true;
-                else if (action==SiteAction::None) start(game.mode);
                 cameraYaw=game.car.yaw;
             };
             bool quit=false;
@@ -181,6 +179,8 @@ int play(const Options& opts) {
                 if(event.type==SDL_QUIT || (event.type==SDL_WINDOWEVENT && event.window.event==SDL_WINDOWEVENT_CLOSE)) quit=true;
                 if(!focused || event.type!=SDL_KEYDOWN || event.key.repeat) continue;
                 if(event.key.keysym.sym==SDLK_w && (event.key.keysym.mod&KMOD_CTRL)) quit=true;
+                const auto key=event.key.keysym.scancode;
+                if (game.handleEventPanel(key==SDL_SCANCODE_RETURN,key==SDL_SCANCODE_ESCAPE || key==SDL_SCANCODE_F)) continue;
                 switch(event.key.keysym.scancode) {
                 case SDL_SCANCODE_ESCAPE: if (hud.help) hud.help=false; else quit=true; break;
                 case SDL_SCANCODE_H:
@@ -192,11 +192,11 @@ int play(const Options& opts) {
                 case SDL_SCANCODE_N: if (!hud.help) { game.nextEvent(); cameraYaw=game.car.yaw; } break;
                 case SDL_SCANCODE_V: seated=!seated; break;
                 case SDL_SCANCODE_TAB: if (hud.help) game.nextGaragePage(); else hud.showScores=!hud.showScores; break;
-                case SDL_SCANCODE_1: if (hud.help) game.service(true,false,false); else start(Mode::Circuit); break;
-                case SDL_SCANCODE_2: if (hud.help) game.service(false,true,false); else start(Mode::Rally); break;
-                case SDL_SCANCODE_3: if (hud.help) game.service(false,false,true); else start(Mode::Junction); break;
+                case SDL_SCANCODE_1: if (hud.help) game.service(true,false,false); else game.pinEvent(Mode::Circuit); break;
+                case SDL_SCANCODE_2: if (hud.help) game.service(false,true,false); else game.pinEvent(Mode::Rally); break;
+                case SDL_SCANCODE_3: if (hud.help) game.service(false,false,true); else game.pinEvent(Mode::Junction); break;
                 case SDL_SCANCODE_4: if (hud.help) game.browseCar(-1); break;
-                case SDL_SCANCODE_F: start(Mode::Roam); break;
+                case SDL_SCANCODE_F: if (!hud.help) game.requestLeave(); break;
                 case SDL_SCANCODE_RETURN:
                     if (!hud.help) interact();
                     else if (game.garagePage==Game::GaragePage::Map && activateMapDestination(game)) {
@@ -217,15 +217,17 @@ int play(const Options& opts) {
                 }
             }
             if (quit) break;
-            if (commands.guide) hud.help=!hud.help;
-            if (hud.help) {
-                if (commands.recenter) game.nextGaragePage();
-                if (game.garagePage==Game::GaragePage::Map && commands.restart && activateMapDestination(game)) {
-                    hud.help=false; cameraYaw=game.car.yaw;
-                } else game.service(commands.cycle,commands.recover,commands.restart);
-            } else if (commands.cycle) { game.nextEvent(); cameraYaw=game.car.yaw; }
-            else if (commands.restart) interact();
-            else if (commands.recover) { game.recover();cameraYaw=game.car.yaw; }
+            if (!game.handleEventPanel(commands.restart,commands.guide || commands.cycle || commands.recover)) {
+                if (commands.guide) hud.help=!hud.help;
+                if (hud.help) {
+                    if (commands.recenter) game.nextGaragePage();
+                    if (game.garagePage==Game::GaragePage::Map && commands.restart && activateMapDestination(game)) {
+                        hud.help=false; cameraYaw=game.car.yaw;
+                    } else game.service(commands.cycle,commands.recover,commands.restart);
+                } else if (commands.cycle) { game.nextEvent(); cameraYaw=game.car.yaw; }
+                else if (commands.restart) interact();
+                else if (commands.recover) { game.recover();cameraYaw=game.car.yaw; }
+            }
             controls.steer=float(keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT])-float(keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]);
             controls.throttle=keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP];
             controls.brake=keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN];
@@ -242,7 +244,7 @@ int play(const Options& opts) {
             controls.handbrake=game.worldTime<1.6f;
             controls.steer=game.worldTime>2.65f && game.worldTime<3.12f?.47f:0;
         }
-        if (!hud.help) {
+        if (!hud.help && !game.eventPanelOpen()) {
             accumulator+=delta;
             while (accumulator+1.e-8>=tick) {
                 game.step(controls,tick);
@@ -250,7 +252,7 @@ int play(const Options& opts) {
                 accumulator-=tick;
             }
         }
-        if (sound) sound->update(game,controls,!hud.help);
+        if (sound) sound->update(game,controls,!hud.help && !game.eventPanelOpen());
         const float aspect=float(std::max(width,1))/std::max(height,1);
         cam=seated?seatCamera(game):chaseCamera(game,cameraYaw,aspect);
         cam.aspect=aspect;

@@ -6,14 +6,14 @@ On desktop and in PCVR, connect a wheel that SDL2 exposes as a joystick. Release
 
 The default selects the first SDL wheel, then an unclassified joystick if necessary. Axis 0 steers, axis 1 accelerates and axis 2 brakes. Each pedal defaults to +32767 at rest and −32768 at full travel. Button 0 is the handbrake and button 1 is boost. Brake and throttle remain independent when the hardware provides separate axes.
 
-Use `cycle` to switch from free roam to a circuit, rally or crash junction. Each press starts the next event. `restart` starts the current event again. Navigation buttons trigger on press and can be used from the seated driving position.
+Use `cycle` to pin the next circuit, rally or crash junction in free roam. Drive to the sign, slow to a stop and press `restart` to view the event. Press it again to join. During a run, `cycle` opens the leave-event prompt. Navigation buttons trigger on press and can be used from the seated driving position.
 
 | Action | Profile key | Desktop button index | Standalone Android key code |
 | --- | --- | ---: | --- |
-| Next event | `cycle` | 2 | 99 (X) |
+| Pin next event / leave current event | `cycle` | 2 | 99 (X) |
 | Recover car | `recover` | 3 | 100 (Y) |
 | Recenter headset view | `recenter` | 4 | 102 (L1) |
-| Restart current event | `restart` | 5 | 103 (R1) |
+| Enter site / confirm | `restart` | 5 | 103 (R1) |
 | Toggle controls guide | `guide` | 6 | 108 (START) |
 
 Place `wheel.cfg` in the launch directory or set `FZ_WHEEL_CONFIG` to a file path. The file is read at startup. This example selects a wheel by a case-sensitive substring of its SDL name and enables logging. `trace=1` prints raw values for the first 16 axes and changes for the first 32 buttons. Move one control at a time to identify its index and resting endpoint.
@@ -68,4 +68,4 @@ Desktop input was exercised through an SDL virtual wheel, including simultaneous
 
 ## Shift paddles and workshop
 
-Map `shift_down` and `shift_up` to the left and right paddle button indices. SDL defaults to 7 and 8. Android defaults to the L2 and R2 button key codes (104 and 105). In manual mode each press shifts one gear. Selecting reverse requires a nearly stationary car. Neutral disconnects engine torque. In the service park the paddles change the selected part. The handbrake and nitro buttons move between parts, and the recenter button cycles the workshop, roster, guide and region map. On the map, use either paddle to select a waypoint. The restart button launches the selected race or travels to the selected garage. While driving, use the same button at a nearby race start or service point.
+Map `shift_down` and `shift_up` to the left and right paddle button indices. SDL defaults to 7 and 8. Android defaults to the L2 and R2 button key codes (104 and 105). In manual mode each press shifts one gear. Selecting reverse requires a nearly stationary car. Neutral disconnects engine torque. In the service park the paddles change the selected part. The handbrake and nitro buttons move between parts, and the recenter button cycles the workshop, roster, guide and region map. On the map, use either paddle to select a waypoint. The restart button pins the selected race or travels to the selected garage. At a race sign, press it to inspect the event and again to start solo.

@@ -15,6 +15,9 @@ void run(Car& car, Controls controls, int ticks, Surface surface = Surface::Asph
 
 float level(float,float) { return 0.f; }
 float jump(float,float z) { return z >= 0.f && z < 12.f ? z*.28f : 0.f; }
+float cliffFace(float,float z) { return z<0.f ? 0.f : 14.f; }
+float raisedDeck(float,float) { return 7.f; }
+float narrowBank(float,float z) { return z>0.f && z<.55f ? 3.f : 0.f; }
 float bank(float x,float) { return .16f*x; }
 float ditch(float x,float z) { return x < 0.f && z > 0.f ? -2.f : 0.f; }
 Surface tarmac(float,float) { return Surface::Asphalt; }
@@ -301,5 +304,35 @@ int main() {
     onTrack(falling,{.throttle=1.f,.steer=1.f,.boost=true},60); onTrack(freefall,{},60);
     check(falling.airborne && std::abs(falling.vz-freefall.vz)<.001f && std::abs(falling.yaw)<.001f,
           "airborne throttle and steering cannot accelerate the chassis");
+    Car plunge{.y=1.5f,.pitch=.19f,.roll=.23f,.verticalSpeed=-108.f};
+    float impact=0;
+    for (int i=0;i<60;++i) {
+        onTrack(plunge,{},1);
+        impact=std::max(impact,plunge.landingSpeed);
+        check(plunge.y>-.36f,"A hard tilted landing cannot pass through the floor between suspension samples");
+    }
+    check(impact>65.f && !plunge.airborne,"Swept landing reports the impact speed and retakes contact");
+    Car cliff{.z=-1.98f,.vz=95.f,.y=4.f};
+    onTrack(cliff,{},1,cliffFace);
+    check(cliff.z < -1.31f && cliff.y<4.2f && cliff.vz<4.f && cliff.terrainImpact.speed>80.f,
+          "Airborne wheels strike a cliff face before crossing its edge without teleporting to its top");
+    Car groundedCliff{.z=-1.98f,.vz=95.f};
+    onTrack(groundedCliff,{},1,cliffFace);
+    check(groundedCliff.z < -1.31f && groundedCliff.y<.3f && groundedCliff.vz<4.f,
+          "The same vertical face also stops grounded wheels before they enter the cliff");
+    Car ridge{.z=-1.55f,.vz=145.f,.y=1.4f};
+    onTrack(ridge,{},1,narrowBank);
+    check(ridge.z < -1.30f && ridge.vz<8.f,"A narrow roadside berm between tick endpoints catches a fast airborne car");
+    Car flying{.z=-1.55f,.vz=145.f,.y=5.f};
+    onTrack(flying,{},1,narrowBank);
+    check(flying.airborne && flying.vz>140.f && flying.terrainImpact.speed==0.f,"Clean clearance over the same bank remains ballistic");
+    Car belowDeck{.z=-1.98f,.vz=95.f,.y=4.f};
+    drive(belowDeck,{},cliffFace,tarmac,tick,{},level);
+    check(belowDeck.z>-1.30f && belowDeck.y<4.2f,"An elevated driving deck retains its separate side collision geometry");
+    Car deckLanding{.y=8.5f,.verticalSpeed=-108.f};
+    for (int i=0;i<70;++i) {
+        drive(deckLanding,{},raisedDeck,tarmac,tick,{},level);
+        check(deckLanding.y>6.70f,"Swept upper deck contact catches a downward crossing from above");
+    }
     return failures ? 1 : 0;
 }

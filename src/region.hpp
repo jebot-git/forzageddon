@@ -24,6 +24,9 @@ const WorldBox& regionBounds();
 const std::vector<RegionBuilding>& regionBuildings(int cx,int cz);
 const std::vector<WorldBox>& regionColliders(int cx,int cz);
 Surface regionSurface(float x,float z);
+struct RegionWater { float depth{}, surfaceY{}, flowX{}, flowZ{}; };
+// Dry ground and bridge decks return depth zero. Heights use world metres.
+RegionWater regionWater(float x,float z);
 float regionHeight(float x,float z);
 float regionLandscapeHeight(float x,float z);
 iron::WorldMesh regionGeometry(int cx,int cz);

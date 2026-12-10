@@ -21,7 +21,7 @@ namespace fz {
 namespace {
 using Clock = std::chrono::steady_clock;
 
-struct Mirror {
+struct SpectatorWindow {
     SDL_Window* window{};
     SDL_GLContext context{};
     bool video{};
@@ -41,7 +41,7 @@ struct Mirror {
         if (!context) throw std::runtime_error(SDL_GetError());
         SDL_GL_SetSwapInterval(0); // xrWaitFrame already paces the headset.
     }
-    ~Mirror() {
+    ~SpectatorWindow() {
         if (context) SDL_GL_DeleteContext(context);
         if (window) SDL_DestroyWindow(window);
         if (video) SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -61,7 +61,7 @@ int unavailable(bool strict, const std::string& reason) {
 }
 
 int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int frameLimit, const Environment& initialEnvironment, int route, int garage, bool startMap) {
-    Mirror mirror;
+    SpectatorWindow mirror;
     avp::XR headset;
     try {
         mirror.open();
@@ -94,7 +94,6 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
     int presented = 0;
     bool centerRequested = false;
     bool closing = false;
-    auto restart = [&](Mode m) { game.start(m); hud.help=false; accumulator=0; };
     auto mapAction=[&](bool pressed) {
         if (!pressed || game.garagePage!=Game::GaragePage::Map || !activateMapDestination(game)) return false;
         hud.help=false; accumulator=0; return true;
@@ -102,7 +101,6 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
     auto interact=[&]() {
         auto action=game.interact();
         if (action==SiteAction::Garage) hud.help=true;
-        else if (action==SiteAction::None) restart(game.mode);
     };
     while (!closing && (!frameLimit || presented < frameLimit)) {
         SDL_Event event;
@@ -110,6 +108,8 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
             if (event.type == SDL_QUIT || (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE))
                 closing = true;
             if (event.type != SDL_KEYDOWN || event.key.repeat) continue;
+            const auto key=event.key.keysym.scancode;
+            if (game.handleEventPanel(key==SDL_SCANCODE_RETURN,key==SDL_SCANCODE_ESCAPE || key==SDL_SCANCODE_F)) continue;
             switch (event.key.keysym.scancode) {
             case SDL_SCANCODE_ESCAPE: if (hud.help) hud.help=false; else closing=true; break;
             case SDL_SCANCODE_G:
@@ -131,10 +131,10 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
             case SDL_SCANCODE_LEFT: if (hud.help) game.adjustTune(-1); break;
             case SDL_SCANCODE_C: centerRequested=true; break;
             case SDL_SCANCODE_4: if (hud.help) game.browseCar(-1); break;
-            case SDL_SCANCODE_1: if (hud.help) game.service(true,false,false); else restart(Mode::Circuit); break;
-            case SDL_SCANCODE_2: if (hud.help) game.service(false,true,false); else restart(Mode::Rally); break;
-            case SDL_SCANCODE_3: if (hud.help) game.service(false,false,true); else restart(Mode::Junction); break;
-            case SDL_SCANCODE_F: restart(Mode::Roam); break;
+            case SDL_SCANCODE_1: if (hud.help) game.service(true,false,false); else game.pinEvent(Mode::Circuit); break;
+            case SDL_SCANCODE_2: if (hud.help) game.service(false,true,false); else game.pinEvent(Mode::Rally); break;
+            case SDL_SCANCODE_3: if (hud.help) game.service(false,false,true); else game.pinEvent(Mode::Junction); break;
+            case SDL_SCANCODE_F: if (!hud.help) game.requestLeave(); break;
             case SDL_SCANCODE_RETURN: if (hud.help) mapAction(true); else interact(); break;
             case SDL_SCANCODE_R: if (!hud.help) game.recover(); break;
             default: break;
@@ -156,14 +156,16 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         const auto timing = headset.frameTiming();
         const bool active = headset.focused() && tracking.headValid;
         if (active) {
-            if (tracking.menu && !previous.menu) hud.help=!hud.help;
             bool cycle=tracking.facePrimary[0] && !previous.facePrimary[0];
             bool recover=tracking.faceSecondary[0] && !previous.faceSecondary[0];
             bool replay=tracking.inventory && !previous.inventory;
-            if (hud.help) { if (!mapAction(replay)) game.service(cycle,recover,replay); }
-            else if (cycle) game.nextEvent();
-            else if (replay) interact();
-            else if (recover) game.recover();
+            if (!game.handleEventPanel(replay,(tracking.menu && !previous.menu) || cycle || recover)) {
+                if (tracking.menu && !previous.menu) hud.help=!hud.help;
+                if (hud.help) { if (!mapAction(replay)) game.service(cycle,recover,replay); }
+                else if (cycle) game.nextEvent();
+                else if (replay) interact();
+                else if (recover) game.recover();
+            }
             if (tracking.recenter && !previous.recenter) {
                 if (hud.help) game.nextGaragePage();
                 else centerRequested=true;
@@ -189,11 +191,13 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         }
         input = mergeControls(input,wheel.sample(active));
         const auto buttons = wheel.commands();
-        if (buttons.guide) hud.help=!hud.help;
-        if (hud.help) { if (!mapAction(buttons.restart)) game.service(buttons.cycle,buttons.recover,buttons.restart); }
-        else if (buttons.cycle) game.nextEvent();
-        else if (buttons.restart) interact();
-        else if (buttons.recover) game.recover();
+        if (!game.handleEventPanel(buttons.restart,buttons.guide || buttons.cycle || buttons.recover)) {
+            if (buttons.guide) hud.help=!hud.help;
+            if (hud.help) { if (!mapAction(buttons.restart)) game.service(buttons.cycle,buttons.recover,buttons.restart); }
+            else if (buttons.cycle) game.nextEvent();
+            else if (buttons.restart) interact();
+            else if (buttons.recover) game.recover();
+        }
         game.garageButtons(active && hud.help,input.handbrake,input.boost);
         if (active) game.paddles(hud.help,buttons.shiftDown||(tracking.squeezeHeld[0]&&!previous.squeezeHeld[0]),
                                           buttons.shiftUp||(tracking.squeezeHeld[1]&&!previous.squeezeHeld[1]));
@@ -203,7 +207,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         }
         int crashes=game.mayhem.score.crashes;
         bool wasTotalled=game.car.damage.totalled;
-        if (active && !hud.help && lastDisplayTime) {
+        if (active && !hud.help && !game.eventPanelOpen() && lastDisplayTime) {
             accumulator += std::clamp(double(timing.predictedDisplayTime-lastDisplayTime)*1.e-9,0.,.125);
             while (accumulator >= tick) {
                 game.step(input,float(tick));
@@ -216,7 +220,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         lastDisplayTime=timing.predictedDisplayTime;
         if (!wasTotalled && game.car.damage.totalled) headset.haptic(.7f,120);
         else if (game.mayhem.score.crashes > crashes) headset.haptic(.4f,65);
-        bool driving = active && !hud.help;
+        bool driving = active && !hud.help && !game.eventPanelOpen();
         audio.update(game,input,driving);
         const auto cockpit=seatCamera(game);
         if (tracking.headValid) geometry.update(scene,cockpit,game,hud);

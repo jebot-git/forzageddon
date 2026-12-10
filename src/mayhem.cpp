@@ -300,6 +300,9 @@ void Mayhem::burst(EffectKind kind, float x, float z, float vx, float vz, int co
             p.r = .58f + random()*.37f; p.g = .018f; p.b = .065f;
             p.size *= 1.55f;
             break;
+        case EffectKind::Spray:
+            p.r=.53f;p.g=.83f;p.b=.90f;p.size*=1.6f;
+            break;
         case EffectKind::Splat:
             p.r = .44f; p.g = .012f; p.b = .049f;
             p.y = .045f; p.vx = p.vy = p.vz = 0;
@@ -461,10 +464,46 @@ void Mayhem::tireBlood(const Car& car,float oldX,float oldZ,float dt,GroundSampl
     }
 }
 
+void Mayhem::terrainCrash(Car& car,float closing,float nx,float nz) {
+    if (car.damage.totalled || wallCooldown>0.f || closing<11.f) return;
+    const bool cliff=std::hypot(nx,nz)>.8f;
+    const Body chassis=body(car,car.x,car.z,playerMass);
+    V2 toward{-nx,-nz};
+    if (std::hypot(nx,nz)<.12f) {
+        toward=std::abs(car.pitch)>=std::abs(car.roll)
+            ? chassis.front*(car.pitch>0?-1.f:1.f) : chassis.right*(car.roll>0?-1.f:1.f);
+    }
+    dent(chassis,toward,(closing-6.f)*1.65f);
+    terrainLoss=car.damage.integrity<=0.f;
+    ++score.terrainCrashes;
+    crash(car.x,car.z,closing,cliff?"CLIFF IMPACT":"HARD LANDING");
+    wallCooldown=.8f;
+}
+
+void Mayhem::waterSplash(const Car& car,float depth,float impactSpeed) {
+    const size_t count=std::clamp(int(7.f+impactSpeed*.6f),7,36);
+    if (effects.size()+count>particleLimit) effects.erase(effects.begin(),effects.begin()+(effects.size()+count-particleLimit));
+    const auto first=effects.size();
+    burst(EffectKind::Spray,car.x,car.z,car.vx,car.vz,int(count));
+    for (size_t i=first;i<effects.size();++i) {
+        auto& p=effects[i];
+        p.y=depth+.04f;
+        p.vy+=std::min(5.f,impactSpeed*.17f);
+        p.vx*=1.6f; p.vz*=1.6f;
+    }
+}
+
+void Mayhem::flood(Car& car) {
+    if (car.damage.totalled) return;
+    car.damage.integrity=0; car.damage.totalled=car.damage.flooded=true;
+    ++score.riverWrecks; ++score.crashes;
+    latest="RIVER WRECK"; noticeTime=2.2f;
+}
+
 void Mayhem::resetVehicleEffects() {
     tires={};
     burnoutClock=smokeClock=wallCooldown=0.f;
-    burning=false;
+    burning=terrainLoss=false;
 }
 
 bool Mayhem::wall(Car& car, float oldX, float oldZ, float minX, float minZ, float maxX, float maxZ) {
@@ -580,8 +619,9 @@ void Mayhem::resolveExplosions(Car& car,GroundSampler ground,std::span<const Wor
         }
     }
     // A secondary smashed crate must not hide the total-loss result this tick.
-    if(playerLost) { latest="CAR TOTALLED"; noticeTime=2.2f; }
+    if(playerLost) { latest=terrainLoss?"CLIFF WRECK":"CAR TOTALLED"; noticeTime=2.2f; }
     else if(trafficBonus) announce("TRAFFIC TOTALLED",trafficBonus);
+    terrainLoss=false;
     // Preserve all physical impulses even if a custom district detonates many
     // vehicles together. Rendering needs at most the most recent 32 fireballs.
     if (explosions.size()>32) explosions.erase(explosions.begin(),explosions.end()-32);

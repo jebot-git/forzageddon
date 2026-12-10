@@ -64,6 +64,26 @@ Pigment texel(Material material,int x,int y,float wet,float snow) {
         const float furrow=grain(x/2,(y+x%3)/8,62);
         return {white*(.65f+.29f*furrow+.10f*fleck)};
     }
+    case Material::Water: {
+        float u=x/28.f,v=y/28.f;
+        float warp=billow(u,v,3,179);
+        float glint=billow(u+.15f*warp,2*v,6,36);
+        float pool=billow(2*u,v+.07f*warp,3,71);
+        float shimmer=std::max(0.f,glint-.64f)*(.20f+.26f*pool);
+        return {white*(.87f+.075f*pool+.045f*glint+shimmer)};
+    }
+    case Material::Shingle: case Material::Verge: {
+        const float cobble=grain(x/2,(y+(x/3)%2)/2,219);
+        Vec3 sand=material==Material::Shingle?Vec3{.63f,.66f,.62f}:Vec3{.51f,.51f,.43f};
+        float stones=.93f+.13f*fleck+.16f*(cobble-.5f)+(noise>.93f?.07f:0.f);
+        return {blend(sand*stones,sand*.71f,wet*.65f)};
+    }
+    case Material::Leaves: {
+        float leaf=billow(x/28.f,y/28.f,7,92);
+        return {white*(.80f+.21f*leaf+.065f*fleck)};
+    }
+    case Material::Canvas:
+        return {white*(.95f+.025f*((x+y)%2)+.020f*fleck)};
     case Material::Needles: {
         const float cluster=grain(x/3,(y+x%4)/3,7);
         return {white*(.71f+.25f*cluster+.11f*fleck)};
@@ -104,11 +124,11 @@ Pigment texel(Material material,int x,int y,float wet,float snow) {
         auto broad=[&](int dx,int dy){return grain((x/4+dx)%7,(y/4+dy)%7,18);};
         float grains=(1-fy)*((1-fx)*broad(0,0)+fx*broad(1,0))+fy*((1-fx)*broad(0,1)+fx*broad(1,1));
         if(gravel) grains=.6f*grains+.4f*grain(x/2,y/2,20);
-        Vec3 base=asphalt?Vec3{.30f,.315f,.33f}:gravel?Vec3{.74f,.60f,.44f}:Vec3{.72f,.73f,.57f};
-        float detail=asphalt?.10f:gravel?.25f:.19f;
+        Vec3 base=asphalt?Vec3{.32f,.326f,.33f}:gravel?Vec3{.68f,.64f,.55f}:Vec3{.72f,.73f,.57f};
+        float detail=asphalt?.085f:gravel?.145f:.11f;
         base=base*(.88f+.19f*grains+detail*fleck);
-        if(asphalt && y==(2+x/5+(x>19?1:0)) && x>4 && x<25) base=base*.80f;
-        if(gravel && noise>.92f) base=base*1.17f;
+        if(asphalt)base=base*(.985f+.035f*billow(x/28.f,y/28.f,6,9));
+        if(gravel && noise>.94f) base=base*1.08f;
         base=blend(base,base*.67f+Vec3{.01f,.02f,.034f},wet);
         if(asphalt && wet>.1f) base=base+Vec3{.035f,.060f,.076f}*(wet*grains);
         float coverage=std::clamp(snow*(1.12f+.40f*grains)-(.20f+.15f*noise),0.f,.97f);

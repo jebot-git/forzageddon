@@ -33,6 +33,8 @@ int main() {
     require(activateMapDestination(game) && game.mode==Mode::Roam && !selectedPin(game),"garage travel clears pin");
     require(std::hypot(game.car.x-remote.point.x,game.car.z-remote.point.z)<.1f,"travel reaches selected garage");
     selectMapDestination(game,1);
-    require(activateMapDestination(game) && game.racing(),"map can start the selected race");
+    require(activateMapDestination(game) && selectedPin(game)==&pins.front() && game.mode==Mode::Roam &&
+            game.car.x==remote.point.x && game.car.z==remote.point.z,
+            "Selecting a race sets navigation and leaves the driver at the local garage");
     std::cout << pins.size() << " destinations reachable by the navigation graph\n";
 }

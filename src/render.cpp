@@ -1,4 +1,5 @@
 #include "render.hpp"
+#include "cockpit.hpp"
 #include "region.hpp"
 #include "atmosphere.hpp"
 #include "crash_effects.hpp"
@@ -239,8 +240,8 @@ void cockpit(iron::WorldMesh& mesh,const Game& g) {
         const float a=-2.20f+4.40f*std::clamp(value,0.f,1.f);
         triangle(mesh,at(a-1.6f,.004f,-.009f),at(a+1.6f,.004f,-.009f),at(a,radius*.72f,-.009f),{1,.33f,.08f});
     };
-    dial(-.069f,.068f,g.car.rpm/8500.f);
-    dial(.068f,.061f,std::hypot(g.car.vx,g.car.vz)*3.6f/220.f);
+    dial(-.069f,.068f,g.car.rpm/10000.f);
+    dial(.068f,.061f,std::hypot(g.car.vx,g.car.vz)*3.6f/300.f);
     for (float x:{.39f,.55f,.91f}) {
         quad(mesh,point(x-.066f,-.378f,.656f),point(x+.066f,-.378f,.656f),
              point(x+.066f,-.329f,.662f),point(x-.066f,-.329f,.662f),dash*.27f);
@@ -289,7 +290,7 @@ Scene::Scene(const std::filesystem::path& assets):models(assets),hud(assets/"typ
 }
 void Scene::appendBonnet(const Game& g) {
     const auto& d=g.car.damage;
-    const BonnetKey key{g.body,g.car.setup,g.car.tune,g.paint,g.bodyKit,d.front,d.left,d.right,d.rear,d.totalled};
+    const BonnetKey key{g.body,g.car.setup,g.car.tune,g.paint,g.bodyKit,d.front,d.left,d.right,d.rear,d.totalled,d.flooded};
     if (!bonnetKey || *bonnetKey!=key) {
         iron::WorldMesh shell;
         models.appendCar(shell,g.body,{},0,0,0,g.paintColor(),g.car.setup,d,0,std::array<float,4>{},g.car.tune,g.bodyKit);
@@ -336,9 +337,10 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
         movingRanges.push_back({int(first),int(verts.size()),drawBounds(verts)});
         first=vertices.size();
     };
-    overlayMesh.clear();
+    overlayMesh.clear(); mirrorGlass.clear(); instruments.clear();
     buildSky(skyMesh,cam,g.environment);
     addPrecipitation(vertices,cam,g);
+    hud.appendEventSigns(vertices,cam,g,options.touch);
     roadMarks(vertices,g.mayhem);
     for (const Gib& piece:g.mayhem.gibs) models.appendGib(vertices,piece);
     if (const auto* gate=g.target()) beacon(vertices,*gate,g.mode==Mode::Rally?5.5f:7.5f,g.worldTime);
@@ -378,7 +380,13 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
     if (g.ghostAt(g.elapsed,ghost) && std::hypot(ghost.x-g.car.x,ghost.z-g.car.z)>2.7f)
         models.appendCar(vertices,ghost.body,{ghost.x,ghost.y,ghost.z},ghost.yaw,ghost.pitch,ghost.roll,
                          {.32f,.84f,1},ghost.setup,ghost.damage,0,std::array<float,4>{},ghost.tune,ghost.bodyKit);
-    if (options.vr) { appendBonnet(g); cockpit(vertices,g); }
+    finishRange();
+    cockpitStart=int(vertices.size());
+    if (options.vr) {
+        appendBonnet(g); cockpit(vertices,g);
+        appendMirrorGeometry(vertices,mirrorGlass,cockpitMirrors(cam));
+        hud.appendInstruments(instruments,cam,g);
+    }
     else models.appendCar(vertices,g.body,{g.car.x,g.car.y,g.car.z},g.car.yaw,g.car.pitch,g.car.roll,g.paintColor(),g.car.setup,g.car.damage,g.car.steeringAngle,
                           g.car.wheelAngles(),g.car.tune,g.bodyKit);
     if (!options.vr && g.nitro.active) exhaustFlame(vertices,g);

@@ -206,10 +206,11 @@ void verifyRegionalGameplay() {
     Game g;
     const auto& sites=raceSites();
     const auto& routes=regionRoutes();
-    require(sites.size()==2+routes.size(),"Legacy courses and every regional course appear in the event catalogue");
+    require(sites.size()==3+routes.size(),"Legacy courses and every regional course appear in the event catalogue");
     int circuitCount=0,rallyCount=0;
     for (size_t id=2;id<sites.size();++id) {
         const auto& site=sites[id];
+        if (site.mode==Mode::Junction) continue;
         const auto& authored=routes.at(site.regionIndex);
         g.start(site.mode,site.routeIndex);
         require(g.activeRaceSite()==int(id) && g.routeIndex()==site.routeIndex && &g.gates()==&authored.gates &&
@@ -230,6 +231,12 @@ void verifyRegionalGameplay() {
         finish(g);
         const float best=g.best();
         require(g.finished && best>0,"Complete regional event through the live checkpoint transitions");
+        auto finishPose=g.car;
+        auto points=g.career.points;
+        g.step({},tick);
+        require(g.eventPanelOpen() && g.handleEventPanel(true,false) && g.mode==Mode::Roam &&
+                g.car.x==finishPose.x && g.car.z==finishPose.z && g.career.points==points,
+                "The finish card banks the result once and returns the driver to the finish location");
         site.mode==Mode::Circuit?++circuitCount:++rallyCount;
         g.start(site.mode);
         GhostSample ghost;
@@ -252,7 +259,11 @@ void verifyRegionalGameplay() {
         require(g.interact()==SiteAction::None,"Passing a physical site at road speed cannot activate it");
         g.car.vz=0;
         require(g.nearbyRaceSite()==int(i) && g.sitePrompt().find(s.name)!=std::string::npos &&
-                g.interact()==SiteAction::Race && g.activeRaceSite()==int(i),
+                g.interact()==SiteAction::Preview && g.offeredRace()==int(i) && g.mode==Mode::Roam,
+                "A stopped driver can inspect a site before committing");
+        require(g.handleEventPanel(false,true) && !g.eventPanelOpen() && g.mode==Mode::Roam,
+                "Dismissing an event card stays in free drive");
+        require(g.interact()==SiteAction::Preview && g.interact()==SiteAction::Race && g.activeRaceSite()==int(i),
                 "A parked driver can start the named race from its physical marker");
     }
     const auto& garages=regionGarages();
@@ -281,9 +292,21 @@ void verifyRegionalGameplay() {
             g.nearbyGarage()==int(garages.size())-1,
             "Map travel starts free drive parked at the chosen service point and keeps the career");
     g.start(Mode::Roam);
-    for (size_t i=0;i<sites.size();++i) { g.nextEvent(); require(g.activeRaceSite()==int(i),"Event cycle reaches each course"); }
-    g.nextEvent(); require(g.mode==Mode::Junction,"Event cycle includes Crash Junction");
-    g.nextEvent(); require(g.mode==Mode::Roam,"Event cycle returns to free drive");
+    for (size_t i=0;i<sites.size();++i) {
+        g.nextEvent();
+        require(g.mapSelection==int(i) && g.mode==Mode::Roam && g.car.x==remote.x && g.car.z==remote.z,
+                "Cycling destinations in free drive sets the pin without moving the car");
+    }
+    g.pinEvent(Mode::Rally);
+    require(sites[g.mapSelection].mode==Mode::Rally,"The discipline shortcut pins a rally");
+    g.start(Mode::Junction);
+    g.car.x+=5;
+    float parked=g.car.x;
+    g.nextEvent();
+    require(g.confirmingLeave() && g.handleEventPanel(false,true) && g.mode==Mode::Junction,"Cancel leaving an event");
+    g.requestLeave();
+    require(g.handleEventPanel(true,false) && g.mode==Mode::Roam && g.car.x==parked,"Leaving an event resumes on site");
+
 }
 
 void verifyCourse(const std::vector<Gate>& gates, Surface surface) {

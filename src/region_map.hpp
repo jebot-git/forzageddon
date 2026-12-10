@@ -102,14 +102,14 @@ void drawRegionMap(Canvas& c,const Game& g,const MapGuidance& guidance,bool touc
         label(panelX,top+350,"to pin it while driving.",11,muted);
     }
     float lx=x+18;
-    for (auto k:{PinKind::Circuit,PinKind::Rally,PinKind::Garage}) {
+    for (auto k:{PinKind::Circuit,PinKind::Rally,PinKind::Junction,PinKind::Garage}) {
         symbol(c,{lx+4,top+496},k,4,.72f);
         lx=label(lx+15,top+500,pinLabel(k),10,paper,true)+14;
     }
     if (selected) {
         const bool garage=selected->kind==PinKind::Garage;
         label(panelX,top+458,touch?"RIGHT CLICK":"ENTER",10,pin,true);
-        label(panelX,top+479,garage?"Travel to garage":"Start this race",14,paper,true);
+        label(panelX,top+479,garage?(g.mode==Mode::Roam?"Travel to garage":"Finish event to travel"):"Set waypoint",14,paper,true);
     }
     label(x+16,top+537,touch?"A / B   Select waypoint     MENU   Drive":"UP / DOWN   Select waypoint     B / ESC   Drive",12,paper,true);
     label(x+16,top+557,"(c) OpenStreetMap contributors  /  ODbL 1.0  /  openstreetmap.org/copyright",9,muted);

@@ -125,6 +125,8 @@ def build():
         roads.append('{%d,%d,%d,%d,%d}'%(len(points),len(ids),round(w*100),gravel,wid))
         points.extend(pair(coords[i]) for i in ids)
     table('RawPoint','mapPoints',points);table('RawRoad','mapRoads',roads)
+    bridges=sorted(wid for wid,ids,tags in data['ways'] if tags.get('bridge')=='yes' and tags.get('highway') in ROAD_CLASS)
+    table('uint64_t','bridgeWays',[str(wid) for wid in bridges])
     # Pin starts to stable OSM topology; traverse the shortest alternative
     # asphalt arc back to the same start, or a connected gravel-only itinerary.
     events=[]
