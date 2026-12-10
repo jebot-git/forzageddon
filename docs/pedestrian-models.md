@@ -18,7 +18,9 @@ The converter reads the original indexed meshes, skin weights and skeletons. It 
 | `marshal.md3` | 1,912 from 24,858 | 2 walking frames |
 | `spectator.md3` | 1,912 from 27,068 | 2 walking frames |
 
-The shared debris setting uses the marshal’s six-piece set for either pedestrian. In character mode, the ochre jacket stays with the marshal and the teal coat and twin-tail hair stay with the spectator. The setting takes effect on the next impact.
+Each collision selects the six-piece set cut from the struck model. The spectator retains her teal coat and twin-tail hair, and the marshal retains his ochre jacket.
+
+![In-game collision captures of the spectator (top) and marshal (bottom), before impact and a quarter second later](pedestrian-impacts.jpg)
 
 | Body region | Marshal mesh | Spectator mesh |
 | --- | --- | --- |

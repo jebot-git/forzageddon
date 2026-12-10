@@ -119,14 +119,9 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         } else {
             label(x+16,y+322,opt.touch?"Y   SETUP":"2   SETUP",10,orange,true);
             label(x+110,y+322,g.setupName(),14,white,true);
-            if (g.garagePage==Game::GaragePage::Guide) {
-                label(x+16,y+348,opt.touch?"R CLICK   GIBS":"3   GIBS",10,orange,true);
-                label(x+111,y+348,g.sharedGibs?"SHARED":"PER CHARACTER",13,white,true);
-            } else {
-                label(x+16,y+348,opt.touch?"R CLICK   PAINT":"3   PAINT",10,orange,true);
-                c.box(x+111,y+336,12,12,g.paintColor(),.74f);
-                label(x+131,y+348,g.paintName(),13,white,true);
-            }
+            label(x+16,y+348,opt.touch?"R CLICK   PAINT":"3   PAINT",10,orange,true);
+            c.box(x+111,y+336,12,12,g.paintColor(),.74f);
+            label(x+131,y+348,g.paintName(),13,white,true);
             const auto part=g.partLock();
             label(x+16,y+380,part.empty()?"CAREER SCORE":"PART LOCKED",11,part.empty()?muted:orange,true);
             label(x+16,y+400,part.empty()?std::to_string(g.career.points):part,14,white,true);
@@ -149,9 +144,6 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
             guide(7,opt.touch?"GRIPS":"Q / E","Set time / weather in guide");
             label(right,y+324,conditions,17,yellow,true);
             label(right,y+350,"Rain and snow change tire grip.",12,muted);
-            if (locked) label(right,y+380,std::string(opt.touch?"R CLICK":"3")+"   GIBS   "+
-                              (g.sharedGibs?"SHARED":"PER CHARACTER"),12,white,true);
-
         } else if (roster) {
             label(right,y+40,"ROSTER",24,white,true);
             label(right+126,y+39,std::to_string(g.unlockedCars())+" / 16 OWNED",12,yellow,true);

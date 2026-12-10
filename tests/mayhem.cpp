@@ -119,7 +119,6 @@ void verifyWitnessesAndBodies() {
     float heads[2]{};
     for (int i=0;i<2;++i) {
         Mayhem body;
-        body.sharedGibs=false;
         body.add(ActorKind::Pedestrian,0,4,0,4,0).pedestrian=static_cast<PedestrianStyle>(i);
         strike(body,{});
         require(body.gibs.size()==6,"Six independent pieces for each pedestrian source");
@@ -132,14 +131,6 @@ void verifyWitnessesAndBodies() {
         require(right==2,"Right arm and leg use their own geometry");
     }
     require(heads[0]>heads[1]+.05f,"Spawn centres come from each original body");
-    Mayhem shared;
-    require(shared.sharedGibs,"Shared base debris is the default");
-    shared.add(ActorKind::Pedestrian,0,4,0,4,0).pedestrian=PedestrianStyle::Spectator;
-    strike(shared,{});
-    require(shared.gibs.size()==6 && shared.gibs[0].y==heads[0] &&
-            std::all_of(shared.gibs.begin(),shared.gibs.end(),[](const Gib& p){return p.pedestrian==PedestrianStyle::Marshal;}),
-            "Shared debris uses the same base mesh and physical bounds for both actors");
-
     Mayhem remote;
     Car car; car.vz=26;
     remote.add(ActorKind::Traffic,0,6,0,6,0);
@@ -150,6 +141,9 @@ void verifyWitnessesAndBodies() {
     trajectory(car,remote,110);
     require(remote.score.kills==1 && remote.actors[2].panicTime>0,
             "A pedestrian witnesses a death caused by a remote moving wreck");
+    require(remote.gibs.size()==6 &&
+            std::all_of(remote.gibs.begin(),remote.gibs.end(),[](const Gib& p){return p.pedestrian==PedestrianStyle::Spectator;}),
+            "A wreck hitting a spectator produces the spectator's six pieces");
 }
 
 void verifyRoadside() {

@@ -67,7 +67,6 @@ public:
     ModelKind body=ModelKind::Car;
     unsigned paint{};
     Mayhem mayhem;
-    bool sharedGibs{true};
     Mode mode = Mode::Roam;
     Nitro nitro;
     float elapsed{}, worldTime{}, crashFlash{};

@@ -167,7 +167,6 @@ void Game::step(Controls input, float dt) {
         mayhem.wall(car,x,z,-outer,-outer,outer,-lim);
         mayhem.wall(car,x,z,-outer,lim,outer,outer);
     }
-    mayhem.sharedGibs=sharedGibs;
     mayhem.step(car,x,z,dt,groundHeight,colliders());
     const int chainBefore=nitro.chain;
     nitro.update(car,mayhem,x,z,dt,mayhem.score.takedowns-previous.takedowns,

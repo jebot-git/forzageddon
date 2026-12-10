@@ -848,6 +848,19 @@ void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,flo
         }
     }
 }
+void ActorModels::appendGib(WorldMesh& out,const Gib& piece) const {
+    // Columns follow GibKind. Right limbs are separate source cuts on both bodies.
+    constexpr std::array marshal{ModelKind::GibHead,ModelKind::GibTorso,ModelKind::GibArm,ModelKind::GibLeg};
+    constexpr std::array spectator{ModelKind::SpectatorHead,ModelKind::SpectatorTorso,ModelKind::SpectatorArm,ModelKind::SpectatorLeg};
+    const bool female=piece.pedestrian==PedestrianStyle::Spectator;
+    auto model=(female?spectator:marshal).at(size_t(piece.kind));
+    if (piece.rightSide && piece.kind==GibKind::Arm)
+        model=female?ModelKind::SpectatorRightArm:ModelKind::GibRightArm;
+    if (piece.rightSide && piece.kind==GibKind::Leg)
+        model=female?ModelKind::SpectatorRightLeg:ModelKind::GibRightLeg;
+    append(out,model,{piece.x,piece.y,piece.z},piece.yaw,piece.pitch,piece.roll);
+}
+
 void ActorModels::append(WorldMesh& out,ModelKind kind,Vec3 pos,float yaw,float pitch,
                          float roll,Vec3 tint,float frame) const {
     if(isCar(kind)) {

@@ -54,13 +54,24 @@ int main() {
         loaded.browseCar(13);
         require(loaded.catalog==15 && loaded.browsingLocked() && loaded.car.modelIndex==2,"Inspecting a locked car preserves driven chassis");
         loaded.garagePage=Game::GaragePage::Guide;
-        loaded.service(false,false,true);
         loaded.paddles(true,true,false);
         loaded.paddles(true,false,true);
         require(loaded.environment.weather==Weather::Rain && loaded.environment.hour==18,"Paused guide changes weather and time");
-        Game preferences;
-        preferences.useGarageFile(path);
-        require(!preferences.sharedGibs,"Driver debris preference survives relaunch");
+        // The v0.4.0 default was persisted at the end of an otherwise valid FZ2 save.
+        std::ofstream(path,std::ios::app)<<"SHARED_GIBS 1\n";
+        Game upgraded;
+        upgraded.useGarageFile(path);
+        require(upgraded.car.modelIndex==2 && upgraded.career.circuits==1,"Upgrade retains chassis and career");
+        upgraded.start(Mode::Roam);
+        upgraded.mayhem={};
+        upgraded.mayhem.add(ActorKind::Pedestrian,60,60,60,60,0);
+        upgraded.mayhem.add(ActorKind::Pedestrian,0,4,0,4,0);
+        upgraded.car.x=upgraded.car.z=upgraded.car.yaw=0;
+        upgraded.car.vz=20.f;
+        for(int i=0;i<60 && upgraded.mayhem.gibs.empty();++i) upgraded.step({},1.f/120);
+        require(upgraded.mayhem.gibs.size()==6,"Legacy save reaches a live spectator impact");
+        for(const auto& part:upgraded.mayhem.gibs)
+            require(part.pedestrian==PedestrianStyle::Spectator,"Legacy shared setting cannot override the struck spectator");
         std::ofstream(path,std::ios::trunc)<<"FZ1 1\n2 1 1 2";
         Game truncated;
         truncated.useGarageFile(path);

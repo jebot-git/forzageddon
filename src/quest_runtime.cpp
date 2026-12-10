@@ -304,7 +304,7 @@ class Quest {
         create.next=&androidInfo;
         std::snprintf(create.applicationInfo.applicationName,XR_MAX_APPLICATION_NAME_SIZE,"Forzageddon");
         std::snprintf(create.applicationInfo.engineName,XR_MAX_ENGINE_NAME_SIZE,"XR64");
-        create.applicationInfo.applicationVersion=4;
+        create.applicationInfo.applicationVersion=5;
         create.applicationInfo.engineVersion=1;
         create.applicationInfo.apiVersion=XR_MAKE_VERSION(1,0,0);
         create.enabledExtensionCount=2;

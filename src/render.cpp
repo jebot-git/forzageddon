@@ -151,22 +151,6 @@ void roadMarks(iron::WorldMesh& mesh,const Mayhem& mayhem) {
     }
 }
 
-void showGibs(iron::WorldMesh& mesh,const ActorModels& models,const Mayhem& mayhem) {
-    for (const Gib& g:mayhem.gibs) {
-        const bool spectator=g.pedestrian==PedestrianStyle::Spectator;
-        ModelKind model=spectator?ModelKind::SpectatorTorso:ModelKind::GibTorso;
-        switch (g.kind) {
-        case GibKind::Head: model=spectator?ModelKind::SpectatorHead:ModelKind::GibHead; break;
-        case GibKind::Arm: model=spectator?(g.rightSide?ModelKind::SpectatorRightArm:ModelKind::SpectatorArm)
-                                          :(g.rightSide?ModelKind::GibRightArm:ModelKind::GibArm); break;
-        case GibKind::Leg: model=spectator?(g.rightSide?ModelKind::SpectatorRightLeg:ModelKind::SpectatorLeg)
-                                          :(g.rightSide?ModelKind::GibRightLeg:ModelKind::GibLeg); break;
-        case GibKind::Torso: break;
-        }
-        models.append(mesh,model,{g.x,g.y,g.z},g.yaw,g.pitch,g.roll);
-    }
-}
-
 void glassMarks(iron::WorldMesh& m,const Game& g) {
     const auto cam=seatCamera(g);
     auto pane=[&](float x,float y) {
@@ -359,7 +343,7 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
     buildSky(skyMesh,cam,g.environment);
     addPrecipitation(vertices,cam,g);
     roadMarks(vertices,g.mayhem);
-    showGibs(vertices,models,g.mayhem);
+    for (const Gib& piece:g.mayhem.gibs) models.appendGib(vertices,piece);
     if (const auto* gate=g.target()) beacon(vertices,*gate,g.mode==Mode::Rally?5.5f:7.5f,g.worldTime);
     for (size_t i=0;i<g.mayhem.actors.size();++i) {
         const auto& actor=g.mayhem.actors[i];

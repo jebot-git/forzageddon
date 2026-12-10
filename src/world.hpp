@@ -10,6 +10,7 @@
 namespace fz {
 inline constexpr float worldLimit = 245.f;
 struct Actor;
+struct Gib;
 class Mayhem;
 void populateRoadside(Mayhem&);
 void appendRoadside(iron::WorldMesh&,const Actor&);
@@ -47,6 +48,7 @@ public:
     void append(iron::WorldMesh&, ModelKind, iron::Vec3 pos, float yaw,
                 float pitch = 0, float roll = 0, iron::Vec3 tint = {1,1,1},
                 float pose = 0) const;
+    void appendGib(iron::WorldMesh&, const Gib&) const;
     void appendCar(iron::WorldMesh&, ModelKind body, iron::Vec3 pos, float yaw,
                    float pitch, float roll, iron::Vec3 livery, RallySetup, const Damage&,
                    float wheelSteer = 0, float wheelSpin = 0) const;

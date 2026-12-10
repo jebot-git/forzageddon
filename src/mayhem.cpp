@@ -378,7 +378,7 @@ void Mayhem::runover(Actor& target,float vx,float vz,float speed,GroundSampler g
     auto part=[&](GibKind kind,bool rightSide) {
         if (gibs.size()>=96) gibs.erase(gibs.begin());
         Gib p{};
-        p.kind=kind; p.pedestrian=sharedGibs?PedestrianStyle::Marshal:target.pedestrian; p.rightSide=rightSide;
+        p.kind=kind; p.pedestrian=target.pedestrian; p.rightSide=rightSide;
         const auto& bounds=shape(p);
         p.x=target.x+right.x*bounds.x+forward.x*bounds.z;
         p.y=floor+bounds.y;

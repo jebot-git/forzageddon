@@ -1,4 +1,4 @@
-#include "world.hpp"
+#include "game.hpp"
 #include "md3.hpp"
 
 #include <algorithm>
@@ -171,6 +171,66 @@ void verifyWheelTubs(const vesper::md3::Model& model) {
     }
 }
 
+std::map<std::string,size_t> materialTriangles(const std::filesystem::path& file) {
+    std::map<std::string,size_t> counts;
+    vesper::md3::Model model(file);
+    for(const auto& surface:model.surfaces()) counts[surface.name]+=surface.triangles.size();
+    return counts;
+}
+
+void verifyPedestrianImpact(const ActorModels& models,const std::filesystem::path& dir,PedestrianStyle style) {
+    struct Expected { GibKind part; bool right; const char* suffix; ModelKind marshal,spectator; };
+    constexpr std::array<Expected,6> expected{{
+        {GibKind::Head,false,"head",ModelKind::GibHead,ModelKind::SpectatorHead},
+        {GibKind::Torso,false,"torso",ModelKind::GibTorso,ModelKind::SpectatorTorso},
+        {GibKind::Arm,false,"arm",ModelKind::GibArm,ModelKind::SpectatorArm},
+        {GibKind::Arm,true,"right_arm",ModelKind::GibRightArm,ModelKind::SpectatorRightArm},
+        {GibKind::Leg,false,"leg",ModelKind::GibLeg,ModelKind::SpectatorLeg},
+        {GibKind::Leg,true,"right_leg",ModelKind::GibRightLeg,ModelKind::SpectatorRightLeg}
+    }};
+
+    // Strike a normally populated pedestrian through the live Game::step path.
+    Game game;
+    const auto victim=std::find_if(game.mayhem.actors.begin(),game.mayhem.actors.end(),
+        [style](const Actor& a){return a.kind==ActorKind::Pedestrian && a.pedestrian==style;});
+    require(victim!=game.mayhem.actors.end(),"District includes the source pedestrian");
+    game.car.x=victim->x; game.car.z=victim->z-4.f; game.car.yaw=0;
+    game.car.y=driveHeight(game.car.x,game.car.z); game.car.vz=18.f;
+    for(int tick=0;tick<45 && victim->active;++tick) game.step({},1.f/120.f);
+    require(!victim->active && game.mayhem.score.kills==1 && game.mayhem.gibs.size()==6,
+            "One populated pedestrian hit releases six pieces");
+
+    const bool female=style==PedestrianStyle::Spectator;
+    const char* hair=female?"umber":"slate";
+    const char* garment=female?"coat":"jacket";
+    const std::string prefix=female?"spectator_gib_":"gib_";
+    const auto intact=materialTriangles(dir/(female?"spectator.md3":"marshal.md3"));
+    std::map<std::string,size_t> assembled;
+    for(const auto& part:expected) {
+        const auto piece=std::find_if(game.mayhem.gibs.begin(),game.mayhem.gibs.end(),[&](const Gib& g){
+            return g.kind==part.part && g.rightSide==part.right;
+        });
+        require(piece!=game.mayhem.gibs.end() && piece->pedestrian==style,"Impact retains each source and side");
+        const auto kind=female?part.spectator:part.marshal;
+        const auto filename=prefix+part.suffix+".md3";
+        require(filename==modelAssetName(kind),"Expected piece resolves to its own MD3 file");
+        Mesh drawn,reference;
+        models.appendGib(drawn,*piece);
+        models.append(reference,kind,{piece->x,piece->y,piece->z},piece->yaw,piece->pitch,piece->roll);
+        require(!drawn.empty() && !different(drawn,reference),"Live impact selects matching source and side geometry");
+        for(size_t i=0;i<drawn.size();++i)
+            require(close(drawn[i].color,reference[i].color),"Live debris retains source vertex colors");
+        const auto counts=materialTriangles(dir/filename);
+        if(part.part==GibKind::Head)
+            require(intact.contains(hair) && counts.contains(hair) && counts.at(hair)==intact.at(hair),"Detached head keeps the entire source hairstyle");
+        if(part.part==GibKind::Torso)
+            require(counts.contains(garment) && counts.at(garment)>0 && !counts.contains(female?"jacket":"coat"),"Torso wears the victim's garment");
+        for(const auto& [material,count]:counts)
+            if(material!="wound") assembled[material]+=count;
+    }
+    require(assembled==intact,"The six cuts preserve every source material and its triangle count");
+}
+
 void run(const std::filesystem::path& dir) {
     ActorModels models(dir);
     std::array<iron::Vec3,16> dimensions;
@@ -203,15 +263,8 @@ void run(const std::filesystem::path& dir) {
         models.append(right,kind,{},0,0,0,{1,1,1},1);
         require(left.size()==right.size()&&different(left,right),"Animated pedestrian gait");
     }
-    constexpr std::array marshal{ModelKind::GibHead,ModelKind::GibTorso,ModelKind::GibArm,
-        ModelKind::GibRightArm,ModelKind::GibLeg,ModelKind::GibRightLeg};
-    constexpr std::array spectator{ModelKind::SpectatorHead,ModelKind::SpectatorTorso,ModelKind::SpectatorArm,
-        ModelKind::SpectatorRightArm,ModelKind::SpectatorLeg,ModelKind::SpectatorRightLeg};
-    for(size_t i=0;i<marshal.size();++i) {
-        Mesh a,b;
-        models.append(a,marshal[i],{},0); models.append(b,spectator[i],{},0);
-        require(different(a,b),"Every corresponding debris part has source-specific geometry");
-    }
+    verifyPedestrianImpact(models,dir,PedestrianStyle::Spectator);
+    verifyPedestrianImpact(models,dir,PedestrianStyle::Marshal);
     for(auto kind:{ModelKind::GibHead,ModelKind::GibTorso,ModelKind::GibArm,ModelKind::GibLeg,
                    ModelKind::GibRightArm,ModelKind::GibRightLeg,ModelKind::SpectatorHead,ModelKind::SpectatorTorso,
                    ModelKind::SpectatorArm,ModelKind::SpectatorRightArm,ModelKind::SpectatorLeg,ModelKind::SpectatorRightLeg,ModelKind::Crate}) {
