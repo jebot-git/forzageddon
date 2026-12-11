@@ -1,4 +1,5 @@
 #pragma once
+#include "game.hpp"
 #include <algorithm>
 #include <cmath>
 #include <string_view>
@@ -14,6 +15,13 @@ public:
     explicit MainMenu(bool show=true,bool headset=false):visible(show),xr(headset){}
     bool open() const { return visible; }
     void show() { visible=true; selection=0; stickHeld=false; }
+    void back(Game& game) {
+        if(!game.panelOpen())show();
+        else if(game.closePanel()){show();selection=1;}
+    }
+    void shortcut(Game& game,Game::GaragePage page) {
+        if(game.togglePanel(page)){show();selection=1;}
+    }
     int rows() const { return xr?5:4; }
     int selected() const { return selection; }
     MenuAction item(int row) const {

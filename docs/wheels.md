@@ -22,7 +22,7 @@ Use `cycle` to pin the next circuit, rally or crash junction in free roam. Drive
 | Recover car | `recover` | 3 | 100 (Y) |
 | Recenter headset view | `recenter` | 4 | 102 (L1) |
 | Enter site / confirm | `restart` | 5 | 103 (R1) |
-| Toggle controls guide | `guide` | 6 | 108 (START) |
+| Open main menu / go back | `guide` | 6 | 108 (START) |
 
 Place `wheel.cfg` in the launch directory or set `FZ_WHEEL_CONFIG` to a file path. The file is read at startup. This example selects a wheel by a case-sensitive substring of its SDL name and enables logging. `trace=1` prints raw values for the first 16 axes and changes for the first 32 buttons. Move one control at a time to identify its index and resting endpoint.
 
@@ -76,7 +76,7 @@ Desktop input was exercised through an SDL virtual wheel, including simultaneous
 
 ## Shift paddles and workshop
 
-Map `shift_down` and `shift_up` to the left and right paddle button indices. SDL defaults to 7 and 8. Android defaults to the L2 and R2 button key codes (104 and 105). In manual mode each press shifts one gear. Selecting reverse requires a nearly stationary car. Neutral disconnects engine torque. In the service park the paddles change the selected part. The handbrake and nitro buttons move between parts, and the recenter button cycles the workshop, roster, guide and region map. On the map, use either paddle to select a waypoint. The restart button pins the selected race or travels to the selected garage. At a race sign, press it to inspect the event and again to start solo.
+Map `shift_down` and `shift_up` to the left and right paddle button indices. SDL defaults to 7 and 8. Android defaults to the L2 and R2 button key codes (104 and 105). In manual mode each press shifts one gear. Selecting reverse requires a nearly stationary car. Neutral disconnects engine torque. In the workshop, turn the wheel to rotate the preview and use the paddles to change the selected part. The handbrake and nitro buttons move between parts, and the recenter button cycles the workshop, roster, guide and region map. On the map, use either paddle to select a waypoint. The restart button pins the selected race or travels to the selected garage. At a race sign, press it to inspect the event and again to start solo.
 
 ## Separate devices and force feedback on Linux
 

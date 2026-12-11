@@ -38,7 +38,7 @@ target_include_directories(forza_radio PUBLIC src)
 target_link_libraries(forza_radio PRIVATE Threads::Threads xrengine-audio)
 target_compile_options(forza_radio PRIVATE -Wall -Wextra -Wpedantic)
 
-add_executable(forzageddon src/main.cpp src/cockpit.cpp src/event_signs.cpp src/world_renderer.cpp src/headlights.cpp src/atmosphere.cpp src/crash_effects.cpp src/render.cpp src/dashboard.cpp src/region_map.cpp src/audio.cpp src/engine_sound.cpp src/pace_notes.cpp src/wheel.cpp src/desktop_xr.cpp)
+add_executable(forzageddon src/main.cpp src/cockpit.cpp src/event_signs.cpp src/world_renderer.cpp src/showroom.cpp src/headlights.cpp src/atmosphere.cpp src/crash_effects.cpp src/render.cpp src/dashboard.cpp src/region_map.cpp src/audio.cpp src/engine_sound.cpp src/pace_notes.cpp src/wheel.cpp src/desktop_xr.cpp)
 target_link_libraries(forzageddon PRIVATE forza_game forza_radio xrengine-xr64)
 target_compile_options(forzageddon PRIVATE -Wall -Wextra -Wpedantic)
 

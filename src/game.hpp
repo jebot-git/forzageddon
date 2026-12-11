@@ -67,6 +67,7 @@ public:
     ModelKind previewBody() const { return modelForCar(catalog); }
     std::string partLock() const;
     void selectTune(int delta);
+    void selectTuneRow(int row);
     void adjustTune(int delta);
     void toggleShifting();
     void paddles(bool garage,bool down,bool up);
@@ -77,6 +78,19 @@ public:
     int tuneRow{},bodyKit{};
     enum class GaragePage { Workshop, Career, Guide, Map };
     GaragePage garagePage{GaragePage::Workshop};
+    bool panelOpen() const { return inPanel; }
+    bool workshopOpen() const { return inPanel && garagePage==GaragePage::Workshop; }
+    void openPanel(GaragePage,bool fromMainMenu=false);
+    bool closePanel(); // True when the panel was opened from the main menu.
+    bool togglePanel(GaragePage);
+    bool confirmMap();
+    float showroomYaw{};
+    void rotateShowroom(float radians);
+    void workshopSticks(float rowAxis,float carAxis);
+    VehicleTune previewTune() const;
+    int previewKit() const;
+    RallySetup previewSetup() const { return browsingLocked()?RallySetup::Tarmac:car.setup; }
+    iron::Vec3 previewPaint() const;
     int mapSelection{-1};
     bool eventDiscovered(int index) const;
     Career career;
@@ -115,6 +129,7 @@ public:
     static constexpr float stuntJumpDistance = 8.f;
 
 private:
+    bool inPanel{},panelFromMenu{},backToWorkshop{},rowStickHeld{},carStickHeld{};
     unsigned runSequence{};
     struct Build { unsigned paint{}; RallySetup setup{}; VehicleTune tune{}; int kit{}; };
     std::array<Build,carCount> builds{};

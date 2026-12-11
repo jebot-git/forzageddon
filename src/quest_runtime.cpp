@@ -161,7 +161,7 @@ public:
 struct Buttons {
     fz::Controls car;
     std::array<fz::TrackedGrip,2> grips{};
-    float shiftStick{};
+    float shiftStick{},catalogStick{};
     bool cycle{},recover{},menu{},recenter{},restart{};
 };
 class Touch {
@@ -170,7 +170,7 @@ class Touch {
     XrSession session{};
     std::array<XrAction,2> gripPoses{};
     std::array<XrSpace,2> gripSpaces{};
-    XrAction shiftStick{};
+    XrAction shiftStick{},catalogStick{};
     bool boolean(XrAction action,bool press) const {
         XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
         info.action=action;
@@ -221,6 +221,7 @@ public:
         bind(recenter,button,"recenter","Recenter seat","/user/hand/left/input/thumbstick/click");
         bind(restart,button,"restart","Restart event","/user/hand/right/input/thumbstick/click");
         bind(shiftStick,analog,"shift_stick","Gear selector","/user/hand/left/input/thumbstick/y");
+        bind(catalogStick,analog,"garage_catalog","Garage car selection","/user/hand/right/input/thumbstick/x");
         bind(gripPoses[0],XR_ACTION_TYPE_POSE_INPUT,"left_grip","Left controller grip","/user/hand/left/input/grip/pose");
         bind(gripPoses[1],XR_ACTION_TYPE_POSE_INPUT,"right_grip","Right controller grip","/user/hand/right/input/grip/pose");
         XrInteractionProfileSuggestedBinding suggest{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
@@ -256,6 +257,7 @@ public:
         b.car.shiftDown=boolean(shiftDown,true);
         b.car.shiftUp=boolean(shiftUp,true);
         b.shiftStick=axis(shiftStick);
+        b.catalogStick=axis(catalogStick);
         if(steeringPoses) {
             b.grips[0].held=boolean(shiftDown,false);
             b.grips[1].held=boolean(shiftUp,false);
@@ -315,7 +317,7 @@ class Quest {
     XrSession session{};
     XrSpace local{},head{};
     XrSessionState state{XR_SESSION_STATE_UNKNOWN};
-    bool resumed{},windowFocused{true},running{},quit{},help{},recenterRequested{true};
+    bool resumed{},windowFocused{true},running{},quit{},recenterRequested{true};
     bool touchNeedsNeutral{true};
     XrTime lastTime{},spaceChange{};
     double remainder{};
@@ -459,15 +461,18 @@ class Quest {
             event={XR_TYPE_EVENT_DATA_BUFFER};
         }
     }
+    XrTime lastUIFrame{};
     void advance(XrTime time) {
+        const float inputDt=lastUIFrame?float(std::clamp(double(time-lastUIFrame)*1.e-9,0.,.1)):0.f;
+        lastUIFrame=time;
         const bool focused=resumed&&windowFocused&&state==XR_SESSION_STATE_FOCUSED;
-        const bool menuFrame=menu.open();
+        const bool menuFrame=menu.open(),panelFrame=game.panelOpen();
         Buttons input{};
         if(focused) {
             wheel.poll();
             const bool virtualMode=wheel.virtualWheelEnabled();
             const bool physicalSteering=wheel.hasPhysicalSteering();
-            input=touch.sample(local,time,virtualMode && !physicalSteering && !help && !menu.open() && !game.eventPanelOpen());
+            input=touch.sample(local,time,virtualMode && !physicalSteering && !game.panelOpen() && !menu.open() && !game.eventPanelOpen());
             if(touchNeedsNeutral) {
                 if(input.car.throttle<.12f&&input.car.brake<.12f&&!input.car.handbrake&&!input.car.boost)
                     touchNeedsNeutral=false;
@@ -489,8 +494,8 @@ class Quest {
                 if(input.recover || buttons.shiftUp)menu.move(1);
                 if(input.restart){
                     switch(menu.activate()){
-                    case fz::MenuAction::Drive: help=false; break;
-                    case fz::MenuAction::Workshop: help=true; game.garagePage=fz::Game::GaragePage::Workshop; break;
+                    case fz::MenuAction::Drive: break;
+                    case fz::MenuAction::Workshop: game.openPanel(fz::Game::GaragePage::Workshop,true); break;
                     case fz::MenuAction::Radio: game.toggleRadio(); break;
                     case fz::MenuAction::Steering:
                         menu.trackedWheel=!menu.trackedWheel;
@@ -499,47 +504,49 @@ class Quest {
                     case fz::MenuAction::Quit: quit=true; break;
                     }
                 }
-            } else if (!game.handleEventPanel(input.restart,input.menu || input.cycle || input.recover)) {
-                if(input.menu){ if(help)help=false; else menu.show(); }
-                const bool drivingInput=!help && !menuFrame && !menu.open() && !game.eventPanelOpen();
+            } else if (game.panelOpen() || !game.handleEventPanel(input.restart,input.menu || input.cycle || input.recover)) {
+                if(input.menu)menu.back(game);
+                const bool drivingInput=!game.panelOpen() && !menuFrame && !menu.open() && !game.eventPanelOpen();
                 const bool useVirtual=virtualMode && drivingInput && !physicalSteering && seat.ready() &&
                                       !input.recenter && !recenterRequested;
                 if(virtualMode && drivingInput && physicalSteering) input.car.steer=0.f;
                 const auto [seatRightX,seatRightZ]=seat.seatRightXZ();
                 if(const auto steer=virtualWheel.steer(input.grips,seatRightX,seatRightZ,useVirtual)) input.car.steer=*steer;
                 const int trackedShift=virtualWheel.shift(input.shiftStick,useVirtual);
-                const bool gripPaddles=help || !virtualMode || physicalSteering;
+                const bool gripPaddles=game.panelOpen() || !virtualMode || physicalSteering;
                 if(!gripPaddles) input.car.shiftDown=input.car.shiftUp=false;
                 input.car=fz::mergeControls(input.car,physicalInput);
-                game.garageButtons(help,input.car.handbrake,input.car.boost);
-                game.paddles(help,input.car.shiftDown||buttons.shiftDown||trackedShift<0,
+                if(game.workshopOpen()) {
+                    game.workshopSticks(input.shiftStick,input.catalogStick);
+                    game.rotateShowroom(input.car.steer*1.7f*inputDt);
+                }
+                game.garageButtons(game.panelOpen(),input.car.handbrake,input.car.boost);
+                game.paddles(game.panelOpen(),input.car.shiftDown||buttons.shiftDown||trackedShift<0,
                                   input.car.shiftUp||buttons.shiftUp||trackedShift>0);
                 input.car.shiftDown=input.car.shiftUp=false;
                 if(input.recenter) {
-                    if(help) game.nextGaragePage();
+                    if(game.panelOpen()) game.nextGaragePage();
                     else recenterRequested=true;
                 }
-                if(help) {
-                    if(input.restart && game.garagePage==fz::Game::GaragePage::Map && fz::activateMapDestination(game)) help=false;
-                    else game.service(input.cycle,input.recover,input.restart);
+                if(game.panelOpen()) {
+                    if(!(input.restart && game.confirmMap()))game.service(input.cycle,input.recover,input.restart);
                 }
                 else {
                     if(input.cycle) game.nextEvent();
                     else if(input.restart) {
-                        auto action=game.interact();
-                        if(action==fz::SiteAction::Garage) help=true;
+                        game.interact();
                     }
                     else if(input.recover) game.recover();
                 }
             }
         }
         constexpr double step=1./120.;
-        if(focused&&!menuFrame&&!menu.open()&&!help&&!game.eventPanelOpen()&&lastTime) {
+        if(focused&&!panelFrame&&!menuFrame&&!menu.open()&&!game.panelOpen()&&!game.eventPanelOpen()&&lastTime) {
             remainder+=std::clamp(double(time-lastTime)*1.e-9,0.,.10);
             while(remainder>=step) { game.step(input.car,static_cast<float>(step)); remainder-=step; }
         } else remainder=0;
-        lastTime=focused&&!menuFrame&&!menu.open()&&!help&&!game.eventPanelOpen()?time:0;
-        audio.update(game,input.car,focused&&!menuFrame&&!menu.open()&&!help&&!game.eventPanelOpen());
+        lastTime=focused&&!panelFrame&&!menuFrame&&!menu.open()&&!game.panelOpen()&&!game.eventPanelOpen()?time:0;
+        audio.update(game,input.car,focused&&!panelFrame&&!menuFrame&&!menu.open()&&!game.panelOpen()&&!game.eventPanelOpen());
     }
     bool project(XrTime time,std::array<XrCompositionLayerProjectionView,2>& layers) {
         XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
@@ -572,7 +579,7 @@ class Quest {
                            (views[0].pose.position.z+views[1].pose.position.z)*.5f};
         const auto notificationView=seat.headCamera(camera,headPose);
         if(menu.open())menu.radioTitle=audio.radioTitle(game.car.x,game.car.z);
-        graphics.renderer->update(scene,camera,game,{help,false,true,true,menu.open()?&menu:nullptr,wheel.virtualWheelEnabled()},&notificationView);
+        graphics.renderer->update(scene,camera,game,{game.panelOpen(),false,true,true,menu.open()?&menu:nullptr,wheel.virtualWheelEnabled()},&notificationView);
         for(size_t i=0;i<eyes.size();i++) {
             const auto& eye=eyes[i];
             uint32_t index{};

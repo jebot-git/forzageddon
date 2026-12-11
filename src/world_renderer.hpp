@@ -19,6 +19,7 @@ public:
     void update(Scene&,const Camera&,const Game&,HudOptions,const Camera* notificationView=nullptr);
     void draw(const avp::Matrix& projection,int width,int height,const avp::Matrix* seatProjection=nullptr);
     const StreamStats& stats() const { return totals; }
+    bool showroomReady() const { return inShowroom && displayCar.count && serviceBay.count && overlay.count; }
 private:
     struct StaticMesh {
         iron::MeshRenderer::GpuMesh gpu;
@@ -60,6 +61,20 @@ private:
     Headlights headlights;
     float headlightStrength{};
     iron::MeshRenderer::GpuMesh actors,sky,overlay,mirrorGlass,instruments;
+    struct ShowroomBuild {
+        int catalog,kit;
+        unsigned paint;
+        RallySetup setup;
+        VehicleTune tune;
+        bool operator==(const ShowroomBuild&) const = default;
+    };
+    void updateShowroom(Scene&,const Camera&,const Game&,HudOptions);
+    void drawShowroom(const avp::Matrix&);
+    bool inShowroom{};
+    std::optional<ShowroomBuild> showroomBuild;
+    iron::MeshRenderer::GpuMesh serviceBay,displayCar;
+    DrawBounds displayBounds{};
+    avp::Matrix bayPose{},displayPose{};
     std::optional<avp::Matrix> garageProjection;
     std::array<Mirror,3> mirrorRig{};
     GLuint mirrorFramebuffer{},mirrorTexture{},mirrorDepth{};

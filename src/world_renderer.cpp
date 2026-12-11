@@ -1,4 +1,5 @@
 #include "world_renderer.hpp"
+#include "showroom.hpp"
 #include "materials.hpp"
 #include "region.hpp"
 #include <chrono>
@@ -71,6 +72,7 @@ WorldRenderer::WorldRenderer(const Scene& scene,const std::filesystem::path& ass
 }
 WorldRenderer::~WorldRenderer() {
     for(auto& [key,cell]:resident) {release(cell.legacy); release(cell.regional);}
+    renderer.release(serviceBay); renderer.release(displayCar);
     renderer.release(trafficMesh);
     renderer.release(actors); renderer.release(mirrorGlass); renderer.release(instruments);
     glDeleteFramebuffers(1,&mirrorFramebuffer); glDeleteTextures(1,&mirrorTexture);
@@ -219,7 +221,50 @@ void WorldRenderer::visible(const avp::Matrix& projection,std::vector<Headlights
     joinAdjacent(terrain); joinAdjacent(moving);
     totals.drawCalls=int(terrain.size()+moving.size());
 }
+void WorldRenderer::updateShowroom(Scene& scene,const Camera& cam,const Game& game,HudOptions hud) {
+    if(!serviceBay.vao) serviceBay=renderer.upload(showroomInterior());
+    const ShowroomBuild selection{game.catalog,game.previewKit(),game.browsingLocked()?4u:game.paint,
+                                   game.previewSetup(),game.previewTune()};
+    if(showroomBuild!=selection) {
+        auto mesh=scene.showroomCar(game);
+        displayBounds=drawBounds(mesh);
+        addShowroomShadow(mesh,displayBounds.low,displayBounds.high);
+        stream(displayCar,mesh);
+        showroomBuild=selection;
+    }
+    bayPose=showroomPose(cam,displayBounds.low,displayBounds.high);
+    const auto turntable=avp::multiply(avp::translation(0,showroomPlatformHeight,0),
+                                        avp::rotation(-2.22f+game.showroomYaw));
+    displayPose=avp::multiply(bayPose,turntable);
+    garageProjection=cam.localView().projection();
+    scene.build(cam,game,hud);
+    stream(overlay,scene.overlay());
+    totals.uploaded=totals.batches=totals.drawn=totals.drawCalls=totals.occluded=totals.frustumCulled=0;
+}
+void WorldRenderer::drawShowroom(const avp::Matrix& projection) {
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LEQUAL);
+    glClearColor(.10f,.13f,.14f,1);
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    iron::MeshFrame frame;
+    frame.viewProjection=projection;
+    frame.pose=bayPose;
+    renderer.draw(serviceBay,frame);
+    frame.pose=displayPose;
+    renderer.draw(displayCar,frame);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    frame.pose=avp::identity;
+    renderer.draw(overlay,frame);
+}
 void WorldRenderer::update(Scene& scene,const Camera& cam,const Game& game,HudOptions hud,const Camera* notificationView) {
+    inShowroom=game.workshopOpen() && !hud.menu;
+    if(inShowroom) {
+        updateShowroom(scene,cam,game,hud);
+        return;
+    }
     const auto& env=game.environment;
     updateAtlas(env.road);
     residentAt(cam);
@@ -354,6 +399,11 @@ void WorldRenderer::drawWorld(const avp::Matrix& projection,bool rearView) {
     headlights.draw(worldFrame,headlightStrength,terrainSlices,movingSlices);
 }
 void WorldRenderer::draw(const avp::Matrix& projection,int width,int height,const avp::Matrix* seatProjection) {
+    if(inShowroom) {
+        glViewport(0,0,width,height);
+        drawShowroom(seatProjection?*seatProjection:*garageProjection);
+        return;
+    }
     if(mirrorGlass.count) drawMirrors(projection);
     glViewport(0,0,width,height);
     drawWorld(projection,false);

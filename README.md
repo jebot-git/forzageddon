@@ -8,6 +8,8 @@ On a normal launch, choose **Drive** to enter free drive with your saved car, or
 
 The car radio tunes automatically as you drive. Cinder Vale has power pop, Dyfi has grunge and punk, Great Orme has coastal lo-fi, Mydroilyn has guitar jazz, Nant y Moch has night-driving synth, and Y Diafol has phonk. Each station cycles two full HoliznaCC0 recordings bundled as XR64 MOP1 scores for offline play. Radio volume drops during co-driver calls. Open the main menu to see the station and track or switch the radio off for your profile. The region map shows the station serving a selected destination. [Station playlists and music credits](assets/licenses/regional-radio.md)
 
+The multiplayer evaluation covers invitation-only free roam and races that some convoy members can join while others keep driving. It includes a reproducible four-driver transport probe. [Multiplayer evaluation](docs/multiplayer-evaluation.md)
+
 ## Play on Linux desktop
 
 Build the current checkout using the instructions below. The published v0.6.0 archive also runs on x86-64 Ubuntu 26.04 with SDL2, OpenGL, EGL, GLX, X11 and the OpenXR loader installed. Press **B** for the region map, **G** for the workshop or **V** for the cockpit. [Download the Linux build](https://github.com/jebot-git/forzageddon/releases/download/v0.6.0/forzageddon-linux-x86_64.tar.gz)
@@ -41,9 +43,11 @@ Sit at the wheel before launch. The cockpit anchors to your initial seated pose.
 | Pin previous / next destination on the map | A / B or grips | ↑ / ↓ |
 | Pin selected event or travel to selected garage from the map | Right stick click | Enter |
 | Center seat | Left stick click | C in desktop OpenXR |
-| Pause / open workshop | Menu → Workshop | Esc / G or H |
+| Open main menu / open workshop / open driver guide | Menu / Menu → Workshop / left stick click through workshop pages | Esc / G / H |
 | In service park, browse cars / stage setup / paint | X / Y / right stick click | 1 or 4 / 2 / 3 |
-| Select part / fit part in service park | A or B / left or right grip | ↑ or ↓ / ← or → |
+| Select part / change option | A or B, or left stick up/down / left or right grip | ↑ or ↓ / ← or → |
+| Rotate showroom car | Left stick left/right or physical wheel | Drag the preview, A / D, or physical wheel |
+| Leave workshop | Menu | Esc or click Back |
 | Cycle workshop, career roster, driver guide and region map | Left stick click | Tab |
 | Select automatic / manual | Service park → Shift mode | M or service park → Shift mode |
 | Manual downshift / upshift | Left grip / right grip, or left stick down / up with tracked steering | Q / E |
@@ -69,7 +73,11 @@ The garage has **16 cars**. You start with the **Cinder R4** hatch and the **Vel
 
 ![The 16-car roster, ordered as it appears in the garage](docs/vehicle-roster.png)
 
-Press **1 / 4** to browse the cars. An unlocked selection becomes your active car. A locked selection displays its model and the first outstanding requirement. **Tab** cycles through the workshop, career roster, driver guide and region map. On Quest, use **X** to browse and **left stick click** to change pages. On the roster page, A and B step backward and forward.
+Choose **Workshop** from the main menu, press **G** during a drive, or stop at a service garage and press **Enter**. The drive pauses while you work. Drag the car on the turntable to see a change from either side. **Back** returns to the menu or the drive you came from.
+
+Browse the 16 cars with **1 / 4** or the arrows beside the car name. Choosing an owned car makes it active. A locked car shows its factory build and next unlock requirement. Choose **Powertrain**, **Chassis** or **Body**, select a part, then use the option arrows. Available parts fit immediately and save to that car. You can inspect a locked option and its unlock condition while keeping the fitted part. Use the stage and paint controls below the car to change its appearance.
+
+**Tab** cycles through the workshop, career roster, driver guide and region map. On Quest, move the right stick left/right to browse cars, or press **X** to advance. Click the left stick to change pages. A and B step through the roster.
 
 Career score and race results persist across launches. Earn 500 points for the Larch Estate, finish a circuit for the Meridian 1600, or land an 8 m jump for the Nomad 452. Mechanical and cosmetic upgrades also have unlock conditions. For example, a rally finish unlocks loose-surface tires. Changing to manual shifting is always available. [All car, part and achievement unlocks](docs/career.md)
 
@@ -79,7 +87,7 @@ Automatic controls use the brake pedal for reverse at a stop. In manual, shift s
 
 A crash can crush the front, rear, left or right side through three damage stages. Several sides can deform at once. The service park shows each panel’s condition. Ordinary recovery retains dents. Recovering a totalled car replaces the chassis. Starting a new event repairs the car. The workshop saves a separate build for each car across events and launches.
 
-![Blue Vela S2 in the workshop with a Sport body kit](docs/service-park.png)
+![Vela S2 on the garage turntable with its powertrain options open](docs/service-park.png)
 
 ## Cinder Vale conditions
 

@@ -471,7 +471,7 @@ SiteAction Game::interact() {
         mayhem.resetVehicleEffects();
         nitro={};
         airborneTime=airDistance=jumpDistance=landingNotice=0;
-        garagePage=GaragePage::Workshop;
+        openPanel(GaragePage::Workshop);
         catalog=car.modelIndex;
         inspectedPart=-1;
     } else if (action==SiteAction::Race) {
@@ -558,6 +558,9 @@ iron::Vec3 Game::paintColor() const {
     constexpr std::array<iron::Vec3,4> colors{{{.94f,.235f,.108f},{.16f,.67f,.82f},{.86f,.83f,.18f},{.31f,.68f,.44f}}};
     return colors.at(paint);
 }
+iron::Vec3 Game::previewPaint() const {
+    return browsingLocked()?iron::Vec3{.94f,.235f,.108f}:paintColor();
+}
 void Game::positionCar(Gate pose) {
     submerged=false;waterImmersion=waterRecoveryTime=splashCooldown=0;
     const int index=car.modelIndex;
@@ -577,6 +580,7 @@ void Game::start(Mode next) {
     start(next,preferredRoute.at(size_t(next)));
 }
 void Game::start(Mode next,int selected) {
+    inPanel=backToWorkshop=panelFromMenu=false;
     int id=-1;
     if (next!=Mode::Roam) {
         const auto& sites=raceSites();
@@ -907,6 +911,7 @@ void Game::updateWater(float oldX,float oldY,float oldZ,float fallSpeed,float dt
 }
 
 void Game::step(Controls input, float dt) {
+    if(panelOpen())return;
     if (mode==Mode::Roam) discoverNearbyEvents();
     if (eventPanelOpen() || !std::isfinite(dt) || dt<=0.f) return;
     if (submerged && waterRecoveryTime<=0.f) recover();

@@ -21,7 +21,7 @@ add_library(forzageddon SHARED
   "${GLUE}/android_native_app_glue.c"
   "${ROOT}/engine/src/mop.cpp" "${ROOT}/engine/src/collision.cpp" "${ROOT}/engine/src/md3.cpp" "${ROOT}/engine/src/mesh_renderer.cpp"
   "${ROOT}/src/quest_runtime.cpp" "${ROOT}/src/quest_audio.cpp" "${ROOT}/src/engine_sound.cpp" "${ROOT}/src/radio_player.cpp" "${ROOT}/src/pace_notes.cpp" "${ROOT}/src/quest_wheel.cpp"
-  "${ROOT}/src/environment.cpp" "${ROOT}/src/materials.cpp" "${ROOT}/src/world_renderer.cpp" "${ROOT}/src/headlights.cpp" "${ROOT}/src/atmosphere.cpp" "${ROOT}/src/crash_effects.cpp"
+  "${ROOT}/src/environment.cpp" "${ROOT}/src/materials.cpp" "${ROOT}/src/world_renderer.cpp" "${ROOT}/src/showroom.cpp" "${ROOT}/src/headlights.cpp" "${ROOT}/src/atmosphere.cpp" "${ROOT}/src/crash_effects.cpp"
   "${ROOT}/src/game.cpp" "${ROOT}/src/nitro.cpp" "${ROOT}/src/garage.cpp" "${ROOT}/src/roster.cpp" "${ROOT}/src/traffic.cpp" "${ROOT}/src/vehicle_contact.cpp" "${ROOT}/src/pedestrian_contact.cpp" "${ROOT}/src/career.cpp" "${ROOT}/src/driving.cpp" "${ROOT}/src/mayhem.cpp"
   "${ROOT}/src/region.cpp" "${ROOT}/src/region_props.cpp" "${ROOT}/src/regional_buildings.cpp" "${ROOT}/src/map_navigation.cpp" "${ROOT}/src/map_guidance.cpp" "${ROOT}/src/streaming.cpp" "${ROOT}/src/distant_terrain.cpp"
   "${ROOT}/src/cockpit.cpp" "${ROOT}/src/event_signs.cpp" "${ROOT}/src/world.cpp" "${ROOT}/src/render.cpp" "${ROOT}/src/dashboard.cpp" "${ROOT}/src/region_map.cpp")

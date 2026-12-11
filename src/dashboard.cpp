@@ -1,4 +1,5 @@
 #include "region_map.hpp"
+#include "workshop_dashboard.hpp"
 #include "cockpit.hpp"
 #include "radio_region.hpp"
 #include <algorithm>
@@ -177,6 +178,19 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
               opt.touch?"X / Y   Select      R stick click   Choose":"Arrows / D-pad   Select      Enter / A   Choose",12,muted);
         return;
     }
+    if(g.workshopOpen()) {
+        auto text=[&](float x,float y,std::string_view value,float height,Vec3 color,bool bold,float available) {
+            const auto& face=bold?display:normal;
+            float em=0;
+            for(unsigned char ch:value)
+                em+=face[ch>=32 && ch<127?ch-32:0].advance/700.f+.025f;
+            if(em<=0 || available<=0) return;
+            const float size=std::min(height,available/em);
+            label(x,y,value,size,color,bold,size*.025f);
+        };
+        drawWorkshop(c,g,opt.touch,text);
+        return;
+    }
     if (g.eventPanelOpen()) {
         const int id=g.offeredRace()>=0?g.offeredRace():g.activeRaceSite();
         const auto& site=raceSites().at(id);
@@ -256,38 +270,36 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         c.layer=.86f;
         c.box(x,y,w,436,ink);
         c.box(x,y,w,5,orange,.85f);
-        c.box(x+12,y+62,split-14,150,panel,.86f);
-        label(x+16,y+43,"SERVICE PARK",29,white,true);
-        const auto& spec=carSpec(g.catalog);
-        const bool locked=g.browsingLocked();
-        const auto carLabel=(opt.touch?std::string("X  CAR  "):std::string("1 / 4  CAR  "))+
-                            std::to_string(g.catalog+1)+" / "+std::to_string(carCount);
-        label(x+16,y+229,carLabel,10,orange,true);
-        label(x+16,y+254,spec.name,20,white,true);
-        label(x+16,y+275,spec.category,12,muted);
-        const VehicleTune previewTune=locked?VehicleTune{}:g.car.tune;
-        const auto previewSetup=locked?RallySetup::Tarmac:g.car.setup;
-        label(x+16,y+296,std::to_string(int(std::round(ratedPowerKw(previewTune,g.catalog))))+" KW   "+
-              std::to_string(int(vehicleMass(previewSetup,g.catalog)))+" KG   "+
-              driveName(driveLayout(previewTune,g.catalog)),12,white,true);
-        if (locked) {
-            label(x+16,y+336,"LOCKED",16,orange,true);
-            label(x+16,y+364,g.career.carProgress(g.catalog),15,white,true);
-            label(x+16,y+390,"DRIVING  "+std::string(carSpec(g.car.modelIndex).name),11,muted);
-        } else {
-            label(x+16,y+322,opt.touch?"Y   SETUP":"2   SETUP",10,orange,true);
-            label(x+110,y+322,g.setupName(),14,white,true);
-            label(x+16,y+348,opt.touch?"R CLICK   PAINT":"3   PAINT",10,orange,true);
-            c.box(x+111,y+336,12,12,g.paintColor(),.74f);
-            label(x+131,y+348,g.paintName(),13,white,true);
-            const auto part=g.partLock();
-            label(x+16,y+380,part.empty()?"CAREER SCORE":"PART LOCKED",11,part.empty()?muted:orange,true);
-            label(x+16,y+400,part.empty()?std::to_string(g.career.points):part,14,white,true);
-        }
+        const bool guidePage=g.garagePage==Game::GaragePage::Guide;
+        const int shown=guidePage?g.car.modelIndex:g.catalog;
+        const auto& spec=carSpec(shown);
+        const bool locked=!g.career.carUnlocked(shown);
+        label(x+16,y+43,guidePage?"DRIVER GUIDE":"CAREER",29,white,true);
+        c.box(x+12,y+62,split-14,151,panel,.86f);
+        label(x+24,y+89,guidePage?"CURRENT VEHICLE":"SELECTED VEHICLE",12,orange,true);
+        label(x+24,y+125,spec.name,20,white,true);
+        label(x+24,y+152,spec.category,14,muted);
+        label(x+24,y+190,locked?"LOCKED   "+g.career.carProgress(shown):
+              guidePage?"DRIVING":"OWNED",13,locked?orange:yellow,true);
+        label(x+16,y+260,"CAREER SCORE",12,muted,true);
+        label(x+16,y+298,std::to_string(g.career.points),26,white,true);
+        if(guidePage) {
+            const auto& d=g.car.damage;
+            const auto integrity=std::to_string(int(std::ceil(d.integrity*100.f)))+"%";
+            label(x+16,y+336,"BODY INTEGRITY   "+integrity,14,d.totalled?orange:white,true);
+            if(d.flooded || d.totalled)
+                label(x+16,y+356,d.flooded?"FLOODED":"TOTAL LOSS",12,orange,true);
+            const std::array levels{d.front,d.rear,d.left,d.right};
+            constexpr std::array names{"FRONT","REAR","LEFT","RIGHT"};
+            for(int i=0;i<4;++i) {
+                const float px=x+16+i*(split-22)*.25f;
+                label(px,y+379,names[i],10,muted);
+                for(int j=0;j<3;++j) c.box(px+j*13,y+388,10,4,j<levels[i]?orange:rail,.78f);
+            }
+        } else label(x+16,y+353,opt.touch?"A / B   Browse roster":"Up / Down   Browse roster",12,muted);
         const float settingsWidth=w-split-32;
-        const bool roster=g.garagePage==Game::GaragePage::Career || (locked && g.garagePage!=Game::GaragePage::Guide);
         if (g.garagePage==Game::GaragePage::Guide) {
-            label(right,y+43,"DRIVER GUIDE",25,white,true);
+            label(right,y+43,"CONTROLS",25,white,true);
             auto guide=[&](int row,const char* key,const char* action) {
                 label(right,y+80+row*30,key,11,orange,true);
                 label(right+97,y+80+row*30,action,12,white);
@@ -304,7 +316,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
             guide(7,opt.touch?"GRIPS":"Q / E","Set time / weather in guide");
             label(right,y+324,conditions,17,yellow,true);
             label(right,y+350,"Rain and snow change tire grip.",12,muted);
-        } else if (roster) {
+        } else {
             label(right,y+40,"ROSTER",24,white,true);
             label(right+126,y+39,std::to_string(g.unlockedCars())+" / 16 OWNED",12,yellow,true);
             for (int i=0;i<carCount;++i) {
@@ -321,35 +333,10 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
             }
             label(right,y+390,"CIRCUITS "+std::to_string(g.career.circuits)+"    RALLIES "+std::to_string(g.career.rallies),
                   11,muted);
-        } else {
-            label(right,y+43,"WORKSHOP",25,white,true);
-            for (int i=0;i<Game::optionCount;++i) {
-                const float top=y+54+i*22;
-                const bool selected=i==g.tuneRow;
-                if (selected) {
-                    c.box(right-4,top,settingsWidth,21,panel,.82f);
-                    c.box(right-4,top,3,21,orange,.79f);
-                }
-                label(right+5,top+16,g.optionName(i),11,selected?yellow:muted,true);
-                label(right+102,top+16,g.optionValue(i),12,white,selected);
-            }
-            label(right,y+331,opt.touch?"A / B  Select part":"UP / DOWN  Select part",12,muted);
-            label(right,y+351,opt.touch?"LEFT / RIGHT GRIP  Fit part":"LEFT / RIGHT  Fit part",12,white);
         }
-        if (!roster) {
-            const auto& d=g.car.damage;
-            if(d.integrity<1.f)
-                label(right,y+369,d.flooded?"FLOODED":d.totalled?"TOTAL LOSS":"BODY INTEGRITY   "+std::to_string(int(std::ceil(d.integrity*100)))+"%",11,orange,true);
-            float col=0;
-            for (auto [name,level]:std::array<std::pair<const char*,int>,4>{{{"FRONT",d.front},{"REAR",d.rear},{"LEFT",d.left},{"RIGHT",d.right}}}) {
-                float px=right+col++*settingsWidth*.25f;
-                label(px,y+386,name,10,muted);
-                for (int b=0;b<3;++b) c.box(px+b*13,y+395,10,4,b<level?orange:rail,.78f);
-            }
-        }
-        label(x+16,y+423,opt.touch?"MENU  RESUME":"G / ESC  RESUME",12,yellow,true);
+        label(x+16,y+423,opt.touch?"MENU  BACK":"ESC  BACK",12,yellow,true);
         label(right,y+423,(opt.touch?std::string("LEFT CLICK  "):std::string("TAB  "))+
-                            (g.garagePage==Game::GaragePage::Guide?"REGION MAP":g.garagePage==Game::GaragePage::Career?"DRIVER GUIDE":"CAREER"),11,muted);
+                            (guidePage?"REGION MAP":"DRIVER GUIDE"),11,muted);
         return;
     }
     if (g.careerNoticeTime>0) {

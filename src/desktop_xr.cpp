@@ -115,7 +115,7 @@ int unavailable(bool strict, const std::string& reason) {
 }
 }
 
-int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int frameLimit, const Environment& initialEnvironment, int route, int garage, bool startMap, bool startMenu) {
+int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int frameLimit, const Environment& initialEnvironment, int route, int garage, bool startMap, bool startMenu, bool startService) {
     SpectatorWindow mirror;
     avp::XR headset;
     try {
@@ -135,9 +135,10 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
     game.environment=initialEnvironment;
     Wheel wheel;
     DriveAudio audio(assets);
-    HudOptions hud{.help=startMap,.vr=true,.touch=true};
+    HudOptions hud{.vr=true,.touch=true};
+    if(startService)game.openPanel(Game::GaragePage::Workshop);
     if (startMap) {
-        game.garagePage=Game::GaragePage::Map;
+        game.openPanel(Game::GaragePage::Map);
         game.mapSelection=game.activeRaceSite();
     }
     MainMenu menu(startMenu,true);
@@ -157,8 +158,8 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
     bool closing = false;
     auto selectMenu=[&]{
         switch(menu.activate()){
-        case MenuAction::Drive: hud.help=false; break;
-        case MenuAction::Workshop: hud.help=true; game.garagePage=Game::GaragePage::Workshop; break;
+        case MenuAction::Drive: break;
+        case MenuAction::Workshop: game.openPanel(Game::GaragePage::Workshop,true); break;
         case MenuAction::Radio: game.toggleRadio(); break;
         case MenuAction::Steering:
             menu.trackedWheel=!menu.trackedWheel;
@@ -168,15 +169,14 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         }
     };
     auto mapAction=[&](bool pressed) {
-        if (!pressed || game.garagePage!=Game::GaragePage::Map || !activateMapDestination(game)) return false;
-        hud.help=false; accumulator=0; return true;
+        if (!pressed || game.garagePage!=Game::GaragePage::Map || !game.confirmMap()) return false;
+        accumulator=0; return true;
     };
     auto interact=[&]() {
-        auto action=game.interact();
-        if (action==SiteAction::Garage) hud.help=true;
+        game.interact();
     };
     while (!closing && (!frameLimit || presented < frameLimit)) {
-        const bool menuFrame=menu.open();
+        const bool menuFrame=menu.open(),panelFrame=game.panelOpen();
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT || (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE))
@@ -191,34 +191,33 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
                 continue;
             }
             if(menuFrame)continue;
-            if (game.handleEventPanel(key==SDL_SCANCODE_RETURN,key==SDL_SCANCODE_ESCAPE || key==SDL_SCANCODE_F)) continue;
+            if (!game.panelOpen() && game.handleEventPanel(key==SDL_SCANCODE_RETURN,key==SDL_SCANCODE_ESCAPE || key==SDL_SCANCODE_F)) continue;
             switch (event.key.keysym.scancode) {
-            case SDL_SCANCODE_ESCAPE: if (hud.help) hud.help=false; else menu.show(); break;
-            case SDL_SCANCODE_G:
-            case SDL_SCANCODE_H: hud.help=!hud.help; break;
+            case SDL_SCANCODE_ESCAPE: menu.back(game); break;
+            case SDL_SCANCODE_G: menu.shortcut(game,Game::GaragePage::Workshop); break;
+            case SDL_SCANCODE_H: menu.shortcut(game,Game::GaragePage::Guide); break;
             case SDL_SCANCODE_B:
-                hud.help=!(hud.help && game.garagePage==Game::GaragePage::Map);
-                game.garagePage=hud.help?Game::GaragePage::Map:Game::GaragePage::Workshop;
+                menu.shortcut(game,Game::GaragePage::Map);
                 break;
-            case SDL_SCANCODE_N: if (!hud.help) game.nextEvent(); break;
-            case SDL_SCANCODE_TAB: if (hud.help) game.nextGaragePage(); break;
-            case SDL_SCANCODE_Q: game.paddles(hud.help,true,false); break;
-            case SDL_SCANCODE_E: game.paddles(hud.help,false,true); break;
-            case SDL_SCANCODE_Y: game.environment.cycleWeather(); break;
-            case SDL_SCANCODE_T: game.environment.cycleTime(); break;
-            case SDL_SCANCODE_M: game.toggleShifting(); break;
-            case SDL_SCANCODE_DOWN: if (hud.help) game.selectTune(1); break;
-            case SDL_SCANCODE_UP: if (hud.help) game.selectTune(-1); break;
-            case SDL_SCANCODE_RIGHT: if (hud.help) game.adjustTune(1); break;
-            case SDL_SCANCODE_LEFT: if (hud.help) game.adjustTune(-1); break;
+            case SDL_SCANCODE_N: if (!game.panelOpen()) game.nextEvent(); break;
+            case SDL_SCANCODE_TAB: if (game.panelOpen()) game.nextGaragePage(); break;
+            case SDL_SCANCODE_Q: game.paddles(game.panelOpen(),true,false); break;
+            case SDL_SCANCODE_E: game.paddles(game.panelOpen(),false,true); break;
+            case SDL_SCANCODE_Y: if (!game.panelOpen() || game.garagePage==Game::GaragePage::Guide) game.environment.cycleWeather(); break;
+            case SDL_SCANCODE_T: if (!game.panelOpen() || game.garagePage==Game::GaragePage::Guide) game.environment.cycleTime(); break;
+            case SDL_SCANCODE_M: if (!game.panelOpen() || (game.workshopOpen() && !game.browsingLocked())) game.toggleShifting(); break;
+            case SDL_SCANCODE_DOWN: if (game.panelOpen()) game.selectTune(1); break;
+            case SDL_SCANCODE_UP: if (game.panelOpen()) game.selectTune(-1); break;
+            case SDL_SCANCODE_RIGHT: if (game.panelOpen()) game.adjustTune(1); break;
+            case SDL_SCANCODE_LEFT: if (game.panelOpen()) game.adjustTune(-1); break;
             case SDL_SCANCODE_C: centerRequested=true; break;
-            case SDL_SCANCODE_4: if (hud.help) game.browseCar(-1); break;
-            case SDL_SCANCODE_1: if (hud.help) game.service(true,false,false); else game.pinEvent(Mode::Circuit); break;
-            case SDL_SCANCODE_2: if (hud.help) game.service(false,true,false); else game.pinEvent(Mode::Rally); break;
-            case SDL_SCANCODE_3: if (hud.help) game.service(false,false,true); else game.pinEvent(Mode::Junction); break;
-            case SDL_SCANCODE_F: if (!hud.help) game.requestLeave(); break;
-            case SDL_SCANCODE_RETURN: if (hud.help) mapAction(true); else interact(); break;
-            case SDL_SCANCODE_R: if (!hud.help) game.recover(); break;
+            case SDL_SCANCODE_4: if (game.workshopOpen() || (game.panelOpen() && game.garagePage==Game::GaragePage::Career)) game.browseCar(-1); break;
+            case SDL_SCANCODE_1: if (game.panelOpen()) game.service(true,false,false); else game.pinEvent(Mode::Circuit); break;
+            case SDL_SCANCODE_2: if (game.panelOpen()) game.service(false,true,false); else game.pinEvent(Mode::Rally); break;
+            case SDL_SCANCODE_3: if (game.panelOpen()) game.service(false,false,true); else game.pinEvent(Mode::Junction); break;
+            case SDL_SCANCODE_F: if (!game.panelOpen()) game.requestLeave(); break;
+            case SDL_SCANCODE_RETURN: if (game.panelOpen()) mapAction(true); else interact(); break;
+            case SDL_SCANCODE_R: if (!game.panelOpen()) game.recover(); break;
             default: break;
             }
         }
@@ -247,17 +246,17 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
                 if(recover)menu.move(1);
                 menu.stick(tracking.move.y);
                 if(replay)selectMenu();
-            } else if (!menuFrame && !game.handleEventPanel(replay,(tracking.menu && !previous.menu) || cycle || recover)) {
+            } else if (!menuFrame && (game.panelOpen() || !game.handleEventPanel(replay,(tracking.menu && !previous.menu) || cycle || recover))) {
                 if(tracking.menu && !previous.menu){
-                    if(hud.help)hud.help=false; else menu.show();
+                    menu.back(game);
                 }
-                if (hud.help) { if (!mapAction(replay)) game.service(cycle,recover,replay); }
+                if (game.panelOpen()) { if (!mapAction(replay)) game.service(cycle,recover,replay); }
                 else if (cycle) game.nextEvent();
                 else if (replay) interact();
                 else if (recover) game.recover();
             }
             if (tracking.recenter && !previous.recenter) {
-                if (hud.help) game.nextGaragePage();
+                if (game.panelOpen()) game.nextGaragePage();
                 else centerRequested=true;
             }
         }
@@ -287,15 +286,15 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
             if(buttons.cycle || buttons.shiftDown || buttons.menuUp)menu.move(-1);
             if(buttons.recover || buttons.shiftUp || buttons.menuDown)menu.move(1);
             if(buttons.restart || buttons.menuAccept)selectMenu();
-        } else if (!menuFrame && !game.handleEventPanel(buttons.restart,buttons.guide || buttons.cycle || buttons.recover)) {
-            if(buttons.guide){ if(hud.help)hud.help=false; else menu.show(); }
-            if (hud.help) { if (!mapAction(buttons.restart)) game.service(buttons.cycle,buttons.recover,buttons.restart); }
+        } else if (!menuFrame && (game.panelOpen() || !game.handleEventPanel(buttons.restart,buttons.guide || buttons.cycle || buttons.recover))) {
+            if(buttons.guide){ menu.back(game); }
+            if (game.panelOpen()) { if (!mapAction(buttons.restart)) game.service(buttons.cycle,buttons.recover,buttons.restart); }
             else if (buttons.cycle) game.nextEvent();
             else if (buttons.restart) interact();
             else if (buttons.recover) game.recover();
         }
         if (buttons.recenter) {
-            if (hud.help) game.nextGaragePage();
+            if (game.panelOpen()) game.nextGaragePage();
             else if (tracking.headValid) {
                 seat.recenter(headset.headPose());
                 virtualWheel.reset();
@@ -304,7 +303,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         }
         const bool virtualMode=wheel.virtualWheelEnabled();
         const bool physicalSteering=wheel.hasPhysicalSteering();
-        const bool drivingInput=active && !menuFrame && !menu.open() && !hud.help && !game.eventPanelOpen();
+        const bool drivingInput=active && !panelFrame && !menuFrame && !menu.open() && !game.panelOpen() && !game.eventPanelOpen();
         const bool useVirtual=virtualMode && drivingInput && seat.ready() && !physicalSteering;
         if(virtualMode && drivingInput && physicalSteering) input.steer=0.f;
         const auto [seatRightX,seatRightZ]=seat.seatRightXZ();
@@ -316,17 +315,24 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         if(const auto steer=virtualWheel.steer(grips,seatRightX,seatRightZ,useVirtual)) input.steer=*steer;
         const int trackedShift=virtualWheel.shift(tracking.move.y,useVirtual);
         input=mergeControls(input,physicalInput);
-        game.garageButtons(active && !menuFrame && !menu.open() && hud.help,input.handbrake,input.boost);
+        if(active && game.workshopOpen()) {
+            game.workshopSticks(tracking.move.y,tracking.turn.x);
+            const Uint8* keys=SDL_GetKeyboardState(nullptr);
+            const float desktop=float(keys[SDL_SCANCODE_D])-float(keys[SDL_SCANCODE_A]);
+            const float steer=desktop!=0?desktop:(std::abs(physicalInput.steer)>.08f?physicalInput.steer:axis(tracking.move.x));
+            game.rotateShowroom(steer*1.7f*float(std::clamp(double(timing.predictedDisplayPeriod)*1.e-9,0.,.1)));
+        }
+        game.garageButtons(active && !menuFrame && !menu.open() && game.panelOpen(),input.handbrake,input.boost);
         if(active && !menuFrame && !menu.open()) {
-            const bool gripPaddles=hud.help || !virtualMode || physicalSteering;
-            game.paddles(hud.help,buttons.shiftDown || trackedShift<0 ||
+            const bool gripPaddles=game.panelOpen() || !virtualMode || physicalSteering;
+            game.paddles(game.panelOpen(),buttons.shiftDown || trackedShift<0 ||
                          (gripPaddles && tracking.squeezeHeld[0] && !previous.squeezeHeld[0]),
                          buttons.shiftUp || trackedShift>0 ||
                          (gripPaddles && tracking.squeezeHeld[1] && !previous.squeezeHeld[1]));
         }
         int crashes=game.mayhem.score.crashes;
         bool wasTotalled=game.car.damage.totalled;
-        if (active && !menuFrame && !menu.open() && !hud.help && !game.eventPanelOpen() && lastDisplayTime) {
+        if (active && !panelFrame && !menuFrame && !menu.open() && !game.panelOpen() && !game.eventPanelOpen() && lastDisplayTime) {
             accumulator += std::clamp(double(timing.predictedDisplayTime-lastDisplayTime)*1.e-9,0.,.125);
             while (accumulator >= tick) {
                 game.step(input,float(tick));
@@ -339,10 +345,11 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         lastDisplayTime=timing.predictedDisplayTime;
         if (!wasTotalled && game.car.damage.totalled) headset.haptic(.7f,120);
         else if (game.mayhem.score.crashes > crashes) headset.haptic(.4f,65);
-        bool driving = active && !menuFrame && !menu.open() && !hud.help && !game.eventPanelOpen();
+        bool driving = active && !panelFrame && !menuFrame && !menu.open() && !game.panelOpen() && !game.eventPanelOpen();
         wheel.feedback(game.car,driving,game.mayhem.score.crashes>crashes || (!wasTotalled && game.car.damage.totalled));
         audio.update(game,input,driving,menu.open());
         if(menu.open())menu.radioTitle=audio.radioTitle(game.car.x,game.car.z);
+        hud.help=game.panelOpen();
         hud.menu=menu.open()?&menu:nullptr;
         hud.virtualWheel=virtualMode;
         const auto cockpit=seatCamera(game);
@@ -411,7 +418,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
 }
 #else
 namespace fz {
-int playOpenXR(const std::filesystem::path&, Mode, bool strict, int, const Environment&, int, int, bool) {
+int playOpenXR(const std::filesystem::path&, Mode, bool strict, int, const Environment&, int, int, bool, bool, bool) {
     if (strict) throw std::runtime_error("This build of XR64 lacks OpenXR support");
     return -1;
 }

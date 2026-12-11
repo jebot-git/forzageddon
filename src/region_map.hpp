@@ -124,7 +124,7 @@ void drawRegionMap(Canvas& c,const Game& g,const MapGuidance& guidance,bool touc
         label(panelX,top+458,touch?"RIGHT CLICK":"ENTER",10,pin,true);
         label(panelX,top+479,garage?(g.mode==Mode::Roam?"Travel to garage":"Finish event to travel"):"Set waypoint",14,paper,true);
     }
-    label(x+16,top+537,touch?"A / B   Select waypoint     MENU   Drive":"UP / DOWN   Select waypoint     B / ESC   Drive",12,paper,true);
+    label(x+16,top+537,touch?"A / B  Waypoint     L CLICK  Garage     MENU  Back":"UP / DOWN  Waypoint     TAB  Garage     B / ESC  Back",12,paper,true);
     label(x+16,top+557,"(c) OpenStreetMap contributors  /  ODbL 1.0  /  openstreetmap.org/copyright",9,muted);
 }
 

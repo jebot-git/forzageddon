@@ -208,22 +208,6 @@ void glassMarks(iron::WorldMesh& m,const Game& g) {
     }
 }
 
-void serviceModel(iron::WorldMesh& mesh,const ActorModels& models,const Camera& cam,const Game& g,bool vr) {
-    auto [x,y,w,split]=ServiceLayout::forAspect(cam.aspect);
-    size_t begin=mesh.size();
-    const bool locked=g.browsingLocked();
-    models.appendCar(mesh,g.previewBody(),{},2.22f,.13f,0,locked?Vec3{.57f,.62f,.70f}:g.paintColor(),
-                     locked?RallySetup::Tarmac:g.car.setup,locked?Damage{}:g.car.damage,0,std::array<float,4>{},
-                     locked?VehicleTune{}:g.car.tune,locked?0:g.bodyKit);
-    const float px=x+split*.50f, py=y+167.f, scale=std::min(57.f,split*.15f);
-    for (size_t i=begin;i<mesh.size();++i) {
-        auto p=mesh[i].position;
-        float sx=px+p.x*scale,sy=py-(p.y*.94f+p.z*.31f)*scale;
-        float d=vr?1.98f+(p.z*.94f-p.y*.31f)*.065f:.67f+(p.z*.94f-p.y*.31f)*.016f;
-        mesh[i].position=cam.eye+cam.forward*d+
-            cam.right*((sx-cam.aspect*360)/360*cam.slope*d)+cam.up*((360-sy)/360*cam.slope*d);
-    }
-}
 void exhaustFlame(iron::WorldMesh& mesh,const Game& g) {
     const auto& car=g.car;
     const float sn=std::sin(car.yaw),cs=std::cos(car.yaw);
@@ -645,6 +629,12 @@ void Scene::appendBonnet(const Game& g) {
         vertices.push_back(v);
     }
 }
+iron::WorldMesh Scene::showroomCar(const Game& g) const {
+    iron::WorldMesh mesh;
+    models.appendCar(mesh,g.previewBody(),{},0,0,0,g.previewPaint(),g.previewSetup(),{},
+                     0,std::array<float,4>{},g.previewTune(),g.previewKit());
+    return mesh;
+}
 void Scene::appendTraffic(iron::WorldMesh& out,int variant,Vec3 origin,float yaw,float pitch,float roll,const Damage& damage) const {
     fleet.append(out,variant,origin,yaw,pitch,roll,damage);
 }
@@ -661,6 +651,12 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
         first=vertices.size();
     };
     overlayMesh.clear(); mirrorGlass.clear(); instruments.clear();
+    if(g.workshopOpen() && !options.menu) {
+        skyMesh.clear();
+        cockpitStart=0;
+        hud.append(overlayMesh,cam.localView(),g,options);
+        return vertices;
+    }
     buildSky(skyMesh,cam,g.environment);
     addPrecipitation(vertices,cam,g);
     hud.appendEventSigns(vertices,cam,g,options.touch);
@@ -730,7 +726,6 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
     // represented independently even when the car is far out on a route.
     const bool garage=showGarage(options,g);
     const auto overlayCamera=(garage || options.menu)?cam.localView():cam;
-    if (garage && g.garagePage!=Game::GaragePage::Map) serviceModel(overlayMesh,models,overlayCamera,g,options.vr);
     hud.append(overlayMesh,overlayCamera,g,options,notificationView);
     return vertices;
 }

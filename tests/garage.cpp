@@ -1,5 +1,8 @@
 #include "game.hpp"
 #include "main_menu.hpp"
+#include "map_navigation.hpp"
+#include "region.hpp"
+#include "workshop_layout.hpp"
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -8,6 +11,53 @@
 
 namespace {
 void require(bool ok,const char* why) { if (!ok) throw std::runtime_error(why); }
+void verifyWorkshopNavigation() {
+    using namespace fz;
+    using Page=Game::GaragePage;
+    Game g;
+    MainMenu menu;
+    menu.move(1);
+    require(menu.activate()==MenuAction::Workshop && !menu.open(),"Workshop opens from launcher");
+    g.openPanel(Page::Workshop,true);
+    auto site=g.activeRaceSite();float clock=g.worldTime,x=g.car.x,z=g.car.z,yaw=g.car.yaw;
+    g.rotateShowroom(.8f);
+    g.step({.throttle=1.f,.boost=true},.2f);
+    require(g.workshopOpen() && g.worldTime==clock && g.car.x==x && g.car.z==z && g.car.yaw==yaw &&
+            g.activeRaceSite()==site && g.showroomYaw==.8f,"Showroom inspection freezes the driving world");
+    g.workshopSticks(0,0);g.workshopSticks(0,.9f);g.workshopSticks(0,.9f);
+    require(g.catalog==1 && g.car.modelIndex==1,"Thumbstick advances catalog once per deflection");
+    g.selectTuneRow(int(TuneItem::Differential));g.adjustTune(1);g.adjustTune(1);
+    require(tuneIndex(g.previewTune(),TuneItem::Differential)==2 && tuneIndex(g.car.tune,TuneItem::Differential)==1,
+            "Locked component is inspectable without fitting it");
+    g.selectTuneRow(int(TuneItem::Count));g.adjustTune(-1);
+    require(g.previewKit()==2 && g.bodyKit==0,"Locked kit has its own showroom preview");
+    g.browseCar(1);
+    require(g.workshopOpen() && g.browsingLocked() && g.car.modelIndex==1 && g.previewKit()==0 &&
+            tuneIndex(g.previewTune(),TuneItem::Differential)==0,"Inspecting a locked chassis preserves the equipped build");
+    g.nextGaragePage();require(!g.workshopOpen() && g.garagePage==Page::Career,"Career is a separate page");
+    g.nextGaragePage();require(g.garagePage==Page::Guide,"Guide is a separate page");
+    g.nextGaragePage();require(g.garagePage==Page::Map,"Page key reaches the regional map");
+    g.nextGaragePage();require(g.workshopOpen(),"Page key wraps the map to the showroom");
+    g.openPanel(Page::Career);
+    menu.back(g);require(g.workshopOpen() && !menu.open(),"Information returns to the showroom");
+    menu.back(g);require(menu.open() && menu.item(menu.selected())==MenuAction::Workshop && !g.panelOpen(),
+                         "Closing title-launched garage returns to original menu");
+    g.openPanel(Page::Map);
+    const auto& garage=regionGarages().back();
+    g.mapSelection=int(mapPins().size())-1;
+    require(g.confirmMap() && g.workshopOpen() && std::hypot(g.car.x-garage.spawn.x,g.car.z-garage.spawn.z)<.05f,
+            "Activating a garage pin opens that service point's workshop");
+    require(!g.closePanel() && !g.panelOpen(),"Back from regional service returns to driving");
+    g.car.vz=9;
+    require(g.interact()!=SiteAction::Garage && !g.workshopOpen(),"A moving car passes the service entrance");
+    g.car.vz=0;
+    require(g.interact()==SiteAction::Garage && g.workshopOpen(),"Stopped service interaction opens showroom");
+    require(!g.closePanel() && !g.panelOpen() && std::abs(g.car.vz)<.001f,"Local service exits into the repaired car");
+    g.start(Mode::Rally);g.openPanel(Page::Workshop);clock=g.elapsed;
+    g.step({.throttle=1.f},.2f);
+    require(g.elapsed==clock && g.mode==Mode::Rally,"Opening showroom during a live rally preserves its timer and progress");
+    g.closePanel();g.step({},.05f);require(g.elapsed>clock,"Rally resumes after closing the showroom");
+}
 }
 int main() {
     using namespace fz;
@@ -15,6 +65,7 @@ int main() {
     if (!mkdtemp(pattern)) return 1;
     const auto path=std::filesystem::path(pattern)/"garage.cfg";
     try {
+        verifyWorkshopNavigation();
         Game game;
         game.useGarageFile(path);
         require(game.radioEnabled,"Fresh profile enables the radio");
