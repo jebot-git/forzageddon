@@ -32,6 +32,8 @@ def installed(directory, required):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=ROOT / "build-quest")
+    parser.add_argument("--online-endpoint", default=os.environ.get("FZ_ONLINE_ENDPOINT", ""),
+                        help="Package the operator's dedicated service hostname and optional UDP port")
     args = parser.parse_args()
     build = args.out.resolve()
     build.mkdir(parents=True, exist_ok=True)
@@ -59,7 +61,7 @@ def main():
     run("cmake", "-S", ROOT/"android", "-B", native, "-G", "Ninja",
         f"-DCMAKE_TOOLCHAIN_FILE={ndk}/build/cmake/android.toolchain.cmake", "-DCMAKE_BUILD_TYPE=Release",
         "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-32", "-DANDROID_STL=c++_static",
-        f"-DOPENXR_AAR={loader}")
+        f"-DOPENXR_AAR={loader}", f"-DFZ_ONLINE_ENDPOINT={args.online_endpoint}")
     run("cmake", "--build", native, "--parallel")
     # NativeActivity lives in the OS. The APK contains a manifest, assets and ELF libraries.
     run("cmake", "--install", native, "--prefix", build/"package", "--strip")

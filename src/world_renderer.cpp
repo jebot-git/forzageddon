@@ -74,6 +74,7 @@ WorldRenderer::~WorldRenderer() {
     for(auto& [key,cell]:resident) {release(cell.legacy); release(cell.regional);}
     renderer.release(serviceBay); renderer.release(displayCar);
     renderer.release(trafficMesh);
+    for(auto& [id,car]:onlineDraws)renderer.release(car.mesh);
     renderer.release(actors); renderer.release(mirrorGlass); renderer.release(instruments);
     glDeleteFramebuffers(1,&mirrorFramebuffer); glDeleteTextures(1,&mirrorTexture);
     glDeleteRenderbuffers(1,&mirrorDepth);
@@ -185,6 +186,7 @@ void WorldRenderer::casters(std::vector<Headlights::Slice>& terrain,std::vector<
         for(const auto& part:mesh->ranges) add(terrain,mesh->gpu.vao,part.draw);
     for(const auto& part:movingRanges) add(moving,actors.vao,part);
     for(const auto& part:trafficDraws) add(moving,trafficMesh.vao,part.range,&part.model);
+    for(const auto& [id,car]:onlineDraws)add(moving,car.mesh.vao,car.world,&car.pose);
     joinAdjacent(terrain); joinAdjacent(moving);
 }
 void WorldRenderer::visible(const avp::Matrix& projection,std::vector<Headlights::Slice>& terrain,std::vector<Headlights::Slice>& moving) {
@@ -217,9 +219,38 @@ void WorldRenderer::visible(const avp::Matrix& projection,std::vector<Headlights
     for(const auto& part:movingRanges) addMoving(part.bounds,{actors.vao,part.first,part.count});
     for(const auto& part:trafficDraws)
         addMoving(part.range.bounds,{trafficMesh.vao,part.range.first,part.range.count,&part.model});
+    const auto before=moving.size();
+    for(const auto& [id,car]:onlineDraws)
+        addMoving(car.world.bounds,{car.mesh.vao,0,car.mesh.count,&car.pose});
+    totals.onlineDrawn=int(moving.size()-before);
     totals.drawn=int(terrain.size()+moving.size());
     joinAdjacent(terrain); joinAdjacent(moving);
     totals.drawCalls=int(terrain.size()+moving.size());
+}
+void WorldRenderer::updateOnlineCars(Scene& scene,const Camera& cam,const Game& g) {
+    totals.onlineDrawn=0;
+    for(auto& [id,car]:onlineDraws)car.present=false;
+    for(const auto& driver:g.onlineCars) {
+        const auto& p=driver.pose;
+        const iron::Vec3 pos{p.x,p.y,p.z};
+        if(iron::length(pos-cam.eye)>270.f ||
+           iron::length(pos-iron::Vec3{g.car.x,g.car.y,g.car.z})<2.f)continue;
+        auto& car=onlineDraws[driver.id];
+        const std::array build{p.body,p.paint,p.setup,p.kit};
+        if(car.appearance!=build) {
+            const auto body=scene.onlineCar(p);
+            car.local=drawBounds(body);
+            renderer.release(car.mesh);car.mesh=renderer.upload(body);
+            car.appearance=build;
+        }
+        car.pose=actorModelMatrix(pos,p.yaw,p.pitch,p.roll);
+        car.world={0,car.mesh.count,instanceBounds(car.local,car.pose)};
+        car.present=true;
+    }
+    for(auto it=onlineDraws.begin();it!=onlineDraws.end();) {
+        if(it->second.present){++it;continue;}
+        renderer.release(it->second.mesh);it=onlineDraws.erase(it);
+    }
 }
 void WorldRenderer::updateShowroom(Scene& scene,const Camera& cam,const Game& game,HudOptions hud) {
     if(!serviceBay.vao) serviceBay=renderer.upload(showroomInterior());
@@ -260,6 +291,7 @@ void WorldRenderer::drawShowroom(const avp::Matrix& projection) {
     renderer.draw(overlay,frame);
 }
 void WorldRenderer::update(Scene& scene,const Camera& cam,const Game& game,HudOptions hud,const Camera* notificationView) {
+    updateOnlineCars(scene,cam,game);
     inShowroom=game.workshopOpen() && !hud.menu;
     if(inShowroom) {
         updateShowroom(scene,cam,game,hud);

@@ -6,6 +6,7 @@
 #include "career.hpp"
 #include "roster.hpp"
 #include "world.hpp"
+#include "online_types.hpp"
 #include <array>
 #include <map>
 #include <optional>
@@ -36,6 +37,8 @@ struct Record { float time{}; std::vector<GhostSample> path; int score{}; };
 
 class Game {
 public:
+    std::vector<OnlineDriver> onlineCars;
+    std::string onlineStatus;
     Game();
     void start(Mode);
     void start(Mode,int routeIndex);
@@ -101,6 +104,7 @@ public:
     const char* bodyName() const;
     const char* paintName() const;
     iron::Vec3 paintColor() const;
+    static iron::Vec3 paintColor(unsigned index);
     void step(Controls input, float dt);
     const std::vector<Gate>& gates() const;
     const char* eventName() const;

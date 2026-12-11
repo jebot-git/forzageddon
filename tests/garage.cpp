@@ -72,6 +72,12 @@ int main() {
         for(bool xr:{false,true}) {
             MainMenu menu(false,xr);
             menu.show();
+            menu.move(2);
+            require(menu.activate()==MenuAction::Online && menu.open(),"Online toggle keeps the launcher open for connection status");
+            const float onlineY=MainMenu::firstRow+2*MainMenu::stride+MainMenu::buttonHeight*.5f;
+            require(menu.point(menu.left(800)+32,onlineY,800) && menu.item(menu.selected())==MenuAction::Online,
+                    "Desktop and headset menus share the online action");
+            menu.show();
             menu.move(menu.rows()-2);
             require(menu.activate()==MenuAction::Radio && menu.open(),"Radio toggle keeps the pause menu open");
             const float width=800.f;

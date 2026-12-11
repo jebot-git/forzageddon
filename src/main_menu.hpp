@@ -2,16 +2,18 @@
 #include "game.hpp"
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <string_view>
 
 namespace fz {
-enum class MenuAction { Drive, Workshop, Steering, Radio, Quit };
+enum class MenuAction { Drive, Workshop, Online, Steering, Radio, Quit };
 class MainMenu {
     bool visible, xr, stickHeld{};
     int selection{};
 public:
     bool trackedWheel{}, saved{true};
     std::string_view radioTitle;
+    std::string onlineLabel{"JOIN ONLINE"},onlineDetail;
     explicit MainMenu(bool show=true,bool headset=false):visible(show),xr(headset){}
     bool open() const { return visible; }
     void show() { visible=true; selection=0; stickHeld=false; }
@@ -22,12 +24,13 @@ public:
     void shortcut(Game& game,Game::GaragePage page) {
         if(game.togglePanel(page)){show();selection=1;}
     }
-    int rows() const { return xr?5:4; }
+    int rows() const { return xr?6:5; }
     int selected() const { return selection; }
     MenuAction item(int row) const {
         if(row==0)return MenuAction::Drive;
         if(row==1)return MenuAction::Workshop;
-        if(xr && row==2)return MenuAction::Steering;
+        if(row==2)return MenuAction::Online;
+        if(xr && row==3)return MenuAction::Steering;
         return row==rows()-2?MenuAction::Radio:MenuAction::Quit;
     }
     void move(int delta) { selection=(selection+rows()+delta)%rows(); }
@@ -37,7 +40,7 @@ public:
     }
     MenuAction activate() {
         const auto action=item(selection);
-        if(action!=MenuAction::Steering && action!=MenuAction::Radio)visible=false;
+        if(action==MenuAction::Drive || action==MenuAction::Workshop || action==MenuAction::Quit)visible=false;
         return action;
     }
     static constexpr float firstRow=309.f, stride=54.f, buttonHeight=45.f;

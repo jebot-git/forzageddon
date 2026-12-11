@@ -1,5 +1,6 @@
 #include "desktop_xr.hpp"
 #include "desktop_garage.hpp"
+#include "online_drive.hpp"
 #include "xr64.hpp"
 
 #include <iostream>
@@ -115,7 +116,7 @@ int unavailable(bool strict, const std::string& reason) {
 }
 }
 
-int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int frameLimit, const Environment& initialEnvironment, int route, int garage, bool startMap, bool startMenu, bool startService) {
+int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int frameLimit, const Environment& initialEnvironment, int route, int garage, bool startMap, bool startMenu, bool startService, bool startOnline) {
     SpectatorWindow mirror;
     avp::XR headset;
     try {
@@ -142,6 +143,8 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         game.mapSelection=game.activeRaceSite();
     }
     MainMenu menu(startMenu,true);
+    OnlineDrive online;
+    if(startOnline)online.start(configuredOnlineEndpoint());
     menu.trackedWheel=wheel.virtualWheelEnabled();
     SeatedView seat;
     VirtualWheel virtualWheel;
@@ -160,6 +163,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         switch(menu.activate()){
         case MenuAction::Drive: break;
         case MenuAction::Workshop: game.openPanel(Game::GaragePage::Workshop,true); break;
+        case MenuAction::Online: online.toggle(); break;
         case MenuAction::Radio: game.toggleRadio(); break;
         case MenuAction::Steering:
             menu.trackedWheel=!menu.trackedWheel;
@@ -346,6 +350,8 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
         if (!wasTotalled && game.car.damage.totalled) headset.haptic(.7f,120);
         else if (game.mayhem.score.crashes > crashes) headset.haptic(.4f,65);
         bool driving = active && !panelFrame && !menuFrame && !menu.open() && !game.panelOpen() && !game.eventPanelOpen();
+        online.update(game,driving);
+        if(menu.open()){menu.onlineLabel=online.actionLabel();menu.onlineDetail=online.status();}
         wheel.feedback(game.car,driving,game.mayhem.score.crashes>crashes || (!wasTotalled && game.car.damage.totalled));
         audio.update(game,input,driving,menu.open());
         if(menu.open())menu.radioTitle=audio.radioTitle(game.car.x,game.car.z);
@@ -367,6 +373,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
             headset.endFrame([&](const XrView& view,int eye,int width,int height) {
                 const auto seatProjection=seat.projectionForSeat(view);
                 geometry.draw(seat.projection(cockpit,view),width,height,&seatProjection);
+                online.recordDraws(geometry.stats().onlineDrawn);
                 if(eye==0 && updateMirror) captured=mirror.blitEye(width,height);
                 ++eyes;
             },false);
@@ -396,6 +403,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
             SDL_Delay(8); // Session startup and standby do not call xrWaitFrame.
         }
     }
+    if(frameLimit>0 && !online.summary().empty())std::cout<<online.summary()<<'\n';
     if(frameLimit>0 && mirror.asynchronous)
         std::cout<<"Desktop preview (Wayland worker): "<<mirror.preview.framesPresented()<<" frames\n";
     if(!frameTimes.empty()) {
@@ -418,7 +426,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
 }
 #else
 namespace fz {
-int playOpenXR(const std::filesystem::path&, Mode, bool strict, int, const Environment&, int, int, bool, bool, bool) {
+int playOpenXR(const std::filesystem::path&, Mode, bool strict, int, const Environment&, int, int, bool, bool, bool, bool) {
     if (strict) throw std::runtime_error("This build of XR64 lacks OpenXR support");
     return -1;
 }

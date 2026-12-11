@@ -2,6 +2,7 @@
 #include "cockpit.hpp"
 #include "desktop_xr.hpp"
 #include "desktop_garage.hpp"
+#include "online_drive.hpp"
 #include "workshop_layout.hpp"
 #include "wheel.hpp"
 #include "map_navigation.hpp"
@@ -22,15 +23,15 @@ namespace {
 using namespace fz;
 constexpr float tick=1.f/120;
 struct Options {
-    bool offscreen{},desktop{},strictXR{},seat{},demo{},verify{},service{},map{},modeSelected{};
-    bool startMenu() const { return !(modeSelected || garage>=0 || demo || service || map || seat); }
+    bool offscreen{},desktop{},strictXR{},seat{},demo{},verify{},service{},map{},modeSelected{},online{};
+    bool startMenu() const { return !(modeSelected || garage>=0 || demo || service || map || seat || online); }
     int frames{},route{},garage{-1};
     std::filesystem::path screenshot,assets;
     Mode mode=Mode::Roam;
     Environment environment;
 };
 void usage() {
-    std::cout << "forzageddon [--vr | --desktop | --offscreen] [--mode roam|circuit|rally|junction|drag|time-attack|stunt]\n"
+    std::cout << "forzageddon [--vr | --desktop | --offscreen] [--mode roam|circuit|rally|junction|drag|time-attack|stunt] [--online]\n"
                  "            [--frames N] [--screenshot FILE.ppm] [--assets DIRECTORY] [--demo] [--service] [--seat-view] [--verify-frame]\n"
                  "            [--route INDEX | --garage INDEX] [--map] [--weather clear|rain|fog|snow] [--hour 0..24]\n"
                  "OpenXR by default. Touch, USB wheel, WASD or arrows to drive. B opens the region map. G opens the workshop. Enter to drive from the main menu. Escape returns to the menu.\n";
@@ -47,6 +48,7 @@ Options parse(int argc,char** argv) {
         else if (flag=="--desktop") opts.desktop=true;
         else if (flag=="--vr") opts.strictXR=true;
         else if (flag=="--map") opts.map=true;
+        else if (flag=="--online") opts.online=true;
         else if (flag=="--service") opts.service=true;
         else if (flag=="--seat-view") opts.seat=true;
         else if (flag=="--demo") opts.demo=true;
@@ -131,7 +133,7 @@ void capture(int width,int height,const Options& opts) {
 
 int play(const Options& opts) {
     if (!opts.desktop && !opts.offscreen && !opts.demo && !opts.verify && opts.screenshot.empty()) {
-        int result=playOpenXR(assetsPath(opts),opts.mode,opts.strictXR,opts.frames,opts.environment,opts.route,opts.garage,opts.map,opts.startMenu(),opts.service);
+        int result=playOpenXR(assetsPath(opts),opts.mode,opts.strictXR,opts.frames,opts.environment,opts.route,opts.garage,opts.map,opts.startMenu(),opts.service,opts.online);
         if (result>=0) return result;
     }
     xr64::Config config;
@@ -153,6 +155,8 @@ int play(const Options& opts) {
     std::unique_ptr<Wheel> wheel;
     if (!opts.offscreen) { sound=std::make_unique<DriveAudio>(assets); wheel=std::make_unique<Wheel>(); }
     MainMenu menu(opts.startMenu());
+    OnlineDrive online;
+    if(opts.online)online.start(configuredOnlineEndpoint());
     HudOptions hud;
     if(opts.service)game.openPanel(Game::GaragePage::Workshop);
     if (opts.map) {
@@ -190,6 +194,7 @@ int play(const Options& opts) {
                 case MenuAction::Workshop: game.openPanel(Game::GaragePage::Workshop,true); break;
                 case MenuAction::Drive: break;
                 case MenuAction::Quit: quit=true; break;
+                case MenuAction::Online: online.toggle(); break;
                 case MenuAction::Radio: game.toggleRadio(); break;
                 case MenuAction::Steering: break;
                 }
@@ -327,6 +332,8 @@ int play(const Options& opts) {
             }
         }
         const bool driving=focused && !panelFrame && !menuFrame && !menu.open() && !game.panelOpen() && !game.eventPanelOpen();
+        online.update(game,(opts.offscreen || focused) && !menuFrame && !panelFrame && !menu.open());
+        if(menu.open()){menu.onlineLabel=online.actionLabel();menu.onlineDetail=online.status();}
         if (wheel) wheel->feedback(game.car,driving,game.mayhem.score.crashes>crashes || (!wasTotalled && game.car.damage.totalled));
         if (sound) sound->update(game,controls,driving,menu.open());
         const float aspect=float(std::max(width,1))/std::max(height,1);
@@ -350,6 +357,7 @@ int play(const Options& opts) {
         projection=(seatedDriving ? desktopDriverView(cam) : cam).projection();
         renderer.update(scene,cam,game,hud);
         renderer.draw(projection,width,height);
+        online.recordDraws(renderer.stats().onlineDrawn);
         if (opts.verify) {
             const auto& stats=renderer.stats();
             if(game.workshopOpen() && !hud.menu) {
@@ -367,6 +375,7 @@ int play(const Options& opts) {
         if(window) renderer.draw(projection,width,height);
         capture(width,height,opts);
     }
+    if(opts.frames && !online.summary().empty())std::cout<<online.summary()<<'\n';
     if (opts.frames || opts.offscreen || opts.demo) {
         std::cout<<game.eventName()<<" | position "<<game.car.x<<", "<<game.car.z
                  <<" | speed "<<std::round(3.6f*std::hypot(game.car.vx,game.car.vz))<<" km/h";

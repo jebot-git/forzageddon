@@ -17,6 +17,7 @@
 #include <openxr/openxr_platform.h>
 
 #include "world_renderer.hpp"
+#include "online_drive.hpp"
 #include "quest_audio.hpp"
 #include "quest_wheel.hpp"
 #include "map_navigation.hpp"
@@ -304,6 +305,7 @@ class Quest {
     android_app* app;
     fz::QuestWheel wheel;
     fz::Game game;
+    fz::OnlineDrive online;
     fz::MainMenu menu{true,true};
     const std::filesystem::path assets;
     fz::QuestAudio audio;
@@ -329,6 +331,7 @@ class Quest {
         virtualWheel.shift(0.f,false);
         touchNeedsNeutral=true;
         audio.update(game,{},false);
+        online.update(game,false);
         lastTime=0;
         remainder=0;
     }
@@ -495,6 +498,7 @@ class Quest {
                 if(input.restart){
                     switch(menu.activate()){
                     case fz::MenuAction::Drive: break;
+                    case fz::MenuAction::Online: online.toggle(); break;
                     case fz::MenuAction::Workshop: game.openPanel(fz::Game::GaragePage::Workshop,true); break;
                     case fz::MenuAction::Radio: game.toggleRadio(); break;
                     case fz::MenuAction::Steering:
@@ -541,12 +545,14 @@ class Quest {
             }
         }
         constexpr double step=1./120.;
-        if(focused&&!panelFrame&&!menuFrame&&!menu.open()&&!game.panelOpen()&&!game.eventPanelOpen()&&lastTime) {
+        const bool driving=focused&&!panelFrame&&!menuFrame&&!menu.open()&&!game.panelOpen()&&!game.eventPanelOpen();
+        if(driving&&lastTime) {
             remainder+=std::clamp(double(time-lastTime)*1.e-9,0.,.10);
             while(remainder>=step) { game.step(input.car,static_cast<float>(step)); remainder-=step; }
         } else remainder=0;
-        lastTime=focused&&!panelFrame&&!menuFrame&&!menu.open()&&!game.panelOpen()&&!game.eventPanelOpen()?time:0;
-        audio.update(game,input.car,focused&&!panelFrame&&!menuFrame&&!menu.open()&&!game.panelOpen()&&!game.eventPanelOpen());
+        lastTime=driving?time:0;
+        audio.update(game,input.car,driving);
+        online.update(game,driving);
     }
     bool project(XrTime time,std::array<XrCompositionLayerProjectionView,2>& layers) {
         XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
@@ -578,7 +584,11 @@ class Quest {
                            (views[0].pose.position.y+views[1].pose.position.y)*.5f,
                            (views[0].pose.position.z+views[1].pose.position.z)*.5f};
         const auto notificationView=seat.headCamera(camera,headPose);
-        if(menu.open())menu.radioTitle=audio.radioTitle(game.car.x,game.car.z);
+        if(menu.open()) {
+            menu.radioTitle=audio.radioTitle(game.car.x,game.car.z);
+            menu.onlineLabel=online.actionLabel();
+            menu.onlineDetail=online.status();
+        }
         graphics.renderer->update(scene,camera,game,{game.panelOpen(),false,true,true,menu.open()?&menu:nullptr,wheel.virtualWheelEnabled()},&notificationView);
         for(size_t i=0;i<eyes.size();i++) {
             const auto& eye=eyes[i];
@@ -659,6 +669,7 @@ public:
             if(app->destroyRequested) break;
             xrEvents();
             if(running&&!quit) frame();
+            else if(!quit) online.update(game,false);
         }
     }
 };

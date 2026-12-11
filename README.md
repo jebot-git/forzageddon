@@ -1,6 +1,6 @@
 # Forzageddon
 
-A single-player open-world racing and rally game for desktop and seated OpenXR on Quest 3. Explore 267 km of roads and forest tracks across the Dyfi valleys and four linked Welsh rally venues. The fictional Cinder Vale industrial district connects to the Welsh road network and retains its crash junction, traffic and quarry. The game uses XR64, Gouraud-shaded scenery and native MD3 vehicles.
+An open-world racing and rally game for desktop and seated OpenXR on Quest 3. Explore 267 km of roads and forest tracks across the Dyfi valleys and four linked Welsh rally venues. The fictional Cinder Vale industrial district connects to the Welsh road network and retains its crash junction, traffic and quarry. The game uses XR64, Gouraud-shaded scenery and native MD3 vehicles.
 
 ![Welsh rally region map with the Great Orme stage selected](docs/dyfi-map.png)
 
@@ -8,7 +8,7 @@ On a normal launch, choose **Drive** to enter free drive with your saved car, or
 
 The car radio tunes automatically as you drive. Cinder Vale has power pop, Dyfi has grunge and punk, Great Orme has coastal lo-fi, Mydroilyn has guitar jazz, Nant y Moch has night-driving synth, and Y Diafol has phonk. Each station cycles two full HoliznaCC0 recordings bundled as XR64 MOP1 scores for offline play. Radio volume drops during co-driver calls. Open the main menu to see the station and track or switch the radio off for your profile. The region map shows the station serving a selected destination. [Station playlists and music credits](assets/licenses/regional-radio.md)
 
-The multiplayer evaluation covers invitation-only free roam and races that some convoy members can join while others keep driving. It includes a reproducible four-driver transport probe. [Multiplayer evaluation](docs/multiplayer-evaluation.md)
+Choose **Join Online** on a service-configured client to share free roam with up to three other drivers. Solo driving, events and the garage are available offline. [Online free-roam setup](#online-free-roam-prototype)
 
 ## Play on Linux desktop
 
@@ -18,6 +18,28 @@ Build the current checkout using the instructions below. The published v0.6.0 ar
 tar -xzf forzageddon-linux-x86_64.tar.gz
 ./forzageddon-linux-x86_64/forzageddon --desktop
 ```
+
+## Online free-roam prototype
+
+All multiplayer connections go through the operator’s dedicated ENet service. Desktop, PC OpenXR and Quest drivers see one another’s cars in free roam. Cars pass through one another. Vehicle handling, traffic, weather, event results and career progress run locally. Leaving for a solo event hides your car from the room and returning to free roam makes it visible again. A cyan marker identifies another driver’s car. [Two clients driving in Cinder Vale](docs/online-free-roam.jpg)
+
+**Run the dedicated service.** Use a Linux host with a publicly reachable IPv4 address or hostname and allow inbound UDP on the service port (default 29597). From a checkout with the XR64 submodule initialized, build the server with a C++20 toolchain and CMake. The server-only build fetches pinned dependencies as needed.
+
+```sh
+cmake -S . -B build-server -DFZ_SERVER_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-server --target forzageddon-server
+./build-server/forzageddon-server --port 29597
+```
+
+**Configure the clients.** Replace `race.example.org` with the service’s actual DNS name. Configure desktop builds with `-DFZ_ONLINE_ENDPOINT=race.example.org:29597` or set the environment variable when starting an existing development build. Quest stores the endpoint in the APK at build time.
+
+```sh
+FZ_ONLINE_ENDPOINT=race.example.org:29597 ./build/forzageddon --desktop --online
+FZ_ONLINE_ENDPOINT=race.example.org:29597 ./build/forzageddon --vr --online
+python3 tools/build_quest.py --online-endpoint race.example.org:29597
+```
+
+From the main menu, choose **Join Online**, wait for the room count, then choose **Drive**. **Leave Online** disconnects you from the room. Unconfigured builds support solo play. This prototype ships without a hosted service. Accounts, matchmaking and ad-hoc multiplayer races are future work. [Protocol evaluation and convoy design](docs/multiplayer-evaluation.md)
 
 ## Play on Quest 3
 

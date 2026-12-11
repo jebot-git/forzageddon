@@ -1,4 +1,5 @@
 #include "render.hpp"
+#include "vehicle_contact.hpp"
 #include "cockpit.hpp"
 #include "arms.hpp"
 #include "region.hpp"
@@ -638,6 +639,12 @@ iron::WorldMesh Scene::showroomCar(const Game& g) const {
 void Scene::appendTraffic(iron::WorldMesh& out,int variant,Vec3 origin,float yaw,float pitch,float roll,const Damage& damage) const {
     fleet.append(out,variant,origin,yaw,pitch,roll,damage);
 }
+iron::WorldMesh Scene::onlineCar(const OnlinePose& car) const {
+    iron::WorldMesh result;
+    models.appendCar(result,modelForCar(car.body),{},0,0,0,Game::paintColor(car.paint),
+                     static_cast<RallySetup>(car.setup),{},0,std::array<float,4>{},{},car.kit);
+    return result;
+}
 
 const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions options,const Camera* notificationView) {
     vertices.clear();
@@ -661,6 +668,14 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
     addPrecipitation(vertices,cam,g);
     hud.appendEventSigns(vertices,cam,g,options.touch);
     roadMarks(vertices,g.mayhem);
+    for(const auto& driver:g.onlineCars) {
+        const auto& p=driver.pose;
+        if(std::hypot(p.x-cam.eye.x,p.z-cam.eye.z)>270.f)continue;
+        // The blue marker remains visible when two non-colliding cars share a spawn.
+        const Vec3 center{p.x,p.y+playerRoofHeight(p.body)+.72f,p.z};
+        const Vec3 right=cam.right*.24f,up{0,.20f,0},cyan{.22f,.86f,1.f};
+        triangle(vertices,center-right,center+right,center-up,cyan);
+    }
     for (const Gib& piece:g.mayhem.gibs) models.appendGib(vertices,piece);
     if (const auto* gate=g.target()) beacon(vertices,*gate,g.mode==Mode::Rally?5.5f:7.5f,g.worldTime);
     finishRange();

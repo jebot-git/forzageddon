@@ -160,6 +160,13 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
             const float top=MainMenu::firstRow+i*MainMenu::stride;
             const bool focus=i==menu.selected();
             c.box(x+16,top,w-32,MainMenu::buttonHeight,focus?yellow:rail,.82f);
+            if(action==MenuAction::Online) {
+                const bool detail=!menu.onlineDetail.empty();
+                label(x+29,top+(detail?19:29),menu.onlineLabel,detail?15.f:19.f,focus?ink:white,true);
+                if(detail) label(x+29,top+36,menu.onlineDetail,
+                                 std::min(12.f,(w-54)/(menu.onlineDetail.size()*.78f)),focus?ink:muted);
+                continue;
+            }
             if(action==MenuAction::Radio) {
                 label(x+29,top+19,g.radioEnabled?"RADIO   /   ON":"RADIO   /   OFF",15.f,focus?ink:white,true);
                 std::string station(radioStationName(radioRegionAt(g.car.x,g.car.z)));
@@ -354,6 +361,10 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
     const auto location=locationName({g.car.x,g.car.z});
     label(left+12,top+64,location,std::min(13.f,127.f/location.size()),muted,true,.2f);
     label(left+114,top+64,conditions,11,orange);
+    if(g.mode==Mode::Roam && !g.onlineStatus.empty()) {
+        c.box(left,top+76,221,24,ink);
+        label(left+12,top+92,g.onlineStatus,11.f,white);
+    }
     if (g.mode!=Mode::Roam) {
         c.box(left,top+76,221,62,ink);
         label(left+12,top+96,g.eventName(),15,white,true);

@@ -555,8 +555,11 @@ const char* Game::paintName() const {
     return colors.at(paint);
 }
 iron::Vec3 Game::paintColor() const {
+    return paintColor(paint);
+}
+iron::Vec3 Game::paintColor(unsigned index) {
     constexpr std::array<iron::Vec3,4> colors{{{.94f,.235f,.108f},{.16f,.67f,.82f},{.86f,.83f,.18f},{.31f,.68f,.44f}}};
-    return colors.at(paint);
+    return colors.at(index);
 }
 iron::Vec3 Game::previewPaint() const {
     return browsingLocked()?iron::Vec3{.94f,.235f,.108f}:paintColor();

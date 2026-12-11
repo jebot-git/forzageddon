@@ -10,6 +10,7 @@
 
 namespace fz {
 struct StreamStats {
+    int onlineDrawn{};
     int cells{}, distantTiles{}, bakedDistantTiles{}, gpuVertices{}, uploaded{}, batches{}, frustumCulled{}, occluded{}, drawn{}, drawCalls{};
 };
 class WorldRenderer {
@@ -56,6 +57,16 @@ private:
     iron::MeshRenderer::GpuMesh trafficMesh;
     std::array<DrawRange,trafficVariants> trafficRanges{};
     std::vector<TrafficDraw> trafficDraws;
+    struct OnlineDraw {
+        iron::MeshRenderer::GpuMesh mesh{};
+        DrawBounds local{};
+        DrawRange world{};
+        avp::Matrix pose{};
+        std::array<int,4> appearance{-1,-1,-1,-1};
+        bool present{};
+    };
+    std::map<std::uint32_t,OnlineDraw> onlineDraws;
+    void updateOnlineCars(Scene&,const Camera&,const Game&);
     StreamStats totals;
     iron::MeshRenderer renderer;
     Headlights headlights;

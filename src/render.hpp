@@ -73,6 +73,7 @@ public:
     iron::WorldMesh environment() const { return staticWorld(); }
     const iron::WorldMesh& build(const Camera&, const Game&, HudOptions,const Camera* notificationView=nullptr);
     iron::WorldMesh showroomCar(const Game&) const;
+    iron::WorldMesh onlineCar(const OnlinePose&) const;
     void appendTraffic(iron::WorldMesh&,int variant,iron::Vec3 origin={},float yaw=0,float pitch=0,float roll=0,
                        const Damage& damage={}) const;
     const std::vector<TrafficInstance>& trafficInstances() const { return traffic; }
