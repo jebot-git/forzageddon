@@ -240,6 +240,24 @@ int main() {
     check(std::abs(load - 1200.f*9.81f) < 10.f && std::abs(parked.y)<.001f, "static wheel loads balance vehicle weight");
     onTrack(parked, {}, 1, ditch);
     check(!parked.wheels[0].grounded && parked.wheels[1].grounded && !parked.airborne, "a ditch unloads a single tire");
+    check(std::abs(parked.wheels[0].hubTravel+.105f)<.001f && std::abs(parked.wheels[1].hubTravel)<.001f,
+          "unsupported corner extends, opposite hub stays at ride height");
+    for(auto stage:{RallySetup::Tarmac,RallySetup::Gravel,RallySetup::Raid}) for(int tire=0;tire<3;++tire) {
+        Car rolling{.vz=12.f,.setup=stage};
+        setTuneIndex(rolling.tune,TuneItem::Tires,tire);
+        onTrack(rolling,{},1);
+        const float radius=tireRadius(tireSetupFor(stage,rolling.tune));
+        for(auto& wheel:rolling.wheels) check(std::abs(wheel.angle*radius-wheel.rimSpeed*tick)<.00001f,
+              "rendered tread covers the distance travelled at its fitted radius");
+    }
+    VehicleTune motor;
+    for(int model=0;model<carCount;++model) {
+        for(int swap=0;swap<3;++swap) {
+            setTuneIndex(motor,TuneItem::Engine,swap);
+            const float limiter=swap==0?carSpec(model).redlineRpm:(swap==1?8050.f:6500.f);
+            check(engineRedlineRpm(motor,model)==limiter,"tachometer redline follows the installed engine");
+        }
+    }
     // A one-step fixture omits damper velocity so the difference at the opposite tire
     // measures bar torsion directly. Symmetric heave supplies the ordinary spring load.
     constexpr std::array<std::array<float,2>,3> stageBars{{{6300,4800},{4200,3600},{2400,2100}}};

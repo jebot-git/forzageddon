@@ -1,4 +1,5 @@
 #include "audio.hpp"
+#include "cockpit.hpp"
 #include "desktop_xr.hpp"
 #include "desktop_garage.hpp"
 #include "wheel.hpp"
@@ -162,6 +163,7 @@ int play(const Options& opts) {
     int width=config.width,height=config.height;
     using Clock=std::chrono::steady_clock;
     Camera cam=chaseCamera(game,cameraYaw,float(width)/height);
+    avp::Matrix projection{};
     auto last=Clock::now();
     double accumulator=0;
     for (int frame=0;!opts.frames || frame<opts.frames;++frame) {
@@ -312,8 +314,10 @@ int play(const Options& opts) {
         hud.vr=seated;
         if(menu.open() && sound)menu.radioTitle=sound->radioTitle(game.car.x,game.car.z);
         hud.menu=menu.open()?&menu:nullptr;
+        const bool seatedDriving=seated && !hud.help && !menu.open() && !game.eventPanelOpen();
+        projection=(seatedDriving ? desktopDriverView(cam) : cam).projection();
         renderer.update(scene,cam,game,hud);
-        renderer.draw(cam.projection(),width,height);
+        renderer.draw(projection,width,height);
         if (opts.verify) {
             const auto& stats=renderer.stats();
             if (stats.cells!=residentLimit || stats.gpuVertices==0 || stats.drawCalls==0 ||
@@ -325,7 +329,7 @@ int play(const Options& opts) {
     }
     if (opts.verify || !opts.screenshot.empty()) {
         // A swap invalidates the desktop back buffer. Redraw it for a requested readback.
-        if(window) renderer.draw(cam.projection(),width,height);
+        if(window) renderer.draw(projection,width,height);
         capture(width,height,opts);
     }
     if (opts.frames || opts.offscreen || opts.demo) {

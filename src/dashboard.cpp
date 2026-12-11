@@ -120,7 +120,7 @@ void Dashboard::appendInstruments(iron::WorldMesh& mesh,const Camera& cam,const 
     const std::string gear=g.car.damage.totalled?(g.submerged?"FLOOD":"STOP"):
                            (isManual(g.car.tune)?"M ":"A ")+reading.gear;
     gauge(sockets[1],reading.rpm/maxRpm,"RPM X1000",gear,rpmTicks,
-          carSpec(g.car.modelIndex).redlineRpm/maxRpm,g.car.damage.totalled);
+          engineRedlineRpm(g.car.tune,g.car.modelIndex)/maxRpm,g.car.damage.totalled);
 
     gauge(sockets[2],g.nitro.charge,"N2O",g.nitro.active?"ON":"",boostTicks,1.f,g.nitro.active);
     if(g.mode==Mode::Roam) {

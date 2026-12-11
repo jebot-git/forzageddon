@@ -38,6 +38,7 @@ SOURCES = {
     ),
 }
 TRIANGLE_BUDGET = 1920
+POSES = ("step_l", "step_r", "stand", "flinch", "run_l", "pass_l", "run_r", "pass_r")
 
 
 def source(cache, name, digest):
@@ -60,7 +61,7 @@ def rotation(axis, degrees):
     angle = np.deg2rad(degrees)
     c, s = np.cos(angle), np.sin(angle)
     m = np.eye(4)
-    a, b = {"x": (1, 2), "z": (0, 1)}[axis]
+    a, b = {"x": (1, 2), "y": (2, 0), "z": (0, 1)}[axis]
     m[a, a] = m[b, b] = c
     m[a, b], m[b, a] = -s, s
     return m
@@ -140,7 +141,7 @@ class Avatar:
         return self.region(self.parent[node]) if node in self.parent else "torso"
 
     @lru_cache(None)
-    def pose(self, index, stride):
+    def pose(self, index, frame):
         node = self.g["nodes"][index]
         if node.get("rotation", [0, 0, 0, 1]) != [0, 0, 0, 1] or node.get(
             "scale", [1, 1, 1]
@@ -152,19 +153,47 @@ class Avatar:
         local[:3, 3] = node.get("translation", [0, 0, 0])
         bone = self.bones.get(index, "")
         side = 1 if bone.startswith("left") else -1
-        swing = side * stride
-        if bone.endswith("UpperArm"):
-            local = local @ rotation("x", -swing * 22) @ rotation("z", side * 71)
-        elif bone.endswith("LowerArm"):
-            local = local @ rotation("x", 12)
-        elif bone.endswith("UpperLeg"):
-            local = local @ rotation("x", swing * 23)
-        elif bone.endswith("LowerLeg"):
-            local = local @ rotation("x", -8 - max(0, -swing) * 17)
-        elif bone.endswith("Foot"):
-            local = local @ rotation("x", -swing * 9)
+        # In bind space the upper arms point sideways. Fold the elbows about
+        # their local Y axis after lowering the shoulders, towards VRM -Z.
+        if frame < 3:
+            swing = side * (-1, 1, 0)[frame]
+            if bone.endswith("UpperArm"):
+                local = local @ rotation("x", -swing * 22) @ rotation("z", side * 71)
+            elif bone.endswith("LowerArm"):
+                local = local @ rotation("x", 12)
+            elif bone.endswith("UpperLeg"):
+                local = local @ rotation("x", swing * 23)
+            elif bone.endswith("LowerLeg"):
+                local = local @ rotation("x", -8 - max(0, -swing) * 17)
+            elif bone.endswith("Foot"):
+                local = local @ rotation("x", -swing * 9)
+        elif frame == 3:
+            if bone.endswith("UpperArm"):
+                local = local @ rotation("x", 64) @ rotation("z", side * 62)
+            elif bone.endswith("LowerArm"):
+                local = local @ rotation("z", -side * 92) @ rotation("y", -side * 35)
+            elif bone in ("spine", "neck"):
+                local = local @ rotation("x", -12)
+            elif bone.endswith("UpperLeg"):
+                local = local @ rotation("x", 15)
+            elif bone.endswith("LowerLeg"):
+                local = local @ rotation("x", -31)
+        else:
+            cycle = (frame - 4 + (0 if side == 1 else 2)) % 4
+            if bone in ("spine", "chest"):
+                local = local @ rotation("x", -7)
+            elif bone.endswith("UpperArm"):
+                local = local @ rotation("x", (-49, -10, 52, 13)[cycle]) @ rotation("z", side * 70)
+            elif bone.endswith("LowerArm"):
+                local = local @ rotation("y", -side * (75, 65, 89, 80)[cycle])
+            elif bone.endswith("UpperLeg"):
+                local = local @ rotation("x", (47, 13, -32, 23)[cycle])
+            elif bone.endswith("LowerLeg"):
+                local = local @ rotation("x", (-28, -12, -55, -83)[cycle])
+            elif bone.endswith("Foot"):
+                local = local @ rotation("x", (-14, 0, 23, 8)[cycle])
         return (
-            self.pose(self.parent[index], stride) @ local
+            self.pose(self.parent[index], frame) @ local
             if index in self.parent
             else local
         )
@@ -172,7 +201,7 @@ class Avatar:
     @cached_property
     def transforms(self):
         frames = []
-        for stride in (-1, 1, 0):
+        for frame in range(len(POSES)):
             skins = []
             for skin in self.g["skins"]:
                 bind = (
@@ -181,7 +210,7 @@ class Avatar:
                     .transpose(0, 2, 1)
                 )
                 skins.append(
-                    np.stack([self.pose(i, stride) for i in skin["joints"]]) @ bind
+                    np.stack([self.pose(i, frame) for i in skin["joints"]]) @ bind
                 )
             frames.append(skins)
         return frames
@@ -212,10 +241,10 @@ def paint(material, style, center_y):
     if any(part in material for part in ("Brow", "Eyeline", "Eyelash")):
         return "graphite"
     if "Mouth" in material:
-        return "umber"
+        return "lips"
     if "_SKIN" in material:
         if style == "spectator" and "_Body_" in material and center_y < 0.57:
-            return "slate"
+            return "tights"
         return "skin"
     if "Tops" in material:
         if style == "marshal":
@@ -303,7 +332,7 @@ def simplify(groups):
         source = np.concatenate([corners for corners, _ in blocks], axis=1)
         regions = np.concatenate([r for _, r in blocks])
         centers = source[2].mean(axis=1)
-        corners = source.reshape(3, -1, 3)
+        corners = source.reshape(len(POSES), -1, 3)
         _, indices, faces = np.unique(
             np.round(corners[2], 6), axis=0, return_index=True, return_inverse=True
         )
@@ -393,10 +422,11 @@ def bake(style, avatar, output):
     reduced = list(simplify(groups))
     if not reduced:
         raise ValueError("Avatar reduction produced no geometry")
-    minimum = np.min([np.min(frames[:, :, 1]) for _, frames, _, _ in reduced])
-    maximum = np.max([np.max(frames[:, :, 1]) for _, frames, _, _ in reduced])
+    minimum = np.min([np.min(frames[:3, :, 1]) for _, frames, _, _ in reduced])
+    maximum = np.max([np.max(frames[:3, :, 1]) for _, frames, _, _ in reduced])
     scale = (1.78 if style == "marshal" else 1.70) / (maximum - minimum)
-    walk = [Model(), Model()]
+    foot_height = np.min([np.min(frames[:, :, 1], axis=1) for _, frames, _, _ in reduced], axis=0)
+    poses = [Model() for _ in POSES]
     debris = defaultdict(Model)
     seams = defaultdict(list)
     for mat, frames, tris, regions in reduced:
@@ -411,23 +441,32 @@ def bake(style, avatar, output):
             )
             colors = colors.astype("<U16")
             colors[scalp] = "slate" if style == "marshal" else "umber"
-        frames[:, :, 1] -= minimum
+        frames[:, :, 1] -= foot_height[:, None]
         frames *= scale
         seam_points(frames[2], tris, regions, seams)
         for color in sorted(set(colors)):
             mask = colors == color
             used, ix = np.unique(tris[mask], return_inverse=True)
-            for model, vs in zip(walk, frames[:2]):
+            for model, vs in zip(poses, frames):
                 model.add(color, vs[used], ix.reshape(-1, 3))
             for region in sorted(set(regions[mask])):
                 used, ix = np.unique(
                     tris[mask & (regions == region)], return_inverse=True
                 )
                 debris[region].add(color, frames[2, used], ix.reshape(-1, 3))
-    md3(style, walk, ["step_l", "step_r"], output)
-    triangles = sum(len(t) for _, t in walk[0].parts.values())
+    def cloth_uv(model):
+        # Rest-pose coordinates keep the fabric fixed to animated triangles.
+        # The same projection in full-body space also matches detached pieces.
+        return {
+            name: [(3.2 * (x + .63 * z), 3.2 * y) for x, y, z in vertices]
+            for name, (vertices, _) in model.parts.items()
+            if name in ("coat", "jacket", "denim")
+        }
+
+    md3(style, poses, POSES, output, cloth_uv(poses[2]))
+    triangles = sum(len(t) for _, t in poses[0].parts.values())
     print(
-        f"{style}: {source_count} source triangles -> {triangles} triangles x 2 gait frames"
+        f"{style}: {source_count} source triangles -> {triangles} triangles x {len(POSES)} poses"
     )
     close_seams(debris, seams)
     profile = []
@@ -448,7 +487,7 @@ def bake(style, avatar, output):
         for color, (vertices, tris) in piece.parts.items():
             centered.add(color, np.asarray(vertices) - center, tris)
         prefix = "gib_" if style == "marshal" else "spectator_gib_"
-        md3(prefix + name, [centered], ["debris"], output)
+        md3(prefix + name, [centered], ["debris"], output, cloth_uv(piece))
     return profile
 
 

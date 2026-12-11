@@ -1,5 +1,6 @@
 #pragma once
 #include "game.hpp"
+#include "traffic.hpp"
 #include "main_menu.hpp"
 #include "map_guidance.hpp"
 #include "streaming.hpp"
@@ -45,13 +46,14 @@ struct TrafficInstance {
     int variant{};
     avp::Matrix model;
 };
-inline constexpr int trafficVariants=8;
+
 
 class Scene {
     iron::WorldMesh vertices;
     std::vector<DrawRange> movingRanges;
     std::vector<TrafficInstance> traffic;
     ActorModels models;
+    TrafficFleet fleet;
     Dashboard hud;
     iron::WorldMesh skyMesh, overlayMesh, bonnet, mirrorGlass, instruments;
     int cockpitStart{};

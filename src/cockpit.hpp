@@ -1,5 +1,6 @@
 #pragma once
 #include "render.hpp"
+#include "materials.hpp"
 
 namespace fz {
 struct Mirror {
@@ -11,16 +12,32 @@ struct Mirror {
     }
 };
 constexpr int mirrorAtlasWidth=640,mirrorAtlasHeight=256;
-// Chassis-space dimensions in metres. The three mirrors share the same
-// attachment points as the header and the front corners of the door cards.
+// Chassis-space dimensions in metres. Mirrors attach to the inside of the
+// windscreen and the forward corners of the door cards.
+enum class CabinTrim { Rally, Touring, Utility, Vintage, Prototype };
 struct Cabin {
+    // All stations are measured from the chassis origin, before suspension lift.
     float halfWidth, roofHalfWidth, belt, roof, scuttle, header, rear, seatX, seatY, seatZ;
+    float cowlY;
+    CabinTrim trim;
     bool openTop{};
-    float bonnetStart{},bonnetJoint{};
-    float bonnetCut() const {return std::max(scuttle,bonnetStart);}
     iron::Vec3 local(float x,float y,float z) const { return {x-seatX,y-seatY,z-seatZ}; }
+    // Position on the inside of the windscreen, between the two pillar trims.
+    // horizontal -1..1 and height 0..1 span only the visible pane.
+    iron::Vec3 windscreen(float horizontal,float height) const;
 };
+struct CabinFinish {
+    iron::Vec3 dash,upholstery,accent;
+    float rimRadius, rimThickness, wheelIncline;
+    int spokes;
+};
+const CabinFinish& cabinFinish(CabinTrim);
+Material fasciaMaterial(CabinTrim);
+struct GearLever {iron::Vec3 pivot,knob; bool column;};
+GearLever gearLever(const Cabin&,int gear,bool manual);
 const Cabin& cabinForCar(int modelIndex);
+Camera desktopDriverView(const Camera& seat);
+iron::Vec3 rearMirrorMount(const Cabin&);
 struct InstrumentSocket {
     float x,y,radius;
     int segments() const { return radius>.06f?32:24; }

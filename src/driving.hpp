@@ -21,6 +21,9 @@ struct VehicleTune {
 };
 const char* tuneName(TuneItem);
 const char* tuneValue(const VehicleTune&,TuneItem,int modelIndex=0);
+RallySetup tireSetupFor(RallySetup,const VehicleTune&);
+float tireRadius(RallySetup fittedTireSetup); // Unloaded MD3 tread radius, metres.
+float engineRedlineRpm(const VehicleTune&,int modelIndex=0);
 float ratedPowerKw(const VehicleTune&,int modelIndex=0);
 DriveLayout driveLayout(const VehicleTune&,int modelIndex=0);
 int engineCylinders(const VehicleTune&,int modelIndex=0);
@@ -32,6 +35,7 @@ std::array<float,2> frontSteeringAngles(float centreAngle); // Left and right wh
 
 struct WheelContact {
     float normalLoad{}, compression{}, slip{}; // Newtons, metres, and normalised combined slip.
+    float hubTravel{}; // Displacement from the loaded ride height, positive on compression.
     bool grounded{};
     Surface surface{};
     float gripCoefficient{}, rollingResistance{}; // Conditions at this tire’s contact patch.
@@ -55,6 +59,9 @@ struct Car {
     std::array<WheelContact, 4> wheels{}; // Front left, front right, rear left, rear right.
     std::array<float,4> wheelAngles() const {
         return {wheels[0].angle, wheels[1].angle, wheels[2].angle, wheels[3].angle};
+    }
+    std::array<float,4> wheelTravel() const {
+        return {wheels[0].hubTravel, wheels[1].hubTravel, wheels[2].hubTravel, wheels[3].hubTravel};
     }
     bool airborne{}, initialized{};
     TerrainImpact terrainImpact{};

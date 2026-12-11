@@ -65,7 +65,7 @@ uniform bool hasGameplayAtlas;
 uniform highp sampler2DShadow shadowMap;
 uniform int contactCount;
 uniform vec4 centers[16];
-uniform vec2 facings[16];
+uniform vec4 facings[16];
 uniform bool receivesContacts;
 out vec4 color;
 
@@ -116,9 +116,9 @@ float contactShade() {
     float shade=1.;
     for(int i=0;i<contactCount;++i) {
         vec3 delta=point-centers[i].xyz;
-        if(abs(delta.y)>.68 || dot(delta.xz,delta.xz)>6.) continue;
-        vec2 f=facings[i];
-        vec2 local=vec2(dot(delta.xz,vec2(f.y,-f.x))/1.12,dot(delta.xz,f)/2.30);
+        vec4 f=facings[i];
+        if(abs(delta.y)>.68 || dot(delta.xz,delta.xz)>dot(f.zw,f.zw)) continue;
+        vec2 local=vec2(dot(delta.xz,vec2(f.y,-f.x)),dot(delta.xz,f.xy))/f.zw;
         shade=min(shade,1.-centers[i].w*(1.-smoothstep(.42,1.,dot(local,local))));
     }
     return shade;
@@ -236,15 +236,16 @@ Headlights::~Headlights() {
 }
 void Headlights::setContacts(const std::array<Contact,maxContacts>& contacts,int count) {
     std::array<float,maxContacts*4> positions{};
-    std::array<float,maxContacts*2> axes{};
+    std::array<float,maxContacts*4> axes{};
     for(int i=0;i<count;++i) {
         std::copy(contacts[i].center.begin(),contacts[i].center.end(),positions.begin()+4*i);
-        std::copy(contacts[i].facing.begin(),contacts[i].facing.end(),axes.begin()+2*i);
+        std::copy(contacts[i].facing.begin(),contacts[i].facing.end(),axes.begin()+4*i);
+        std::copy(contacts[i].extent.begin(),contacts[i].extent.end(),axes.begin()+4*i+2);
     }
     glUseProgram(colorProgram);
     glUniform1i(contactCount,count);
     glUniform4fv(centers,count,positions.data());
-    glUniform2fv(facings,count,axes.data());
+    glUniform4fv(facings,count,axes.data());
 }
 void Headlights::setSun(iron::Vec3 direction,float direct,float ambient) {
     glUseProgram(colorProgram);

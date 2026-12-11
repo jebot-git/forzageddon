@@ -175,11 +175,19 @@ void bridgePasses() {
             {{{3384.3f,-3556.4f},{3375.1f,-3510.2f}}},
             {{{5819.5f,542.5f},{5796.1f,551.5f}}},
             {{{10417.f,-4898.34f},{10185.5f,-4961.76f}}}}}) {
-        for(int direction:{0,1}) {
+        for(int direction:{0,1}) for(bool liveLane:{false,true}) {
             auto a=span[direction],b=span[1-direction];float length=distance(a,b);
+            // Short crossings use the surveyed centreline. On the two-lane dam
+            // also run against normal traffic from the driver's left lane.
+            if(liveLane && length<200.f)continue;
             float dx=(b.x-a.x)/length,dz=(b.z-a.z)/length;
             const float yaw=std::atan2(dx,dz);
+            if(liveLane) { a.x-=1.55f*dz; a.z+=1.55f*dx; }
             Game g; g.car=approach(a,yaw,11);
+            if(!liveLane && length>=200.f) {
+                for(auto& actor:g.mayhem.actors)
+                    if(actor.kind==ActorKind::Traffic)actor.active=false;
+            }
             float advanceMetres=0;
             for(int i=0;i<int(length*24)&&advanceMetres<length-1.f;++i) {
                 float across=(g.car.x-a.x)*dz-(g.car.z-a.z)*dx;
@@ -188,13 +196,14 @@ void bridgePasses() {
                 g.step({.throttle=std::clamp(.24f+.4f*(11.f-speed),0.f,1.f),
                         .steer=std::clamp(steer,-1.f,1.f)},tick);
                 require(!g.submerged && g.waterImmersion==0 && !g.car.damage.totalled,"Flooded or wrecked on mapped bridge");
-                require(!g.mayhem.score.wallCrashes,"Bridge centreline contacted a parapet");
+                require(!g.mayhem.score.wallCrashes,"Bridge traversal contacted a parapet");
+                if(liveLane)require(!g.mayhem.score.crashes,"Traffic struck the car in its dam lane");
                 advanceMetres=(g.car.x-a.x)*dx+(g.car.z-a.z)*dz;
             }
             require(advanceMetres>=length-1.f,"Failed to cross mapped bridge");
         }
     }
-    std::cout<<"Six bidirectional bridge/dam crossings with live world collisions\n";
+    std::cout<<"Six bridge/dam centreline checks and two left-lane dam crossings with traffic\n";
 }
 
 void wetAndDryLandings() {

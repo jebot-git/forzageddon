@@ -12,7 +12,11 @@ public:
     Headlights& operator=(const Headlights&)=delete;
     using Mesh=iron::MeshRenderer::GpuMesh;
     // Both eyes sample the same light-space depth, generated once per display time.
-    struct Contact {std::array<float,4> center; std::array<float,2> facing;};
+    struct Contact {
+        std::array<float,4> center;
+        std::array<float,2> facing;
+        std::array<float,2> extent{1.12f,2.30f}; // shadow half-width and half-length in metres
+    };
     static constexpr int maxContacts=16;
     struct Slice {GLuint vao{}; int first{},count{}; const avp::Matrix* model{};};
     void setSun(iron::Vec3 direction,float direct,float ambient);

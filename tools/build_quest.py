@@ -75,7 +75,7 @@ def main():
         apk.write(ROOT/"src/region_data.inc", "assets/map-source/region_data.inc", zipfile.ZIP_DEFLATED)
         asset_root=ROOT/"assets"
         game_files=sorted([*asset_root.glob("*.md3"),*(asset_root/"type").glob("*.fzm"),
-                           asset_root/"terrain/dyfi.rtin", *(asset_root/"audio").glob("*.pcm"),*(asset_root/"radio").glob("*.mop")])
+                           asset_root/"terrain/dyfi.rtin",asset_root/"traffic/fleet.bin", *(asset_root/"audio").glob("*.pcm"),*(asset_root/"radio").glob("*.mop")])
         listing=[]
         revision=hashlib.sha256()
         for asset in game_files:

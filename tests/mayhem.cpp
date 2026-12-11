@@ -176,6 +176,16 @@ void verifyTotalLoss() {
 
 void verifyWitnessesAndBodies() {
     using namespace fz;
+    std::array<bool,240> appearances{};
+    Mayhem crowd;
+    for(int i=0;i<384;++i) {
+        const float x=(i%21)*3.2f,z=(i/21)*2.6f;
+        const auto& walker=crowd.add(ActorKind::Pedestrian,x,z,x+1,z,1);
+        require(walker.outfit==pedestrianOutfit(x,z) && walker.stridePhase<1.f && walker.perceptionTime<=.11f,
+                "Spawn appearance is repeatable and independent of reaction scheduling");
+        appearances.at(walker.outfit)=true;
+    }
+    require(std::count(appearances.begin(),appearances.end(),true)>165,"The population mixes wardrobe, hair, and complexion");
     auto strike=[](Mayhem& m, std::span<const WorldBox> walls) {
         Car car; car.z=2.2f; car.vz=19;
         m.step(car,0,0,tick,nullptr,walls);
@@ -186,16 +196,17 @@ void verifyWitnessesAndBodies() {
     city.add(ActorKind::Pedestrian,5,4,5,4,0);
     city.add(ActorKind::Pedestrian,0,16,0,16,0); // Facing away at a distance.
     city.add(ActorKind::Pedestrian,0,-12,0,-12,0); // Looking toward the impact.
-    city.add(ActorKind::Pedestrian,0,-26,0,-26,0);
+    city.add(ActorKind::Pedestrian,0,-50,0,-50,0);
+    city.add(ActorKind::Pedestrian,0,-31,0,-31,0);
     WorldBox walls[]{ {1.5f,1,2.4f,7}, {-5.6f,-6,-5.0f,9} };
     strike(city,walls);
-    require(!city.actors[0].active && city.actors[1].panicTime>0 && city.actors[4].panicTime>0,
+    require(!city.actors[0].active && city.actors[1].panicTime>0 && city.actors[4].panicTime>0 && city.actors[6].panicTime>0,
             "Near and forward-facing witnesses see a runover");
     require(!city.actors[2].panicTime && !city.actors[3].panicTime && !city.actors[5].panicTime,
             "Occluded, distant, and backwards-facing pedestrians keep their patrols");
     bool steered=false;
     Car parked; parked.x=80;
-    for (int i=0;i<600;++i) {
+    for (int i=0;i<760;++i) {
         float oldX=city.actors[1].x,oldZ=city.actors[1].z;
         city.step(parked,80,0,tick,nullptr,walls);
         const auto& witness=city.actors[1];
@@ -205,6 +216,31 @@ void verifyWitnessesAndBodies() {
         steered|=std::abs(witness.z-4)>1.f;
     }
     require(steered && !city.actors[1].panicTime,"A witness scatters around cover and settles");
+
+    auto incoming=[](float x,float yaw,std::span<const WorldBox> walls,float vz=18.f) {
+        Mayhem street;auto& actor=street.add(ActorKind::Pedestrian,x,0,x,0,0);
+        actor.yaw=yaw;actor.perceptionTime=0;
+        Car car;car.z=-20;car.vz=vz;
+        street.step(car,car.x,car.z,tick,nullptr,walls);
+        return street;
+    };
+    Mayhem dodging=incoming(0,iron::pi,{});
+    const auto& walker=dodging.actors.front();
+    require(walker.reactionTime>0 && pedestrianFrame(walker)==3,"An approaching car provokes a planted flinch");
+    Car ghost;ghost.x=80;
+    for(int frame=0;frame<100;++frame)dodging.step(ghost,80,0,tick);
+    require(walker.reactionTime==0 && pedestrianFrame(walker)>=4 && pedestrianFrame(walker)<8 &&
+            std::abs(walker.x)>1.f,"Threatened walker sprints across the vehicle path after reacting");
+    const WorldBox blind[]{ {-3,-12,3,-10} };
+    require(incoming(0,0,{}).actors[0].panicTime==0 && incoming(0,iron::pi,blind).actors[0].panicTime==0 &&
+            incoming(6,iron::pi,{}).actors[0].panicTime==0 && incoming(0,iron::pi,{},-18).actors[0].panicTime==0,
+            "An unseen, blocked, passing or receding vehicle does not provoke a dodge");
+    Mayhem ridge;ridge.add(ActorKind::Pedestrian,0,4,0,4,0);
+    ridge.add(ActorKind::Pedestrian,0,-24,0,-24,0);
+    Car striker;striker.z=2.2f;striker.vz=19;
+    auto ridgeHeight=[](float,float z){return z<-6.f && z>-14.f?7.f:0.f;};
+    ridge.step(striker,0,0,tick,ridgeHeight);
+    require(!ridge.actors[0].active && !ridge.actors[1].panicTime,"A crest hides an incident from a facing witness");
 
     float heads[2]{};
     for (int i=0;i<2;++i) {

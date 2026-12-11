@@ -625,7 +625,7 @@ void light(WorldMesh& mesh) {
 }
 Vec3 paint(std::string_view name) {
     constexpr std::pair<std::string_view,unsigned> palette[]{
-        {"coat",0x557c7e},{"slate",0x45495b},{"scarf",0xdb6f47},{"umber",0x935e48},
+        {"coat",0x557c7e},{"slate",0x45495b},{"scarf",0xdb6f47},{"umber",0x935e48},{"lips",0x935e48},{"tights",0x45495b},
         {"wound",0x922d39},{"paint",0xffffff},{"accent",0xf35838},{"bronze",0xb88953},{"flap",0x75392e},
         {"tread",0x3e4548},{"enamel",0xf5794e},{"graphite",0x36434a},{"glass",0x629098},{"ivory",0xf1dfb8},
         {"rubber",0x272d36},{"alloy",0xadb3af},{"tail",0xff453c},{"lamp",0xffe4a3},
@@ -838,17 +838,17 @@ avp::Matrix actorModelMatrix(Vec3 origin,float yaw,float pitch,float roll) {
     const auto x=pose.rotate({1,0,0}),y=pose.rotate({0,1,0}),z=pose.rotate({0,0,1});
     return {x.x,x.y,x.z,0,y.x,y.y,y.z,0,z.x,z.y,z.z,0,origin.x,origin.y,origin.z,1};
 }
-TrafficGroundPose trafficGroundPose(float x,float z,float yaw,float (*height)(float,float)) {
+TrafficGroundPose trafficGroundPose(float x,float z,float yaw,float (*height)(float,float),float halfTrack,float halfBase) {
     if(!height) return {};
     const float sn=std::sin(yaw),cs=std::cos(yaw);
     auto sample=[&](float across,float along) {
         return height(x+cs*across+sn*along,z-sn*across+cs*along);
     };
-    const float frontLeft=sample(-modelHalfTrack,modelHalfWheelbase),frontRight=sample(modelHalfTrack,modelHalfWheelbase);
-    const float rearLeft=sample(-modelHalfTrack,-modelHalfWheelbase),rearRight=sample(modelHalfTrack,-modelHalfWheelbase);
+    const float frontLeft=sample(-halfTrack,halfBase),frontRight=sample(halfTrack,halfBase);
+    const float rearLeft=sample(-halfTrack,-halfBase),rearRight=sample(halfTrack,-halfBase);
     const float front=(frontLeft+frontRight)*.5f,rear=(rearLeft+rearRight)*.5f;
-    const float grade=(front-rear)/(2*modelHalfWheelbase);
-    const float camber=((frontRight-frontLeft)+(rearRight-rearLeft))/(4*modelHalfTrack);
+    const float grade=(front-rear)/(2*halfBase);
+    const float camber=((frontRight-frontLeft)+(rearRight-rearLeft))/(4*halfTrack);
     const float pitch=std::atan(grade),roll=std::atan(camber*std::cos(pitch));
     // On a twisted surface the rigid body rests on the raised diagonal. The
     // other pair can lift slightly, while the supported tyres stay above grade.
@@ -913,7 +913,15 @@ const std::vector<ActorModels::Part>& ActorModels::partsFor(ModelKind kind) cons
             if(part.wheel) material.remove_suffix(6);
             part.paint=material=="paint"||material=="bakedpaint";
         }
-        const auto color=paint(material);
+        if(!car && kind!=ModelKind::RallyDog && kind!=ModelKind::Crate) {
+            if(material=="jacket")part.garment=Part::Garment::Jacket;
+            else if(material=="coat")part.garment=Part::Garment::Coat;
+            else if(material=="denim")part.garment=Part::Garment::Denim;
+            else if(material=="skin")part.pigment=Part::Pigment::Skin;
+            else if(material=="slate")part.pigment=Part::Pigment::SlateHair;
+            else if(material=="umber")part.pigment=Part::Pigment::UmberHair;
+        }
+        const auto color=part.garment==Part::Garment::None && part.pigment==Part::Pigment::Fixed?paint(material):Vec3{1,1,1};
         const bool baked=material=="bakedpaint"||material=="bakedfinish";
         for(size_t f=0;f<model.frameCount();++f) {
             auto sampled=model.sample(si,float(f));
@@ -928,6 +936,9 @@ const std::vector<ActorModels::Part>& ActorModels::partsFor(ModelKind kind) cons
                     auto word=(int(uv[1]*256.f)<<8)|int(uv[0]*256.f);
                     Vec3 albedo{((word>>11)&31)/31.f,((word>>5)&63)/63.f,(word&31)/31.f};
                     part.base.push_back({v,albedo});
+                } else if(part.garment!=Part::Garment::None) {
+                    const auto uv=surface.uv[index];
+                    part.base.push_back({v,color,uv[0],uv[1],3,float(Material::Twill)});
                 } else part.base.push_back({v,color});
             }
         }
@@ -936,15 +947,6 @@ const std::vector<ActorModels::Part>& ActorModels::partsFor(ModelKind kind) cons
     }
     models_[k]=std::move(parts);
     return models_[k];
-}
-namespace {
-RallySetup tireSetupFor(RallySetup setup,const VehicleTune& tune) {
-    const int tires=tuneIndex(tune,TuneItem::Tires);
-    return tires==1?RallySetup::Tarmac:(tires==2&&setup!=RallySetup::Raid?RallySetup::Gravel:setup);
-}
-float tireRadius(RallySetup setup) {
-    return setup==RallySetup::Raid?.448f:(setup==RallySetup::Gravel?.401f:.377f);
-}
 }
 float bodyLift(RallySetup setup,const VehicleTune& tune) {
     const int springs=tuneIndex(tune,TuneItem::Suspension);
@@ -960,11 +962,14 @@ void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,flo
 void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,float pitch,
                             float roll,Vec3 livery,RallySetup setup,const Damage& damage,
                             float wheelSteer,const std::array<float,4>& wheelAngles,
-                            const VehicleTune& tune,int bodyKit) const {
+                            const VehicleTune& tune,int bodyKit,const std::array<float,4>& wheelTravel) const {
     if(!isCar(body)) throw std::invalid_argument("Expected a car model");
     const ActorPose pose(pos,yaw,pitch,roll);
     const auto tireSetup=tireSetupFor(setup,tune);
     const float axleHeight=tireRadius(tireSetup),lift=bodyLift(setup,tune);
+    // The MD3 wheel tubs crest at 0.87 m before the selected body lift.
+    // Leave room for tyre shoulders and the faceted lip at steering lock.
+    const float archClearance=std::max(0.f,.85f+lift-2.f*axleHeight);
     std::array<float,4> cosSpin, sinSpin;
     for(size_t i=0;i<wheelAngles.size();++i) {
         cosSpin[i]=std::cos(wheelAngles[i]);
@@ -999,6 +1004,7 @@ void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,flo
                     }
                     p=axle+hub;
                 }
+                p.y+=std::min(wheelTravel[corner],archClearance);
             }
             for(size_t j=0;j<count;++j) p=p+part.deltas[samples[j]][i];
             if(!part.wheel) p.y+=lift;
@@ -1023,22 +1029,56 @@ void ActorModels::appendGib(WorldMesh& out,const Gib& piece) const {
         model=female?ModelKind::SpectatorRightArm:ModelKind::GibRightArm;
     if (piece.rightSide && piece.kind==GibKind::Leg)
         model=female?ModelKind::SpectatorRightLeg:ModelKind::GibRightLeg;
-    append(out,model,{piece.x,piece.y,piece.z},piece.yaw,piece.pitch,piece.roll);
+    append(out,model,{piece.x,piece.y,piece.z},piece.yaw,piece.pitch,piece.roll,{1,1,1},0,piece.outfit);
 }
 
 void ActorModels::append(WorldMesh& out,ModelKind kind,Vec3 pos,float yaw,float pitch,
-                         float roll,Vec3 tint,float frame) const {
+                         float roll,Vec3 tint,float frame,unsigned outfit) const {
     if(isCar(kind)) {
         appendCar(out,kind,pos,yaw,pitch,roll,colored(rgb(0xf5794e),tint),RallySetup::Tarmac,{});
         return;
     }
+    struct Outfit {unsigned jacket,coat,denim;Material weave;};
+    constexpr std::array<Outfit,8> wardrobe{{
+        {0xe4a95c,0x557c7e,0x455b70,Material::Twill},{0xe78342,0x945064,0x374855,Material::Plaid},
+        {0xe2c954,0x597caa,0x5d6657,Material::Stripes},{0xdc7965,0x808150,0x3c465d,Material::Twill},
+        {0xe4ac72,0xaf7251,0x495449,Material::Plaid},{0xcbc963,0x8c7196,0x50516a,Material::Stripes},
+        {0xf79448,0x537968,0x635650,Material::Twill},{0xefb95d,0xc17b90,0x445661,Material::Plaid}
+    }};
+    const auto& look=wardrobe[outfit%wardrobe.size()];
+    constexpr std::array<unsigned,5> complexions{0xb87e64,0xd9a488,0xa16d52,0x815b49,0xbd9576};
+    constexpr std::array<unsigned,6> hairColors{0,0x594338,0xa1998b,0x985e43,0xb99a69,0x393435};
+    const unsigned hairIndex=(outfit/wardrobe.size())%hairColors.size();
+    const unsigned skinIndex=(outfit/(wardrobe.size()*hairColors.size()))%complexions.size();
     const ActorPose pose(pos,yaw,pitch,roll);
     for(const Part& part:partsFor(kind)) {
+        const int count=int(part.deltas.size())+1;
+        const bool sprint=count==8 && frame>=4;
+        const float sample=sprint?4.f+std::fmod(frame-4.f,4.f):std::clamp(frame,0.f,float(count-1));
+        const int a=int(sample),b=sprint && a==7?4:std::min(a+1,count-1);
+        const float blend=sample-a;
+        Vec3 dye=tint;Material weave=Material::Twill;
+        if(part.garment!=Part::Garment::None) {
+            unsigned color=look.denim;
+            if(part.garment!=Part::Garment::Denim) {
+                color=part.garment==Part::Garment::Jacket?look.jacket:look.coat;
+                weave=look.weave;
+            }
+            dye=colored(dye,rgb(color));
+        } else if(part.pigment!=Part::Pigment::Fixed) {
+            unsigned color=complexions[skinIndex];
+            if(part.pigment!=Part::Pigment::Skin)
+                color=hairIndex?hairColors[hairIndex]:(part.pigment==Part::Pigment::SlateHair?0x45495b:0x935e48);
+            dye=colored(dye,rgb(color));
+        }
         for(size_t i=0;i<part.base.size();++i) {
-            const auto& v=part.base[i];
+            auto v=part.base[i];
             auto p=v.position;
-            if(!part.deltas.empty()) p=p+part.deltas.front()[i]*clamp01(frame);
-            out.push_back({pose.world(p),colored(v.color,tint)});
+            if(a) p=p+part.deltas[a-1][i]*(1.f-blend);
+            if(b && blend>0) p=p+part.deltas[b-1][i]*blend;
+            v.position=pose.world(p);v.color=colored(v.color,dye);
+            if(part.garment!=Part::Garment::None)v.oneSided=float(weave);
+            out.push_back(v);
         }
     }
 }

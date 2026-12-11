@@ -1,6 +1,8 @@
 #include "mayhem.hpp"
 #include "driving.hpp"
 #include "collision.hpp"
+#include "traffic.hpp"
+#include "roster.hpp"
 #include "world.hpp"
 #include "region.hpp"
 
@@ -164,7 +166,7 @@ float floorAt(GroundSampler ground,float x,float z) { return ground ? ground(x,z
 constexpr float trafficBrake=3.f,trafficAcceleration=2.f;
 
 std::shared_ptr<const TrafficPath> prepareTrafficPath(std::span<const RoadPoint> road,size_t loopStart,
-                                                      float lane,float speed) {
+                                                      float lane,float speed,float halfLength) {
     auto route=std::make_shared<TrafficPath>();
     const auto node=[&](size_t i) {return V2{road[i].x,road[i].z};};
     auto unit=[](V2 p) {return p*(1.f/std::hypot(p.x,p.z));};
@@ -203,7 +205,7 @@ std::shared_ptr<const TrafficPath> prepareTrafficPath(std::span<const RoadPoint>
         if(alignment<-.9999f) {
             // A dead end turns into the opposite lane before the road stops.
             const float radius=std::max(.65f,lane);
-            const float setback=std::min(radius+carLength+.25f,.8f*std::min(incomingLength,outgoingLength));
+            const float setback=std::min(radius+halfLength+.25f,.8f*std::min(incomingLength,outgoingLength));
             const V2 hub=center-incoming*setback,side=left(incoming);
             const float limit=std::sqrt(2.5f*radius);
             for(int j=0;j<=16;++j) {
@@ -307,12 +309,50 @@ bool clearPath(V2 from,V2 to,std::span<const WorldBox> walls,float radius) {
     return true;
 }
 
+bool seesThreat(V2 from,V2 to,GroundSampler ground,std::span<const WorldBox> walls) {
+    if(!clearPath(from,to,walls,0)) return false;
+    if(!ground)return true;
+    const V2 gap=to-from;
+    const int steps=int(std::ceil(std::hypot(gap.x,gap.z)/5.f));
+    if(steps<=1)return true;
+    const float eye=ground(from.x,from.z)+1.55f,target=ground(to.x,to.z)+1.f;
+    for(int i=1;i<steps;++i) {
+        const float t=float(i)/steps;
+        if(ground(from.x+gap.x*t,from.z+gap.z*t)>.1f+std::lerp(eye,target,t))return false;
+    }
+    return true;
+}
+
+void approachingCar(Actor& a,const Car& car,GroundSampler ground,std::span<const WorldBox> walls) {
+    const V2 pos{a.x,a.z},origin{car.x,car.z},delta=pos-origin,velocity{car.vx,car.vz};
+    const float speed2=dot(velocity,velocity),distance2=dot(delta,delta);
+    if(speed2<64.f || distance2>38.f*38.f) return;
+    const float arrival=dot(delta,velocity)/speed2;
+    if(arrival<.10f || arrival>1.55f) return;
+    const V2 nearest=origin+velocity*arrival,across=pos-nearest;
+    if(dot(across,across)>2.7f*2.7f) return;
+    const V2 facing{std::sin(a.yaw),std::cos(a.yaw)};
+    if(distance2>100.f && dot(facing,delta)>.20f*std::sqrt(distance2)) return;
+    if(car.y>floorAt(ground,car.x,car.z)+3.f || !seesThreat(pos,origin,ground,walls)) return;
+    const V2 right{velocity.z/std::sqrt(speed2),-velocity.x/std::sqrt(speed2)};
+    const float side=dot(across,right);
+    const float sign=std::abs(side)>.18f?std::copysign(1.f,side):(a.outfit%2?1.f:-1.f);
+    a.threatX=nearest.x-right.x*sign*2.f;
+    a.threatZ=nearest.z-right.z*sign*2.f;
+    a.escapeBias=(int(a.outfit%5)-2)*.10f;
+    a.reactionTime=.21f+.035f*(a.outfit%5);
+    a.panicTime=2.65f+.17f*(a.outfit%5);
+}
+
 void flee(Actor& a,float dt,std::span<const WorldBox> walls) {
-    const float runningSeconds=std::min(dt,a.panicTime);
-    a.panicTime-=runningSeconds;
+    const float elapsed=std::min(dt,a.panicTime),reaction=std::min(elapsed,a.reactionTime);
+    a.panicTime-=elapsed;a.reactionTime-=reaction;
+    const float runningSeconds=elapsed-reaction;
+    if(runningSeconds<=0) { a.vx=a.vz=0;return; }
     const V2 pos{a.x,a.z};
     const float away=std::atan2(a.x-a.threatX,a.z-a.threatZ)+a.escapeBias;
-    const float stride=runningSeconds*(3.7f+std::abs(a.escapeBias));
+    const float speed=std::min(4.5f+.18f*(a.outfit%6),std::hypot(a.vx,a.vz)+11.f*runningSeconds);
+    const float stride=runningSeconds*speed;
     a.vx=a.vz=0;
     float best=-4;
     for (float offset:{0.f,.55f,-.55f,1.05f,-1.05f,1.56f,-1.56f,2.1f,-2.1f}) {
@@ -324,6 +364,7 @@ void flee(Actor& a,float dt,std::span<const WorldBox> walls) {
         best=quality;
         a.vx=heading.x*stride/dt;
         a.vz=heading.z*stride/dt;
+        if(offset==0.f && quality>=1.f) break;
     }
     if (a.vx || a.vz) a.yaw=std::atan2(a.vx,a.vz);
     a.x+=a.vx*dt; a.z+=a.vz*dt;
@@ -364,6 +405,19 @@ void resolve(Car& car, const Contact& hit, float oldX, float oldZ,
 }
 }
 
+unsigned pedestrianOutfit(float x,float z) {
+    auto h=std::uint32_t(std::lround(x*4.f))*0x9e3779b9u+std::uint32_t(std::lround(z*4.f))*0x85ebca6bu;
+    h^=h>>16;h*=0x7feb352du;h^=h>>15;
+    return h%(8*6*5); // Clothing, hair and complexion select independently.
+}
+
+float pedestrianFrame(const Actor& a) {
+    if(a.reactionTime>0.f || (a.panicTime>0.f && a.vx==0 && a.vz==0))return 3.f;
+    if(a.panicTime>0.f)return 4.f+4.f*a.stridePhase;
+    if(a.vx==0 && a.vz==0)return 2.f;
+    return .5f+.5f*std::cos(a.stridePhase*(2.f*iron::pi));
+}
+
 Actor& Mayhem::add(ActorKind kind, float x, float z, float endX, float endZ, float speed) {
     Actor actor{};
     actor.kind = kind;
@@ -373,9 +427,12 @@ Actor& Mayhem::add(ActorKind kind, float x, float z, float endX, float endZ, flo
     actor.endZ = endZ;
     actor.speed = std::max(speed, 0.f);
     switch (kind) {
-    case ActorKind::Traffic:
-        actor.mass=1180; actor.halfWidth=carWidth; actor.halfLength=carLength; actor.height=1.45f;
+    case ActorKind::Traffic: {
+        const auto& spec=trafficSpec(actor.trafficVariant);
+        actor.mass=carSpec(trafficLook(actor.trafficVariant).body).massKg;
+        actor.halfWidth=.5f*spec.width;actor.halfLength=.5f*spec.length;actor.height=spec.height;
         break;
+    }
     case ActorKind::Breakable:
         actor.mass=95; actor.halfWidth=actor.halfLength=.60f; actor.height=1.1f;
         break;
@@ -389,6 +446,9 @@ Actor& Mayhem::add(ActorKind kind, float x, float z, float endX, float endZ, flo
         actor.poleHeight=actor.height=kind==ActorKind::Lamp?6.48f:1.34f;
         break;
     case ActorKind::Pedestrian:
+        actor.outfit=pedestrianOutfit(x,z);
+        actor.stridePhase=(actor.outfit%8+.5f)/8.f;
+        actor.perceptionTime=.015f*(actor.outfit%8);
         actor.pedestrian=actors.size()%2?PedestrianStyle::Spectator:PedestrianStyle::Marshal;
         actor.mass=1; actor.halfWidth=actor.halfLength=.32f;
         actor.height=actor.pedestrian==PedestrianStyle::Marshal?1.78f:1.70f;
@@ -400,13 +460,14 @@ Actor& Mayhem::add(ActorKind kind, float x, float z, float endX, float endZ, flo
         const RoadPoint end{start.x+endX-x,start.z+endZ-z};
         const RoadPoint middle{(start.x+end.x)*.5f,(start.z+end.z)*.5f};
         const std::array road{start,middle,end,start,middle};
-        actor.trafficPath=prepareTrafficPath(road,1,lane,speed);
+        actor.trafficPath=prepareTrafficPath(road,1,lane,speed,actor.halfLength);
     }
     patrol(actor, 0.f);
     return actors.emplace_back(std::move(actor));
 }
 
-Actor& Mayhem::addTraffic(std::span<const RoadPoint> road,size_t loopStart,float laneOffset,float speed) {
+Actor& Mayhem::addTraffic(std::span<const RoadPoint> road,size_t loopStart,float laneOffset,float speed,int variant) {
+    const auto& spec=trafficSpec(variant);
     if(road.size()<3 || loopStart>=road.size()-1 || !(laneOffset>=0.f))
         throw std::invalid_argument("Invalid traffic route");
     const auto same=[](RoadPoint a,RoadPoint b) {return a.x==b.x && a.z==b.z;};
@@ -414,8 +475,10 @@ Actor& Mayhem::addTraffic(std::span<const RoadPoint> road,size_t loopStart,float
         throw std::invalid_argument("Traffic route needs a continuous loop");
     const auto start=road.front(),end=road[1];
     const float cruise=std::max(speed,0.f);
-    auto path=prepareTrafficPath(road,loopStart,laneOffset,cruise);
+    auto path=prepareTrafficPath(road,loopStart,laneOffset,cruise,.5f*spec.length);
     auto& a=add(ActorKind::Traffic,start.x,start.z,end.x,end.z,0.f);
+    a.trafficVariant=variant;a.mass=carSpec(trafficLook(variant).body).massKg;
+    a.halfWidth=spec.width*.5f;a.halfLength=spec.length*.5f;a.height=spec.height;
     a.speed=cruise;
     a.trafficPath=std::move(path);
     driveTraffic(a,0.f);
@@ -562,7 +625,7 @@ void Mayhem::runover(Actor& target,float vx,float vz,float speed,GroundSampler g
     auto part=[&](GibKind kind,bool rightSide) {
         if (gibs.size()>=96) gibs.erase(gibs.begin());
         Gib p{};
-        p.kind=kind; p.pedestrian=target.pedestrian; p.rightSide=rightSide;
+        p.kind=kind; p.pedestrian=target.pedestrian; p.rightSide=rightSide;p.outfit=target.outfit;
         const auto& bounds=shape(p);
         p.x=target.x+right.x*bounds.x+forward.x*bounds.z;
         p.y=floor+bounds.y;
@@ -579,18 +642,19 @@ void Mayhem::runover(Actor& target,float vx,float vz,float speed,GroundSampler g
     }
 }
 
-void Mayhem::alertWitnesses(const Actor& victim,std::span<const WorldBox> walls) {
+void Mayhem::alertWitnesses(const Actor& victim,GroundSampler ground,std::span<const WorldBox> walls) {
     for (auto& witness:actors) {
         if (!witness.active || witness.kind!=ActorKind::Pedestrian) continue;
         const float dx=victim.x-witness.x,dz=victim.z-witness.z;
         const float range=std::hypot(dx,dz);
-        if (range>24.f) continue;
+        if (range>46.f) continue;
         const float facing=dx*std::sin(witness.yaw)+dz*std::cos(witness.yaw);
-        if (range>7.f && facing<-.20f*range) continue;
-        if (!clearPath({witness.x,witness.z},{victim.x,victim.z},walls,0)) continue;
+        if (range>9.f && facing<-.20f*range) continue;
+        if (!seesThreat({witness.x,witness.z},{victim.x,victim.z},ground,walls)) continue;
         witness.threatX=victim.x; witness.threatZ=victim.z;
         witness.escapeBias=(random()-.5f)*1.45f;
-        witness.panicTime=2.8f+random()*1.7f;
+        if(witness.panicTime<=0.f)witness.reactionTime=.20f+.027f*(witness.outfit%6);
+        witness.panicTime=3.8f+random()*1.65f;
     }
 }
 
@@ -770,7 +834,7 @@ void Mayhem::resolveExplosions(Car& car,GroundSampler ground,std::span<const Wor
             crash(a.x,a.z,8.f,"TAKEDOWN");
         }
         a.loose=a.wrecked=true;
-        const auto pose=trafficGroundPose(a.x,a.z,a.yaw,ground);
+        const auto pose=trafficPose(a,ground);
         detonate(a.damage,a.x,pose.y+.75f*std::cos(pose.pitch)*std::cos(pose.roll),a.z,false);
     };
     detonate(car.damage,car.x,car.y+.75f,car.z,true);
@@ -799,7 +863,7 @@ void Mayhem::resolveExplosions(Car& car,GroundSampler ground,std::span<const Wor
                 (a.kind!=ActorKind::Traffic && a.kind!=ActorKind::Breakable && a.kind!=ActorKind::Obstacle)) continue;
             float centerY=a.height*.5f;
             if(a.kind==ActorKind::Traffic) {
-                const auto pose=trafficGroundPose(a.x,a.z,a.yaw,ground);
+                const auto pose=trafficPose(a,ground);
                 centerY=pose.y+centerY*std::cos(pose.pitch)*std::cos(pose.roll);
             } else centerY+=floorAt(ground,a.x,a.z);
             const float kick=impulse(body(a),centerY);
@@ -842,8 +906,15 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
         a.previousX=a.x; a.previousZ=a.z;
         if (!local(a)) continue;
         if (!a.loose) {
-            if (a.kind==ActorKind::Pedestrian && a.panicTime>0) flee(a,dt,walls);
-            else patrol(a,dt);
+            if(a.kind==ActorKind::Pedestrian) {
+                a.perceptionTime=std::max(0.f,a.perceptionTime-dt);
+                if(a.panicTime<=0.f && a.perceptionTime==0.f) {
+                    approachingCar(a,car,ground,walls);a.perceptionTime=.11f;
+                }
+                if(a.panicTime>0.f)flee(a,dt,walls);else patrol(a,dt);
+                const float stride=a.panicTime>0.f?2.45f:1.55f;
+                a.stridePhase=std::fmod(a.stridePhase+std::hypot(a.x-a.previousX,a.z-a.previousZ)/stride,1.f);
+            } else patrol(a,dt);
             continue;
         }
         if (isRoadside(a.kind)) {
@@ -898,7 +969,7 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
                 + std::sin(car.pitch)*localZ + std::sin(car.roll)*localX;
             float base=0.f,targetHeight=target.height;
             if(target.kind==ActorKind::Traffic) {
-                const auto pose=trafficGroundPose(targetCenter.x,targetCenter.z,target.yaw,ground);
+                const auto pose=trafficPoseAt(target,targetCenter.x,targetCenter.z,ground);
                 const float along=std::clamp(-dot(displacement,receiver.front),-receiver.hl,receiver.hl);
                 const float across=std::clamp(-dot(displacement,receiver.right),-receiver.hw,receiver.hw);
                 const float cosPitch=std::cos(pose.pitch);
@@ -911,7 +982,7 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
         if (target.kind==ActorKind::Pedestrian) {
             if (closing<4.f) return;
             runover(target,mover.vx,mover.vz,closing,ground);
-            alertWitnesses(target,walls);
+            alertWitnesses(target,ground,walls);
             const V2 location=targetCenter-contactCenter;
             const float across=dot(location,mover.right),ahead=dot(location,mover.front);
             if (direct && -dot(n,mover.front)>.68f && ahead>0 && ahead<carLength+.6f

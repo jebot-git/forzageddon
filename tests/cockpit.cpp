@@ -1,4 +1,5 @@
 #include "cockpit.hpp"
+#include "arms.hpp"
 #include "mesh_renderer.hpp"
 #include "xr64.hpp"
 #include "xr_view.hpp"
@@ -33,8 +34,21 @@ std::array<Spot,4> read(int x,int y,int w,int h) {
     for(auto& spot:spots) if(spot.count) spot.x/=spot.count;
     return spots;
 }
+float shellHeight(const iron::WorldMesh& shell,float x,float z) {
+    float top=-1.f;
+    for(size_t i=0;i<shell.size();i+=3) {
+        const auto a=shell[i].position,b=shell[i+1].position-a,c=shell[i+2].position-a;
+        const float det=b.x*c.z-b.z*c.x;
+        if(std::abs(det)<1e-8f) continue;
+        const float u=((x-a.x)*c.z-(z-a.z)*c.x)/det;
+        const float v=(b.x*(z-a.z)-b.z*(x-a.x))/det;
+        if(u>=0 && v>=0 && u+v<=1) top=std::max(top,a.y+b.y*u+c.y*v);
+    }
+    return top;
 }
-int main() {
+
+}
+int main(int argc,char** argv) {
     int failures=0;
     auto check=[&](bool ok,const char* s){if(!ok){std::cerr<<s<<'\n';++failures;}};
     xr64::Config cfg; cfg.present=xr64::Present::Offscreen; cfg.width=width; cfg.height=height;
@@ -92,13 +106,50 @@ int main() {
     auto world=[&](Vec3 local) {
         return parked.eye+parked.right*local.x+parked.up*local.y+parked.forward*local.z;
     };
+    ActorModels roster(argc>1?argv[1]:"assets");
     for(int model=0;model<carCount;++model) {
         const auto& cabin=cabinForCar(model);
         const auto rig=cockpitMirrors(parked,model);
         const std::array<Vec3,3> mounts{
-            world(cabin.local(0,cabin.roof,cabin.header)),
-            world(cabin.local(-cabin.halfWidth,cabin.belt,cabin.scuttle)),
-            world(cabin.local(cabin.halfWidth,cabin.belt,cabin.scuttle))};
+            world(rearMirrorMount(cabin)),
+            world(cabin.local(-cabin.halfWidth,cabin.cowlY,cabin.scuttle)),
+            world(cabin.local(cabin.halfWidth,cabin.cowlY,cabin.scuttle))};
+        iron::WorldMesh shell;
+        roster.appendCar(shell,modelForCar(model),{},0,0,0,{1,1,1},RallySetup::Tarmac,{});
+        const float top=shellHeight(shell,cabin.seatX,cabin.seatZ);
+        check(cabin.openTop?top<cabin.seatY:top>cabin.seatY+.13f,"driver eye fits inside the MD3 roof/open tub");
+        const float bonnet=shellHeight(shell,.10f,cabin.scuttle+.01f);
+        if(std::abs(bonnet-cabin.cowlY)>=.05f) std::cerr<<carSpec(model).name<<" cowl "<<cabin.cowlY<<" body "<<bonnet<<'\n';
+        check(std::abs(bonnet-cabin.cowlY)<.05f,"cowl meets the actual bonnet within five centimetres");
+        const auto lower=cabin.windscreen(0,0),upper=cabin.windscreen(0,1);
+        check(lower.z>upper.z && lower.y<0 && upper.y>0,"eye line crosses the fitted windscreen");
+        const auto first=gearLever(cabin,1,true),second=gearLever(cabin,2,true),third=gearLever(cabin,3,true);
+        const auto reverse=gearLever(cabin,-1,false),drive=gearLever(cabin,2,false);
+        check(first.knob.z>second.knob.z+.04f && third.knob.x>first.knob.x+.015f &&
+              iron::length(reverse.knob-drive.knob)>.035f,"selector tracks the H-gate and automatic range");
+        check(std::abs(cabin.seatX+drive.knob.x)<cabin.halfWidth && cabin.seatZ+drive.knob.z<cabin.scuttle &&
+              drive.knob.y<-.25f,"lever sits below the sightline and inside the fitted cabin");
+        iron::WorldMesh localDeck,worldDeck;
+        appendInstrumentDeck(localDeck,parked.localView(),cabin);
+        appendInstrumentDeck(worldDeck,parked,cabin);
+        bool registered=true;
+        for(size_t j=0;j<localDeck.size();++j) {
+            const auto& local=localDeck[j];const auto& moved=worldDeck[j];
+            registered &= local.textured==3 && local.oneSided==float(fasciaMaterial(cabin.trim)) &&
+                          local.u==moved.u && local.v==moved.v;
+        }
+        check(registered,"deck uses the fitted XR64 tile and carries fixed panel-local UVs through motion");
+        const auto flatView=desktopDriverView(parked);
+        auto visible=[&](Vec3 target) {
+            const auto displacement=target-flatView.eye;
+            const float depth=iron::dot(flatView.forward,displacement);
+            return depth>.22f && std::abs(iron::dot(flatView.right,displacement))<depth*flatView.aspect*flatView.slope &&
+                   std::abs(iron::dot(flatView.up,displacement))<depth*flatView.slope;
+        };
+        check(visible(rig[0].center) && visible(world({0,-.247f-cabinFinish(cabin.trim).rimRadius,.495f})),
+              "desktop framing includes the rear mirror and steering hub");
+        for(const auto& socket:instrumentSockets(cabin))
+            check(visible(world({socket.x,socket.y,instrumentDepth(socket.y)})),"all four instruments fit in the driver's view");
         iron::WorldMesh housing,lenses;
         appendMirrorGeometry(housing,lenses,rig);
         check(lenses.size()==18,"every car has three reflection surfaces");

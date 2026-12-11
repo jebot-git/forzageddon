@@ -28,13 +28,18 @@ struct Actor {
     float mass{}, halfWidth{}, halfLength{}, height{};
     Damage damage{};
     PedestrianStyle pedestrian{};
-    float panicTime{}, threatX{}, threatZ{}, escapeBias{};
+    unsigned outfit{};
+    float panicTime{}, reactionTime{}, perceptionTime{}, stridePhase{}, threatX{}, threatZ{}, escapeBias{};
     SignStyle sign{};
     CourseProp courseProp{};
     int courseIndex{-1};
     float bend{}, bendYaw{}, poleHeight{}, baseWidth{};
+    int trafficVariant{};
     std::shared_ptr<const TrafficPath> trafficPath;
 };
+
+unsigned pedestrianOutfit(float spawnX,float spawnZ);
+float pedestrianFrame(const Actor&);
 
 struct Explosion {
     float x{}, y{}, z{}, age{}, radius{}; // World metres, seconds since impact, final shock radius.
@@ -54,6 +59,7 @@ struct Gib {
     GibKind kind{};
     PedestrianStyle pedestrian{};
     bool rightSide{};
+    unsigned outfit{};
     float x{}, y{}, z{}, yaw{}, pitch{}, roll{}; // World coordinates, metres and radians.
     float vx{}, vy{}, vz{}, spin{}, tumble{}, life{};
 };
@@ -99,7 +105,7 @@ public:
 
     Actor& add(ActorKind kind, float x, float z, float endX, float endZ, float speed);
     // The final road point repeats loopStart. A prefix can lead into that loop.
-    Actor& addTraffic(std::span<const RoadPoint> road,size_t loopStart,float laneOffset,float speed);
+    Actor& addTraffic(std::span<const RoadPoint> road,size_t loopStart,float laneOffset,float speed,int variant=0);
     void step(Car& car, float previousX, float previousZ, float dt,
               GroundSampler ground=nullptr, std::span<const WorldBox> walls={});
     bool wall(Car&,float previousX,float previousY,float previousZ,const WorldBox&);
@@ -122,7 +128,7 @@ private:
     void contactSound(ContactMaterial,float x,float z,float severity);
     void crash(float x, float z, float severity, const char* label, ContactMaterial=ContactMaterial::Bodywork);
     void runover(Actor&, float vx, float vz, float closing, GroundSampler);
-    void alertWitnesses(const Actor&, std::span<const WorldBox>);
+    void alertWitnesses(const Actor&,GroundSampler,std::span<const WorldBox>);
     void splashGlass(float across);
     void tireBlood(const Car&, float previousX, float previousZ, float dt, GroundSampler);
     void updateEffects(float dt, GroundSampler);

@@ -42,6 +42,16 @@ The vertex-color bake gives the original donors and Forma bodies a common range 
 
 Each exterior uses 13 MD3 frames with constant vertex order. Frame 0 is intact. Frames 1–3 compress the front, 4–6 the rear, 7–9 the left and 10–12 the right. XR64 combines these displacements independently on the shell, glass, lights and accessories. The front wheels also steer, and each tire spins around its own axle.
 
+The chase model drives each hub from its own suspension travel. The hub drops when its tire loses support and rises on compression up to the available clearance inside the fitted wheel arch. The Tarmac, Gravel and Raid models have tread radii of 0.377, 0.401 and 0.448 m. Previously, a rim speed of 20 m/s produced 9.50 visual revolutions per second for all three. It now produces 8.44, 7.94 and 7.11 respectively, including when a tire swap changes the stage’s usual wheel. The gearbox and tire-force calibration still use their original effective rolling radius.
+
+All sixteen exterior models are authored around axles at ±1.30 m and hubs at ±0.895 m. Giving the physics sixteen distinct wheelbases would also require moving those pivots and recutting the arches. The player’s horizontal impact box also uses one 3.88 m length across the roster. The intact Tarmac/Club exteriors range from 3.59 m for the Brass Eight to 4.84 m for the Nomad. Model-specific bumper contact would address this difference, with separate allowances for decorative overhangs and a repeat of the narrow-road and barrier collision tests. Speed-dependent downforce on the winged cars is another candidate for a handling pass. The existing comparison identifies high-speed turns, terminal speed and jump distance as the measurements needed to tune it. [Chassis measurements](chassis-comparison.md#downforce-at-racing-speeds)
+
+## Cockpit fit
+
+Each car has measured stations for the seat, cowl, windshield header and roof. The dash meets the actual bonnet mesh, the mirror stems attach to the screen or doors, and the windshield effects use that same glass plane. The Nomad places the driver above the front axle, the Tundra leaves the space above its windshield open, and the Vector has a central driving position. The digital fit checks measured at most 3.1 cm between the cowl and the exterior bonnet near the centerline across the roster.
+
+Vintage, utility, touring, rally and prototype interiors differ in rim shape, trim and fascia. The desktop seated view includes the steering wheel and the road in the same frame. OpenXR uses the physical seat origin and tracked head pose. [Cabin geometry and optics tests](../tests/cockpit.cpp)
+
 ![Breakwater Ute in Raid setup with progressive front and left-panel damage](raid-damage.png)
 
 ## Rebuilding the models
@@ -59,8 +69,24 @@ python3 tools/models/prepare_cc0.py
 python3 tools/models/prepare_roster.py
 ```
 
-A Tarmac/Club exterior draws between 4,717 and 12,311 triangles. Raid/Works draws 5,313–12,923. Each MD3 surface stays within 4,096 vertices and 8,192 triangles. The model loader retains the two traffic chassis and caches up to three additional cars.
+A Tarmac/Club exterior draws between 4,717 and 12,311 triangles. Raid/Works draws 5,313–12,923. Each MD3 surface stays within 4,096 vertices and 8,192 triangles. The full-detail MD3 loader keeps the two starter chassis once loaded and caches up to three additional chassis for the player, lap ghost and garage preview.
 
 The model test renders all 1,296 combinations of chassis, stage kit, cosmetic kit, tire choice and spring setting. It checks all four tire contact patches, finite coordinates, physical bounds and wheel-tub clearance. It also checks for coincident faces between simultaneously mounted parts on the exported MD3 grid. Damage frames, steering, wheel rotation and livery have separate assertions.
 
 The pedestrian and debris models have a separate VRoid conversion pipeline. [Pedestrian geometry, source licenses and regeneration](pedestrian-models.md).
+
+## Civilian traffic
+
+Regional traffic uses 13 road-going bodies from the roster above and 24 body-and-paint combinations. The fleet ranges from the 3.55 m Pika to the 5.72 m Parcel delivery van. Each collision box uses the dimensions of its assigned body. Road type and settlement proximity influence which cars, vans and utility vehicles appear. In a one-minute driving check for each of the 197 patrols, the cars covered 114.86 km. All 47,280 sampled center positions stayed on asphalt or gravel.
+
+The baker reduces each donor body independently. It preserves the wheel mounting positions, fits twelve-sided tires with separate tread, sidewalls and hubs, and mounts paired headlights, indicators and tail lamps on each body. Paint changes leave the glass, wheels and lenses their original colors. Four stored crush displacements per vertex give a damaged NPC its own front, rear and side deformation while preserving its body and paint.
+
+Each finished NPC has 1,309–1,386 triangles against a 1,400-triangle limit. The checked-in `assets/traffic/fleet.bin` is 349,464 bytes. Desktop and Quest share one GPU mesh catalog for the 24 intact looks, totaling 32,567 triangles. Visible intact cars instance their assigned look. Damaged cars use the same compact geometry with their own crush state. If the packed catalog is missing or fails validation, the loader regenerates it in memory from the shipped MD3s.
+
+```sh
+cmake --build build --target forza_bake_traffic
+build/forza_bake_traffic assets assets/traffic/fleet.bin
+ctest --test-dir build -R '^forza_traffic$' --output-on-failure
+```
+
+![Thirteen civilian traffic bodies at gameplay detail, with alternate paint and crash damage examples](traffic-fleet.jpg)

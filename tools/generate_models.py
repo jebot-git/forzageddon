@@ -404,7 +404,7 @@ def raw(point):
     return (-32*z,-32*x,32*y)
 
 
-def md3(name, frames, labels, output):
+def md3(name, frames, labels, output, texture_coords=None):
     # XR64 converts the MD3 basis to Y-up and reverses the winding on decode.
     parts = bytearray()
     headers = bytearray()
@@ -417,6 +417,8 @@ def md3(name, frames, labels, output):
     for label, (verts, tris) in frames[0].parts.items():
         indices = b''.join(struct.pack('<3i', *tri[::-1]) for tri in tris)
         uv = bytes(8 * len(verts))
+        if texture_coords is not None and label in texture_coords:
+            uv = b"".join(struct.pack("<2f", *coord) for coord in texture_coords[label])
         if label in frames[0].colors:
             # Standard swatch UVs into a 256-square RGB565 palette. XR64 reads
             # the same swatch at load time and interpolates its Gouraud colors.

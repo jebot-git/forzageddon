@@ -84,8 +84,32 @@ Pigment texel(Material material,int x,int y,float wet,float snow) {
         float leaf=billow(x/28.f,y/28.f,7,92);
         return {white*(.80f+.21f*leaf+.065f*fleck)};
     }
+    case Material::Twill:
+        return {white*(.90f+.07f*float((x+y*2)%7<3)+.025f*fleck)};
+    case Material::Plaid: {
+        const float weft=(x%14<5?.19f:0.f)+(y%14<5?.22f:0.f);
+        return {white*((x%14==7 || y%14==8)?1.f:.92f-weft)};
+    }
+    case Material::Stripes:
+        return {white*((y%14<4?.62f:.97f)+.025f*fleck)};
     case Material::Canvas:
         return {white*(.95f+.025f*((x+y)%2)+.020f*fleck)};
+    case Material::Vinyl: {
+        const float u=x/28.f,v=y/28.f;
+        const float pebble=billow(u,v,7,271),grain=billow(u,v,13,284);
+        return {white*(.71f+.26f*pebble+.075f*grain)};
+    }
+    case Material::BrushedAlloy: {
+        const float u=x/28.f,v=y/28.f;
+        const float strokes=std::cos(6.283185f*(v*6.f+.13f*billow(u,v,3,382)));
+        return {Vec3{.96f,.98f,1.f}*(.85f+.075f*strokes+.08f*billow(u,v,4,383))};
+    }
+    case Material::Walnut: {
+        const float u=x/28.f,v=y/28.f;
+        const float figure=billow(u,v,3,427);
+        const float rings=.5f+.5f*std::cos(6.283185f*(3.f*v+.32f*std::sin(6.283185f*u)+.36f*figure));
+        return {Vec3{1.f,.94f,.81f}*(.68f+.24f*rings+.10f*figure)};
+    }
     case Material::Needles: {
         const float cluster=grain(x/3,(y+x%4)/3,7);
         return {white*(.71f+.25f*cluster+.11f*fleck)};

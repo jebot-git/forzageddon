@@ -268,13 +268,13 @@ void WorldRenderer::update(Scene& scene,const Camera& cam,const Game& game,HudOp
     else headlightStrength=0.f;
     std::array<Headlights::Contact,Headlights::maxContacts> contacts{};
     int count=0;
-    auto contact=[&](float x,float z,float yaw,float ground,float strength) {
-        contacts[count++]={{x,ground,z,strength},{std::sin(yaw),std::cos(yaw)}};
+    auto contact=[&](float x,float z,float yaw,float ground,float strength,float width,float length) {
+        contacts[count++]={{x,ground,z,strength},{std::sin(yaw),std::cos(yaw)},{width,length}};
     };
     float ground=driveHeight(game.car.x,game.car.z);
     if(ground>game.car.y+.65f) ground=groundHeight(game.car.x,game.car.z);
     const float heightAbove=std::max(0.f,game.car.y-ground);
-    contact(game.car.x,game.car.z,game.car.yaw,ground,.58f*std::exp(-.85f*heightAbove*heightAbove));
+    contact(game.car.x,game.car.z,game.car.yaw,ground,.58f*std::exp(-.85f*heightAbove*heightAbove),1.12f,2.30f);
     std::vector<std::pair<float,const Actor*>> traffic;
     for(const auto& actor:game.mayhem.actors) {
         const float dx=actor.x-cameraEye.x,dz=actor.z-cameraEye.z;
@@ -285,7 +285,7 @@ void WorldRenderer::update(Scene& scene,const Camera& cam,const Game& game,HudOp
     std::partial_sort(traffic.begin(),traffic.begin()+nearby,traffic.end(),[](auto a,auto b){return a.first<b.first;});
     for(size_t i=0;i<nearby;++i) {
         const auto& a=*traffic[i].second;
-        contact(a.x,a.z,a.yaw,groundHeight(a.x,a.z),.56f);
+        contact(a.x,a.z,a.yaw,trafficPose(a).y,.56f,a.halfWidth+.12f,a.halfLength+.16f);
     }
     headlights.setContacts(contacts,count);
     worldFrame.psxAtlas=atlas;

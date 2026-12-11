@@ -46,15 +46,16 @@ const char* modelAssetName(ModelKind);
 float bodyLift(RallySetup, const VehicleTune&);
 inline constexpr float modelHalfTrack=.895f,modelHalfWheelbase=1.30f;
 struct TrafficGroundPose {float y,pitch,roll;};
-TrafficGroundPose trafficGroundPose(float x,float z,float yaw,float (*height)(float,float)=groundHeight);
+TrafficGroundPose trafficGroundPose(float x,float z,float yaw,float (*height)(float,float)=groundHeight,
+                                   float halfTrack=modelHalfTrack,float halfWheelbase=modelHalfWheelbase);
 avp::Matrix actorModelMatrix(iron::Vec3 origin,float yaw,float pitch,float roll);
 class ActorModels {
 public:
     explicit ActorModels(const std::filesystem::path& assetsDirectory);
-    // Angles in radians. Cars face +Z at rest. Pedestrian pose ranges from 0 to 1.
+    // Angles in radians. Pedestrian frames 0–1 walk, 2 stands, 3 flinches and 4–8 loop the sprint.
     void append(iron::WorldMesh&, ModelKind, iron::Vec3 pos, float yaw,
                 float pitch = 0, float roll = 0, iron::Vec3 tint = {1,1,1},
-                float pose = 0) const;
+                float pose = 0,unsigned outfit = 0) const;
     void appendGib(iron::WorldMesh&, const Gib&) const;
     void appendCar(iron::WorldMesh&, ModelKind body, iron::Vec3 pos, float yaw,
                    float pitch, float roll, iron::Vec3 livery, RallySetup, const Damage&,
@@ -62,14 +63,17 @@ public:
     void appendCar(iron::WorldMesh&, ModelKind body, iron::Vec3 pos, float yaw,
                    float pitch, float roll, iron::Vec3 livery, RallySetup, const Damage&,
                    float wheelSteer, const std::array<float,4>& wheelAngles,
-                   const VehicleTune& tune = {}, int bodyKit = 0) const;
+                   const VehicleTune& tune = {}, int bodyKit = 0,
+                   const std::array<float,4>& wheelTravel = {}) const;
 private:
     struct Part {
         iron::WorldMesh base;
         // Deltas retain the exact vertex order of the MD3 surface. Cars store
-        // three progressive shapes per panel and pedestrians store a walk pose.
+        // three progressive shapes per panel and pedestrians store eight poses.
         std::vector<std::vector<iron::Vec3>> deltas;
         int setup{-1}, bodyKit{-1};
+        enum class Garment { None,Jacket,Coat,Denim } garment{};
+        enum class Pigment { Fixed,Skin,SlateHair,UmberHair } pigment{};
         bool paint{}, wheel{};
     };
     const std::vector<Part>& partsFor(ModelKind) const;

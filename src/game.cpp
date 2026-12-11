@@ -1,5 +1,6 @@
 #include "game.hpp"
 #include "region.hpp"
+#include "traffic.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -50,7 +51,7 @@ class TrafficRoads {
         }
         return best;
     }
-    void follow(Mayhem& m,int from,int to,RoadPoint origin,float lane,float speed) const {
+    void follow(Mayhem& m,int from,int to,RoadPoint origin,float lane,float speed,int variant) const {
         const auto start=nodes[from].point,next=nodes[to].point;
         const float length=gap(start,next);
         // Leave space for the first junction even when an event spawns a car
@@ -63,7 +64,7 @@ class TrafficRoads {
             const auto [it,fresh]=visited.try_emplace({from,to},road.size());
             if(!fresh) {
                 road.push_back(road[it->second]);
-                m.addTraffic(road,it->second,lane,speed);
+                m.addTraffic(road,it->second,lane,speed,variant);
                 return;
             }
             const auto a=road.back(),b=nodes[to].point;
@@ -75,8 +76,8 @@ class TrafficRoads {
         }
     }
 public:
-    TrafficRoads() {
-        for(const auto& road:regionRoads()) if(road.surface==Surface::Asphalt) {
+    explicit TrafficRoads(Surface surface) {
+        for(const auto& road:regionRoads()) if(road.surface==surface && (surface!=Surface::Gravel || road.halfWidth>=2.6f)) {
             for(size_t i=1;i<road.points.size();++i) {
                 const auto a=road.points[i-1],b=road.points[i];
                 if(gap(a,b)<.15f) continue;
@@ -90,8 +91,9 @@ public:
         }
     }
 
-    void seed(Mayhem& m,const PatrolLine& line,RoadPoint origin,float lane,float speed) const {
-        follow(m,indices.at(key(line.from)),indices.at(key(line.to)),origin,lane,speed);
+    void seed(Mayhem& m,const PatrolLine& line,RoadPoint origin,float lane,float speed,int variant,bool reverse=false) const {
+        int from=indices.at(key(line.from)),to=indices.at(key(line.to));
+        follow(m,reverse?to:from,reverse?from:to,origin,lane,speed,variant);
     }
     void oncoming(Mayhem& m,RoadPoint point,RoadPoint heading,float lane,float speed) const {
         int bestFrom=-1,bestTo=-1;
@@ -106,10 +108,13 @@ public:
             const float distance=gap(point,hit);
             if(distance<best) {best=distance;bestFrom=from;bestTo=to;origin=hit;}
         }
-        if(bestFrom>=0) follow(m,bestFrom,bestTo,origin,lane,speed);
+        if(bestFrom>=0) follow(m,bestFrom,bestTo,origin,lane,speed,0);
     }
 };
-const TrafficRoads& trafficRoads() {static const TrafficRoads graph;return graph;}
+const TrafficRoads& trafficRoads(Surface surface=Surface::Asphalt) {
+    if(surface==Surface::Gravel){static const TrafficRoads gravel(Surface::Gravel);return gravel;}
+    static const TrafficRoads asphalt(Surface::Asphalt);return asphalt;
+}
 
 void populateVillages(Mayhem& seeded) {
     struct Sidewalk { RoadPoint start,end; float priority; };
@@ -163,15 +168,17 @@ void populateVillages(Mayhem& seeded) {
 // connected road network. Actor slots stay stable as traffic wakes near the driver.
 const std::vector<Actor>& regionalPopulation() {
     static const std::vector<Actor> population=[] {
-        std::map<std::pair<int,int>,PatrolLine> lines;
+        std::map<std::tuple<Surface,int,int>,PatrolLine> lines;
         for (const Road& road:regionRoads()) {
-            if (road.surface!=Surface::Asphalt || road.halfWidth<2.1f) continue;
+            const bool gravel=road.surface==Surface::Gravel;
+            if (road.halfWidth<(gravel?2.6f:2.1f)) continue;
+            const float spacing=gravel?1400.f:512.f;
             for (size_t i=1;i<road.points.size();++i) {
                 auto p=road.points[i-1],q=road.points[i];
                 float dx=q.x-p.x,dz=q.z-p.z,len=std::hypot(dx,dz);
                 RoadPoint center{(p.x+q.x)*.5f,(p.z+q.z)*.5f};
                 if (len<26 || (std::abs(center.x)<worldLimit+30 && std::abs(center.z)<worldLimit+30)) continue;
-                auto& line=lines[{int(std::floor(center.x/512.f)),int(std::floor(center.z/512.f))}];
+                auto& line=lines[{road.surface,int(std::floor(center.x/spacing)),int(std::floor(center.z/spacing))}];
                 float usable=std::min(85.f,(len-9.f)*.5f);
                 if (usable>line.halfLength) line={center,{dx/len,dz/len},p,q,usable,road.halfWidth};
             }
@@ -183,19 +190,31 @@ const std::vector<Actor>& regionalPopulation() {
                 return RoadPoint{line.center.x+line.along.x*forward+line.along.z*right,
                                  line.center.z+line.along.z*forward-line.along.x*right};
             };
-            const float lane=std::min(line.roadWidth*.48f,line.roadWidth-1.f);
-            RoadPoint p=at(-line.halfLength,-lane),q=at(line.halfLength,-lane);
-            bool blocksGrid=false;
-            for (const auto& site:raceSites())
-                if (std::hypot(site.start.x-p.x,site.start.z-p.z)<15) blocksGrid=true;
-            for (const auto& garage:regionGarages())
-                if (std::hypot(garage.spawn.x-p.x,garage.spawn.z-p.z)<12) blocksGrid=true;
-            if (!blocksGrid) trafficRoads().seed(seeded,line,at(-line.halfLength,0),lane,
-                                                 7.f+std::min(5.f,line.halfLength*.09f));
-            const auto& towns=regionSettlements();
-            if (std::none_of(towns.begin(),towns.end(),[&](const auto& town) {
-                return std::hypot(town.center.x-line.center.x,town.center.z-line.center.z)<540.f;
-            })) continue;
+            const auto [surface,cx,cz]=entry.first;
+            const auto hash=std::uint32_t(cx)*2654435761u ^ std::uint32_t(cz)*2246822519u;
+            const bool town=std::any_of(regionSettlements().begin(),regionSettlements().end(),[&](const auto& t){
+                return std::hypot(t.center.x-line.center.x,t.center.z-line.center.z)<540.f;
+            });
+            constexpr std::array forest{9,10,12,22,23,2};
+            constexpr std::array village{2,3,4,5,6,7,8,15,16,17,18,19,20,21};
+            const bool gravel=surface==Surface::Gravel;
+            const float lane=std::min(line.roadWidth*.48f,line.roadWidth-1.10f);
+            auto addPatrol=[&](bool reverse,int variant) {
+                const float along=reverse?line.halfLength:-line.halfLength;
+                const RoadPoint p=at(along,reverse?lane:-lane);
+                for(const auto& site:raceSites())if(std::hypot(site.start.x-p.x,site.start.z-p.z)<15)return;
+                for(const auto& garage:regionGarages())if(std::hypot(garage.spawn.x-p.x,garage.spawn.z-p.z)<12)return;
+                if(!clearVerge(p,p))return;
+                const float cruise=gravel?5.3f:town?7.f:9.f;
+                const float speed=cruise+std::min(4.f,line.halfLength*.062f)-(trafficLook(variant).body==8?1.2f:0.f);
+                trafficRoads(surface).seed(seeded,line,at(along,0),lane,speed,variant,reverse);
+            };
+            const int variant=gravel?forest[hash%forest.size()]:town?village[hash%village.size()]:int(hash%trafficVariants);
+            addPatrol(false,variant);
+            if(!gravel && town && line.roadWidth>=3.3f && line.halfLength>=25.f && (hash&1u))
+                addPatrol(true,village[(hash/19+3)%village.size()]);
+            if(gravel || !town)continue;
+            RoadPoint p,q;
             p=at(-7.f,line.roadWidth+.85f); q=at(7.f,line.roadWidth+.85f);
             // Skip verges inside mapped buildings, including footprints shared
             // by two neighbouring cells.
@@ -209,17 +228,17 @@ const std::vector<Actor>& regionalPopulation() {
 
 void seedDistrict(Mayhem& m) {
     using enum ActorKind;
-    auto traffic=[&](std::initializer_list<RoadPoint> road,float speed) {
-        m.addTraffic({road.begin(),road.size()},0,0,speed);
+    auto traffic=[&](std::initializer_list<RoadPoint> road,float speed,int variant) {
+        m.addTraffic({road.begin(),road.size()},0,0,speed,variant);
     };
-    traffic({{3.2f,27},{3.2f,107},{82,107},{82,-78},{3.2f,-78},{3.2f,27}},5);
-    traffic({{-2.7f,95},{-2.7f,-72},{-77,-72},{-77,113},{-2.7f,113},{-2.7f,95}},10);
-    traffic({{22,35},{-83,35},{-83,-78},{88,-78},{88,35},{22,35}},8);
-    traffic({{-65,41},{88,41},{88,113},{-83,113},{-83,41},{-65,41}},8);
-    traffic({{82,-64},{82,110},{-2.7f,110},{-2.7f,-72},{82,-72},{82,-64}},7);
-    traffic({{-77,80},{-77,-78},{-3,-78},{-3,107},{-77,107},{-77,80}},9);
-    traffic({{57,-78},{-77,-78},{-77,35},{87,35},{87,-78},{57,-78}},9);
-    traffic({{-57,107},{88,107},{88,41},{-83,41},{-83,107},{-57,107}},11);
+    traffic({{3.2f,27},{3.2f,107},{82,107},{82,-78},{3.2f,-78},{3.2f,27}},5,2);
+    traffic({{-2.7f,95},{-2.7f,-72},{-77,-72},{-77,113},{-2.7f,113},{-2.7f,95}},10,0);
+    traffic({{22,35},{-83,35},{-83,-78},{88,-78},{88,35},{22,35}},8,4);
+    traffic({{-65,41},{88,41},{88,113},{-83,113},{-83,41},{-65,41}},8,5);
+    traffic({{82,-64},{82,110},{-2.7f,110},{-2.7f,-72},{82,-72},{82,-64}},7,3);
+    traffic({{-77,80},{-77,-78},{-3,-78},{-3,107},{-77,107},{-77,80}},9,8);
+    traffic({{57,-78},{-77,-78},{-77,35},{87,35},{87,-78},{57,-78}},9,12);
+    traffic({{-57,107},{88,107},{88,41},{-83,41},{-83,107},{-57,107}},11,6);
     for (float z : {-48.f,12.f,56.f,78.f}) {
         m.add(Pedestrian, -9, z, 9, z, 1.15f);
         m.add(Pedestrian, 9, z+6, 9, z+18, 1.4f);
@@ -723,6 +742,9 @@ void Game::prepareRaceCourse() {
                 const auto watcher=point(edge+2.6f,along);
                 Actor spectator;
                 spectator.kind=ActorKind::Pedestrian;
+                spectator.outfit=pedestrianOutfit(watcher.x,watcher.z);
+                spectator.stridePhase=(spectator.outfit%8+.5f)/8.f;
+                spectator.perceptionTime=.015f*(spectator.outfit%8);
                 spectator.pedestrian=along<0?PedestrianStyle::Marshal:PedestrianStyle::Spectator;
                 spectator.x=watcher.x; spectator.z=watcher.z;
                 spectator.yaw=yaw-side*iron::pi*.5f;

@@ -1,5 +1,6 @@
 #include "render.hpp"
 #include "cockpit.hpp"
+#include "arms.hpp"
 #include "region.hpp"
 #include "atmosphere.hpp"
 #include "crash_effects.hpp"
@@ -11,7 +12,7 @@ namespace fz {
 using iron::Vec3;
 namespace {
 float dot3(Vec3 a,Vec3 b) { return a.x*b.x+a.y*b.y+a.z*b.z; }
-Vec3 unit(Vec3 v) { return v * (1.f/iron::length(v)); }
+using iron::unit;
 void triangle(iron::WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Vec3 col) {
     m.push_back({a,col}); m.push_back({b,col}); m.push_back({c,col});
 }
@@ -187,20 +188,23 @@ void roadMarks(iron::WorldMesh& mesh,const Mayhem& mayhem) {
 
 void glassMarks(iron::WorldMesh& m,const Game& g) {
     const auto cam=seatCamera(g);
+    const auto& cabin=cabinForCar(g.car.modelIndex);
     auto pane=[&](float x,float y) {
-        return cam.eye+cam.right*x+cam.up*y+cam.forward*(.76f-.48f*y);
+        const auto p=cabin.windscreen(x,y);
+        return cam.eye+cam.right*p.x+cam.up*p.y+cam.forward*(p.z-.004f);
     };
     for (const auto& stain:g.mayhem.windshield) {
-        float x=.28f+.70f*stain.x,y=-.016f+.28f*stain.y;
-        float r=.58f*stain.size*std::sqrt(stain.strength);
+        const float x=stain.x*.83f,y=.49f+.40f*stain.y;
+        const float r=.58f*stain.size*std::sqrt(stain.strength);
+        const float rx=r/cabin.halfWidth,ry=r/std::hypot(cabin.roof-cabin.cowlY,cabin.scuttle-cabin.header);
         const Vec3 burgundy{.36f*stain.strength+.085f,.018f,.033f};
         auto petal=[&](int i) {
             float a=i*iron::pi/5.f,scale=(i%3==0?1.27f:.76f);
-            return pane(x+std::cos(a)*r*scale,y+std::sin(a)*r*scale*.72f);
+            return pane(x+std::cos(a)*rx*scale,y+std::sin(a)*ry*scale*.72f);
         };
         for (int j=0;j<10;++j) triangle(m,pane(x,y),petal(j),petal((j+1)%10),burgundy);
-        triangle(m,pane(x-r*.32f,y),pane(x+r*.26f,y),pane(x+r*.1f,y-r*1.95f),burgundy);
-        triangle(m,pane(x+r*1.17f,y+r*.69f),pane(x+r*1.56f,y+r*.64f),pane(x+r*1.43f,y+r*1.01f),burgundy);
+        triangle(m,pane(x-rx*.32f,y),pane(x+rx*.26f,y),pane(x+rx*.1f,y-ry*1.95f),burgundy);
+        triangle(m,pane(x+rx*1.17f,y+ry*.69f),pane(x+rx*1.56f,y+ry*.64f),pane(x+rx*1.43f,y+ry*1.01f),burgundy);
     }
 }
 
@@ -243,6 +247,62 @@ void exhaustFlame(iron::WorldMesh& mesh,const Game& g) {
     }
 }
 
+// Panel UVs are measured along its own edges in metres. They remain attached
+// to the part when the chassis moves through distant world coordinates.
+void trimPanel(iron::WorldMesh& mesh,Vec3 a,Vec3 b,Vec3 c,Vec3 d,Vec3 color,
+               Material material,float width,float height) {
+    const float u=width/(material==Material::Walnut?.60f:.32f);
+    const float v=height/(material==Material::Walnut?.25f:.31f);
+    const float tile=float(material);
+    const iron::WorldVertex face[]={{a,color,0,0,3,tile},{b,color,u,0,3,tile},
+                                    {c,color,u,v,3,tile},{d,color,0,v,3,tile}};
+    for(int corner:{0,1,2,0,2,3}) mesh.push_back(face[corner]);
+}
+
+void gearSelector(iron::WorldMesh& mesh,const Camera& cam,const Cabin& cabin,const Car& car) {
+    const auto& finish=cabinFinish(cabin.trim);
+    const auto lever=gearLever(cabin,car.gear,isManual(car.tune));
+    auto world=[&](Vec3 p) {return cam.eye+cam.right*p.x+cam.up*p.y+cam.forward*p.z;};
+    const auto base=lever.pivot,head=lever.knob;
+    const Vec3 boot=finish.dash*.63f,metal=finish.accent*.85f;
+    if(!lever.column) {
+        const float floor=cabin.belt-.50f-cabin.seatY;
+        auto rect=[&](int i,bool top) {
+            const float dx=i==0 || i==3?-1:1, dz=i<2?-1:1;
+            return world({base.x+dx*(top?.072f:.112f),top?base.y:floor,
+                          base.z+dz*(top?.096f:.145f)});
+        };
+        for(int i=0;i<4;++i)
+            trimPanel(mesh,rect(i,false),rect((i+1)%4,false),rect((i+1)%4,true),rect(i,true),
+                      finish.upholstery*.77f,Material::Vinyl,.23f,base.y-floor);
+        trimPanel(mesh,rect(0,true),rect(1,true),rect(2,true),rect(3,true),
+                  metal,Material::BrushedAlloy,.144f,.192f);
+    }
+    const auto axis=unit(head-base);
+    const auto x=unit(iron::cross(Vec3{0,0,1},axis)),z=unit(iron::cross(axis,x));
+    auto ring=[&](Vec3 at,float radius,int k){
+        const float a=2*iron::pi*k/12;
+        return world(at+x*(radius*std::cos(a))+z*(radius*std::sin(a)));
+    };
+    for(int i=0;i<12;++i) {
+        const float light=.82f+.15f*std::cos(i*iron::pi/6);
+        for(int k=0;k<4;++k) {
+            const float r=.041f-.0065f*k,next=r-.005f;
+            quad(mesh,ring(base+axis*(.012f*k),r,i),ring(base+axis*(.012f*k),r,i+1),
+                 ring(base+axis*(.012f*(k+1)),next,i+1),ring(base+axis*(.012f*(k+1)),next,i),boot*light);
+        }
+        quad(mesh,ring(base+axis*.047f,.012f,i),ring(base+axis*.047f,.012f,i+1),
+             ring(head,.010f,i+1),ring(head,.010f,i),metal*light);
+        const Vec3 knobColor=cabin.trim==CabinTrim::Vintage?finish.accent:finish.upholstery*1.35f;
+        const Vec3 center=head+axis*.012f,top=center+axis*.027f;
+        quad(mesh,ring(head-axis*.012f,.014f,i),ring(head-axis*.012f,.014f,i+1),
+             ring(center,.030f,i+1),ring(center,.030f,i),knobColor*light);
+        quad(mesh,ring(center,.030f,i),ring(center,.030f,i+1),
+             ring(top,.021f,i+1),ring(top,.021f,i),knobColor*(light+.08f));
+        triangle(mesh,world(top+axis*.002f),ring(top,.021f,i),ring(top,.021f,i+1),knobColor*1.08f);
+    }
+}
+
 void cockpit(iron::WorldMesh& mesh,const Camera& cam,const Game& g) {
     const auto& cabin=cabinForCar(g.car.modelIndex);
     auto point=[&](float x,float y,float z){return cam.eye+cam.right*x+cam.up*y+cam.forward*z;};
@@ -250,34 +310,28 @@ void cockpit(iron::WorldMesh& mesh,const Camera& cam,const Game& g) {
         const auto p=cabin.local(x,y,z);
         return point(p.x,p.y,p.z);
     };
-    const Vec3 enamel=g.paintColor(),cream{.92f,.85f,.68f},dash{.10f,.12f,.135f};
+    const auto& finish=cabinFinish(cabin.trim);
+    const Vec3 dash=finish.dash;
     const float left=-cabin.halfWidth-cabin.seatX,right=cabin.halfWidth-cabin.seatX;
     const float doorFloor=cabin.belt-.50f;
     const float doorBack=std::min(cabin.rear,cabin.seatZ-.59f);
-    const Vec3 headliner=dash*.85f,doorTrim=dash*.72f;
-    const auto cowlL=body(-cabin.halfWidth,cabin.belt,cabin.scuttle);
-    const auto cowlR=body(cabin.halfWidth,cabin.belt,cabin.scuttle);
+    const Vec3 headliner=dash*.85f,doorTrim=finish.upholstery*.82f;
+    const auto cowlL=body(-cabin.halfWidth,cabin.cowlY,cabin.scuttle);
+    const auto cowlR=body(cabin.halfWidth,cabin.cowlY,cabin.scuttle);
     const auto floorFrontL=body(-cabin.halfWidth,doorFloor,cabin.scuttle);
     const auto floorFrontR=body(cabin.halfWidth,doorFloor,cabin.scuttle);
     const auto floorRearL=body(-cabin.halfWidth,doorFloor,doorBack);
     const auto floorRearR=body(cabin.halfWidth,doorFloor,doorBack);
     const auto dashL=point(left,dashTop,instrumentDepth(dashTop)),dashR=point(right,dashTop,instrumentDepth(dashTop));
     const auto kneeL=point(left,-.53f,.59f),kneeR=point(right,-.53f,.59f);
-    quad(mesh,dashL,dashR,cowlR,cowlL,dash);
-    quad(mesh,kneeL,kneeR,dashR,dashL,dash*.68f);
+    const auto fasciaSkin=fasciaMaterial(cabin.trim);
+    const float dashDepth=std::hypot(cabin.cowlY-cabin.seatY-dashTop,cabin.scuttle-cabin.seatZ-instrumentDepth(dashTop));
+    trimPanel(mesh,dashL,dashR,cowlR,cowlL,dash,Material::Vinyl,right-left,dashDepth);
+    trimPanel(mesh,kneeL,kneeR,dashR,dashL,dash*.86f,fasciaSkin,right-left,.21f);
     quad(mesh,floorFrontL,floorFrontR,kneeR,kneeL,dash*.51f);
     // The firewall and bonnet meet at the cowl plane. The firewall closes the
     // opening below the model's clipped leading edge even with a crumpled hood.
     quad(mesh,cowlL,cowlR,floorFrontR,floorFrontL,dash*.43f);
-    if(cabin.bonnetStart>cabin.scuttle) {
-        // The tall van noses keep their forward bonnet while the cabin keeps
-        // its true windscreen line. A cowl covers the space between the two.
-        const auto seamL=body(-cabin.halfWidth,cabin.bonnetJoint,cabin.bonnetStart);
-        const auto seamR=body(cabin.halfWidth,cabin.bonnetJoint,cabin.bonnetStart);
-        quad(mesh,cowlL,cowlR,seamR,seamL,enamel*.76f);
-        quad(mesh,seamL,seamR,body(cabin.halfWidth,doorFloor,cabin.bonnetStart),
-             body(-cabin.halfWidth,doorFloor,cabin.bonnetStart),dash*.43f);
-    }
     quad(mesh,floorRearL,floorRearR,floorFrontR,floorFrontL,dash*.39f);
 
     for (float x:{left+.12f,right-.12f}) {
@@ -293,8 +347,46 @@ void cockpit(iron::WorldMesh& mesh,const Camera& cam,const Game& g) {
         }
     }
 
+    // Demister slots follow the upper dash from the instrument deck to the
+    // windscreen. The dark recess and its dividers have distinct heights.
+    for(float side:{-1.f,1.f}) {
+        const float position=side*cabin.halfWidth*.53f-cabin.seatX;
+        const float halfLength=cabin.halfWidth*.19f;
+        auto slot=[&](float x,float t,float raise) {
+            return point(position+x,std::lerp(dashTop,cabin.cowlY-cabin.seatY,t)+raise,
+                         std::lerp(instrumentDepth(dashTop),cabin.scuttle-cabin.seatZ,t));
+        };
+        quad(mesh,slot(-halfLength,.65f,.002f),slot(halfLength,.65f,.002f),
+             slot(halfLength,.80f,.002f),slot(-halfLength,.80f,.002f),dash*.35f);
+        for(int rib=-2;rib<=2;++rib) {
+            const float x=halfLength*.33f*rib;
+            quad(mesh,slot(x-.004f,.65f,.003f),slot(x+.004f,.65f,.003f),
+                 slot(x+.004f,.80f,.003f),slot(x-.004f,.80f,.003f),dash*1.16f);
+        }
+    }
+
+    // The fascia slopes from the knee rail to the dash. Follow that face
+    // with an inset door and a recessed latch; commercial cabs use a grab rail.
+    auto fascia=[&](float x,float y,float depth) {
+        return point(x,y,std::lerp(.59f,.63f,(y+.53f)/(.53f+dashTop))-depth);
+    };
+    const float bayL=instrumentSockets(cabin).back().x+.09f,bayR=right-.065f;
+    if(bayR>bayL+.13f) {
+        const float center=.5f*(bayL+bayR);
+        quad(mesh,fascia(bayL,-.485f,.002f),fascia(bayR,-.485f,.002f),
+             fascia(bayR,-.347f,.002f),fascia(bayL,-.347f,.002f),dash*.39f);
+        trimPanel(mesh,fascia(bayL+.008f,-.476f,.004f),fascia(bayR-.008f,-.476f,.004f),
+                  fascia(bayR-.008f,-.355f,.004f),fascia(bayL+.008f,-.355f,.004f),finish.upholstery,fasciaSkin,bayR-bayL,.12f);
+        const bool utility=cabin.trim==CabinTrim::Utility;
+        const float span=utility?.095f:.042f,depth=utility?.036f:.011f;
+        for(float end:{center-span,center+span})
+            quad(mesh,fascia(end,-.389f,.006f),fascia(end,-.370f,.006f),
+                 fascia(end,-.370f,depth),fascia(end,-.389f,depth),dash*.75f);
+        quad(mesh,fascia(center-span,-.389f,depth),fascia(center+span,-.389f,depth),
+             fascia(center+span,-.370f,depth),fascia(center-span,-.370f,depth),finish.accent);
+    }
     const float rw=cabin.roofHalfWidth,h=cabin.roof,front=cabin.header,rear=cabin.rear;
-    const float headerY=std::lerp(h,cabin.belt,.12f);
+    const float headerY=std::lerp(h,cabin.cowlY,.12f);
     const float headerZ=std::lerp(front,cabin.scuttle,.12f);
     const auto headerL=body(-rw,h,front),headerR=body(rw,h,front);
     const auto roofRearL=body(-rw,h,rear),roofRearR=body(rw,h,rear);
@@ -305,8 +397,8 @@ void cockpit(iron::WorldMesh& mesh,const Camera& cam,const Game& g) {
     quad(mesh,headerL,headerR,glassR,glassL,headliner);
     if(!cabin.openTop) {
         const auto ridgeFront=body(0,h,front),ridgeRear=body(0,h+.035f,rear);
-        quad(mesh,headerL,roofRearL,ridgeRear,ridgeFront,headliner);
-        quad(mesh,ridgeFront,ridgeRear,roofRearR,headerR,headliner*.87f);
+        trimPanel(mesh,headerL,roofRearL,ridgeRear,ridgeFront,headliner*1.08f,Material::Twill,front-rear,rw);
+        trimPanel(mesh,ridgeFront,ridgeRear,roofRearR,headerR,headliner*.97f,Material::Twill,front-rear,rw);
         // Share both corners with the rearward rails. The join is an edge,
         // so the headliner does not run through the pillar trim.
         const auto rearLip=body(0,h-.069f,rear+.047f);
@@ -320,6 +412,27 @@ void cockpit(iron::WorldMesh& mesh,const Camera& cam,const Game& g) {
         quad(mesh,rearGlassL,rearGlassR,rearGlassR+hoopBack,rearGlassL+hoopBack,headliner*.76f);
     }
 
+    // Linkage and blade share the raked glass plane. The dry park position
+    // stays at the bottom of the screen and precipitation brings the arm up.
+    const float rain=std::max(g.environment.rain,g.environment.snow*.78f);
+    const float sweep=.53f*(1.f-std::cos(g.worldTime*4.4f))*std::min(1.f,3.f*rain);
+    const float length=std::min(.72f*cabin.halfWidth,.89f*std::hypot(h-cabin.cowlY,front-cabin.scuttle));
+    const float paneRise=.88f*std::hypot(h-cabin.cowlY,front-cabin.scuttle);
+    for(float pivot:{-.79f,.06f}) {
+        if(pivot>0 && cabin.trim==CabinTrim::Prototype) break;
+        const float angle=.10f+sweep,dx=std::cos(angle),dy=std::sin(angle);
+        auto blade=[&](float reach,float edge,float inset) {
+            const float y=.025f+(reach*dy+edge*dx)/paneRise;
+            const float w=std::lerp(cabin.halfWidth-.075f,cabin.roofHalfWidth-.038f,y);
+            const auto v=cabin.windscreen((pivot*(cabin.halfWidth-.075f)+reach*dx-edge*dy)/w,y);
+            return point(v.x,v.y,v.z+inset);
+        };
+        quad(mesh,blade(0,-.004f,.003f),blade(.63f*length,-.004f,.003f),
+             blade(.63f*length,.004f,.003f),blade(0,.004f,.003f),dash*.62f);
+        quad(mesh,blade(.24f*length,-.008f,.002f),blade(length,-.008f,.002f),
+             blade(length,.008f,.002f),blade(.24f*length,.008f,.002f),dash*.29f);
+    }
+
     for (float sign:{-1.f,1.f}) {
         const bool leftSide=sign<0;
         const float side=sign*cabin.halfWidth,inset=side-sign*.031f;
@@ -331,12 +444,21 @@ void cockpit(iron::WorldMesh& mesh,const Camera& cam,const Game& g) {
         const auto glass=leftSide?glassL:glassR;
         const auto roofRear=leftSide?roofRearL:roofRearR;
         const auto rearGlass=leftSide?rearGlassL:rearGlassR;
-        const auto frontTrim=body(inset,cabin.belt-.029f,cabin.scuttle);
+        const auto frontTrim=body(inset,cabin.cowlY-.029f,cabin.scuttle);
         const auto rearTrim=body(inset,cabin.belt-.029f,doorBack);
 
         quad(mesh,cowl,rearSill,rearTrim,frontTrim,dash*1.2f);
-        quad(mesh,frontTrim,rearTrim,floorRear,floorFront,doorTrim);
-        quad(mesh,cowl,body(side-sign*.075f,cabin.belt,cabin.scuttle),glass,header,dash*1.12f);
+        const float doorLength=cabin.scuttle-doorBack;
+        trimPanel(mesh,frontTrim,rearTrim,floorRear,floorFront,doorTrim*1.18f,Material::Vinyl,doorLength,.50f);
+        // Insert an upholstered rail below the window, following the rake of the sill.
+        auto rail=[&](float t,float drop) {
+            return body(inset-sign*.014f,std::lerp(cabin.belt,cabin.cowlY,t)-drop,
+                        std::lerp(doorBack,cabin.scuttle,t));
+        };
+        const auto railSkin=cabin.trim==CabinTrim::Vintage?Material::Walnut:Material::Twill;
+        trimPanel(mesh,rail(.11f,.19f),rail(.82f,.19f),rail(.85f,.088f),rail(.10f,.088f),
+                  finish.upholstery*1.32f,railSkin,doorLength*.73f,.102f);
+        quad(mesh,cowl,body(side-sign*.075f,cabin.cowlY,cabin.scuttle),glass,header,dash*1.12f);
         if(!cabin.openTop) {
             quad(mesh,header,roofRear,rearGlass,glass,headliner*.78f);
             quad(mesh,roofRear,rearGlass,body(inset,cabin.belt,doorBack+.12f),rearSill,doorTrim);
@@ -346,74 +468,104 @@ void cockpit(iron::WorldMesh& mesh,const Camera& cam,const Game& g) {
             quad(mesh,rearSill,body(inset,cabin.belt,doorBack+.12f),rearGlass,roofRear,doorTrim);
         }
         const float handle=std::lerp(doorBack,cabin.scuttle,.61f);
-        const float grip=inset-sign*.014f;
+        const float grip=inset-sign*.024f;
         quad(mesh,body(grip,cabin.belt-.125f,handle-.081f),body(grip,cabin.belt-.125f,handle+.08f),
              body(grip,cabin.belt-.091f,handle+.06f),body(grip,cabin.belt-.091f,handle-.07f),dash*1.8f);
     }
     const auto rearSillL=body(-cabin.halfWidth,cabin.belt,doorBack);
     const auto rearSillR=body(cabin.halfWidth,cabin.belt,doorBack);
     quad(mesh,floorRearL,floorRearR,rearSillR,rearSillL,doorTrim*.83f);
-    // The rim is a tube; its spokes and center cap sit on distinct surfaces.
+    gearSelector(mesh,cam,cabin,g.car);
+    // The rim, spokes and center cap sit on distinct surfaces.
     const float turn=g.car.steeringAngle*5.7f;
     auto wheel=[&](float a,float r,float depth) {
         const float rise=r*std::cos(a);
-        return point(r*std::sin(a),-.405f+rise,.445f+rise*.35f+depth);
+        return point(r*std::sin(a),-.247f-finish.rimRadius+rise,.495f+rise*finish.wheelIncline+depth);
     };
     auto rim=[&](float a,int ring) {
         const float t=2*iron::pi*ring/8.f;
-        return wheel(a,.170f+.016f*std::cos(t),.016f*std::sin(t));
+        return wheel(a,finish.rimRadius+finish.rimThickness*std::cos(t),finish.rimThickness*std::sin(t));
     };
     for (int i=0;i<48;++i) {
         const float a=turn+2*iron::pi*i/48,b=turn+2*iron::pi*(i+1)/48;
         for(int ring=0;ring<8;++ring) {
-            const auto rubber=i<2?cream:dash*(.42f+.04f*std::min(ring,8-ring));
+            const bool indexed=cabin.trim==CabinTrim::Rally || cabin.trim==CabinTrim::Prototype;
+            const auto rubber=i<2 && indexed?finish.accent:dash*(.42f+.04f*std::min(ring,8-ring));
             quad(mesh,rim(a,ring),rim(b,ring),rim(b,ring+1),rim(a,ring+1),rubber);
         }
     }
-    for (float a:{1.32f,3.1416f,4.96f}) {
-        a+=turn;
-        quad(mesh,wheel(a-.12f,.170f,.008f),wheel(a+.12f,.170f,.008f),
+    for (int spoke=0;spoke<finish.spokes;++spoke) {
+        const float a=turn+iron::pi*((finish.spokes==3?1.f:.5f)+2.f*spoke/finish.spokes);
+        quad(mesh,wheel(a-.12f,finish.rimRadius,.008f),wheel(a+.12f,finish.rimRadius,.008f),
              wheel(a+.68f,.033f,.008f),wheel(a-.68f,.033f,.008f),dash*1.3f);
     }
-    for (int i=0;i<16;++i)
-        triangle(mesh,wheel(0,0,-.013f),wheel(i*iron::pi/8,.051f,-.013f),
-                 wheel((i+1)*iron::pi/8,.051f,-.013f),enamel);
+    // A flared column connects the steering hub to the knee rail. Raised
+    // lips on the horn pad give it a readable outline under flat cabin light.
+    for(int i=0;i<24;++i) {
+        const float a=2*iron::pi*i/24,b=2*iron::pi*(i+1)/24;
+        quad(mesh,wheel(a,.041f,.009f),wheel(b,.041f,.009f),
+             wheel(b,.061f,.13f),wheel(a,.061f,.13f),dash*.54f);
+        quad(mesh,wheel(a,.055f,.010f),wheel(b,.055f,.010f),
+             wheel(b,.051f,-.017f),wheel(a,.051f,-.017f),finish.upholstery);
+        quad(mesh,wheel(a,.051f,-.017f),wheel(b,.051f,-.017f),
+             wheel(b,.044f,-.021f),wheel(a,.044f,-.021f),finish.accent*.70f);
+        triangle(mesh,wheel(0,0,-.023f),wheel(a,.044f,-.021f),wheel(b,.044f,-.021f),dash*1.20f);
+    }
 }
 
-void rallyPassenger(iron::WorldMesh& mesh,const ActorModels& models,const Camera& cam,const Game& g) {
+void cabinSeats(iron::WorldMesh& mesh,const ActorModels& models,const Camera& cam,const Game& g) {
     const auto& cabin=cabinForCar(g.car.modelIndex);
-    const float x=std::min(.34f,cabin.halfWidth-.19f);
-    const float y=std::max(cabin.seatY-.60f,cabin.belt-.33f);
-    const float z=cabin.seatZ-.015f;
-    const auto seat=cabin.local(x,y,z);
-    auto point=[&](float dx,float dy,float dz) {
-        return cam.eye+cam.right*(seat.x+dx)+cam.up*(seat.y+dy)+cam.forward*(seat.z+dz);
+    const auto& finish=cabinFinish(cabin.trim);
+    const float passengerX=std::min(cabin.trim==CabinTrim::Prototype?.39f:.34f,cabin.halfWidth-.19f);
+    const float cushionY=std::max(cabin.seatY-.60f,cabin.belt-.33f);
+    const float seatZ=cabin.seatZ-.015f;
+    auto at=[&](float x,float y,float z) {
+        const auto p=cabin.local(x,cushionY+y,seatZ+z);
+        return cam.eye+cam.right*p.x+cam.up*p.y+cam.forward*p.z;
     };
-    constexpr float width=.151f,front=.264f,rear=-.287f;
-    constexpr Vec3 cloth{.14f,.155f,.176f},trim{.085f,.096f,.108f};
-    quad(mesh,point(-width,0,rear),point(width,0,rear),point(width,0,front),point(-width,0,front),cloth);
-    quad(mesh,point(-width,-.071f,front),point(width,-.071f,front),point(width,0,front),point(-width,0,front),trim);
-    for(float side:{-1.f,1.f})
-        quad(mesh,point(side*width,0,rear),point(side*width,0,front),
-             point(side*width,-.071f,front),point(side*width,-.071f,rear),trim);
-    const auto bottomL=point(-width,0,rear),bottomR=point(width,0,rear);
-    const auto topL=point(-.125f,.265f,rear-.056f),topR=point(.125f,.265f,rear-.056f);
-    quad(mesh,bottomL,bottomR,topR,topL,cloth);
-    const auto back=cam.forward*(-.047f);
-    quad(mesh,bottomL+back,bottomR+back,topR+back,topL+back,trim);
-    quad(mesh,topL,topR,topR+back,topL+back,trim);
-    quad(mesh,bottomL,topL,topL+back,bottomL+back,trim);
-    quad(mesh,bottomR,topR,topR+back,bottomR+back,trim);
+    const bool bucket=cabin.trim==CabinTrim::Rally || cabin.trim==CabinTrim::Prototype;
+    for(const float x:{cabin.seatX,passengerX}) {
+        // Keep the passenger bolster inside the prototype's narrow canopy.
+        const float width=std::min({bucket?.205f:.22f,cabin.halfWidth-std::abs(x)-.025f,
+                                    (passengerX-cabin.seatX)*.5f-.012f});
+        const float rear=-.267f,front=.277f;
+        const Vec3 cloth=finish.upholstery,edge=cloth*.66f;
+        for(float side:{-1.f,1.f}) {
+            const float xx=x+side*width,inner=x+side*(width-.043f);
+            const float lift=bucket?.070f:.032f;
+            quad(mesh,at(xx,lift,rear),at(xx,lift,front-.065f),at(inner,0,front),at(inner,0,rear),edge);
+            quad(mesh,at(xx,-.07f,rear),at(xx,-.07f,front-.065f),at(xx,lift,front-.065f),at(xx,lift,rear),edge*.75f);
+        }
+        const float pad=width-.043f;
+        quad(mesh,at(x-pad,0,rear),at(x+pad,0,rear),at(x+pad,0,front),at(x-pad,0,front),cloth);
+        quad(mesh,at(x-pad,-.07f,front),at(x+pad,-.07f,front),at(x+pad,0,front),at(x-pad,0,front),edge);
+        // A reclined shell with side bolsters. The shoulder and headrest sit
+        // behind the eye so a tracked driver can turn and see the actual seat.
+        const float shoulder=std::min(.40f,cabin.roof-cushionY-.17f);
+        const float back=std::max(rear-.090f,cabin.rear-seatZ+.06f);
+        const auto loL=at(x-pad,0,rear),loR=at(x+pad,0,rear);
+        const auto hiL=at(x-pad*.88f,shoulder,back),hiR=at(x+pad*.88f,shoulder,back);
+        quad(mesh,loL,loR,hiR,hiL,cloth);
+        for(float side:{-1.f,1.f}) {
+            const auto upper=side<0?hiL:hiR,lower=side<0?loL:loR;
+            const auto lip=at(x+side*width,shoulder-.019f,back+.041f);
+            quad(mesh,lower,at(x+side*width,.032f,rear+.042f),lip,upper,edge);
+        }
+        const float head=std::min(shoulder+.15f,cabin.roof-cushionY-.045f);
+        quad(mesh,at(x-.086f,shoulder-.006f,back-.012f),at(x+.086f,shoulder-.006f,back-.012f),
+             at(x+.079f,head,back-.024f),at(x-.079f,head,back-.024f),edge);
+    }
+    if(g.mode!=Mode::Rally) return;
     const size_t firstDogVertex=mesh.size();
     models.append(mesh,ModelKind::RallyDog,{},-.22f);
     for(size_t i=firstDogVertex;i<mesh.size();++i) {
         const auto local=mesh[i].position;
-        mesh[i].position=point(local.x,local.y-.001f,local.z);
+        mesh[i].position=at(passengerX+local.x,local.y-.001f,local.z);
     }
 }
 
 }
-Scene::Scene(const std::filesystem::path& assets):models(assets),hud(assets/"type") {
+Scene::Scene(const std::filesystem::path& assets):models(assets),fleet(assets,models),hud(assets/"type") {
     vertices.reserve(48000);
 }
 void Scene::appendBonnet(const Game& g) {
@@ -426,10 +578,10 @@ void Scene::appendBonnet(const Game& g) {
         // Clip the exterior at the cowl seam and below the driver's eye line.
         // Limiting it to belt height would cut holes through several hoods.
         const auto& cabin=cabinForCar(g.car.modelIndex);
-        const float scuttle=cabin.bonnetCut();
+        const float scuttle=cabin.scuttle;
         const float lift=bodyLift(g.car.setup,g.car.tune);
         const float glassHeight=cabin.seatY+lift-.018f;
-        const float sealBase=(cabin.bonnetStart>cabin.scuttle?cabin.bonnetJoint:cabin.belt)+lift;
+        const float sealBase=cabin.cowlY+lift;
         constexpr int seals=24;
         const float sealStep=2*cabin.halfWidth/seals;
         std::array<float,seals+1> sealTop;
@@ -494,9 +646,7 @@ void Scene::appendBonnet(const Game& g) {
     }
 }
 void Scene::appendTraffic(iron::WorldMesh& out,int variant,Vec3 origin,float yaw,float pitch,float roll,const Damage& damage) const {
-    static constexpr Vec3 colors[]={{.46f,.8f,1.f},{.96f,.86f,.42f},{.48f,1,.72f},{.63f,.68f,.9f}};
-    models.appendCar(out,variant%2?ModelKind::Car:ModelKind::Coupe,origin,yaw,pitch,roll,colors[variant%4],
-                     variant<4?RallySetup::Tarmac:RallySetup::Gravel,damage);
+    fleet.append(out,variant,origin,yaw,pitch,roll,damage);
 }
 
 const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions options,const Camera* notificationView) {
@@ -523,8 +673,8 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
         const float dx=actor.x-cam.eye.x,dz=actor.z-cam.eye.z;
         if (!actor.active || dx*dx+dz*dz>270.f*270.f) continue;
         if (actor.kind==ActorKind::Traffic) {
-            const int variant=int(i%4)+(i%3==0?4:0);
-            const auto pose=trafficGroundPose(actor.x,actor.z,actor.yaw);
+            const int variant=actor.trafficVariant;
+            const auto pose=trafficPose(actor);
             const Vec3 origin{actor.x,pose.y,actor.z};
             const auto& damage=actor.damage;
             if(damage.front>0 || damage.rear>0 || damage.left>0 || damage.right>0 ||
@@ -539,10 +689,8 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
         const Vec3 p{actor.x,groundHeight(actor.x,actor.z),actor.z};
         if(actor.courseProp!=CourseProp::None) courseFurniture(vertices,actor);
         else if (actor.kind==ActorKind::Pedestrian) {
-            const bool scared=actor.panicTime>0;
             const auto body=actor.pedestrian==PedestrianStyle::Spectator?ModelKind::Spectator:ModelKind::Pedestrian;
-            models.append(vertices,body,p,actor.yaw,scared?-.12f:0.f,0,{1,1,1},
-                          .5f+.5f*std::sin(g.worldTime*(scared?12.f:5.f)+i));
+            models.append(vertices,body,p,actor.yaw,0,0,{1,1,1},pedestrianFrame(actor),actor.outfit);
         } else if (isRoadside(actor.kind)) appendRoadside(vertices,actor);
         else if (actor.kind==ActorKind::Obstacle) crashObstacle(vertices,actor);
         else models.append(vertices,ModelKind::Crate,p,actor.yaw);
@@ -569,12 +717,12 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
     if (options.vr) {
         appendBonnet(g); cockpit(vertices,cam,g);
         appendInstrumentDeck(vertices,cam,cabinForCar(g.car.modelIndex));
-        if(g.mode==Mode::Rally) rallyPassenger(vertices,models,cam,g);
+        cabinSeats(vertices,models,cam,g);
         appendMirrorGeometry(vertices,mirrorGlass,cockpitMirrors(cam,g.car.modelIndex));
         hud.appendInstruments(instruments,cam,g);
     }
     else models.appendCar(vertices,g.body,{g.car.x,g.car.y,g.car.z},g.car.yaw,g.car.pitch,g.car.roll,g.paintColor(),g.car.setup,g.car.damage,g.car.steeringAngle,
-                          g.car.wheelAngles(),g.car.tune,g.bodyKit);
+                          g.car.wheelAngles(),g.car.tune,g.bodyKit,g.car.wheelTravel());
     if (!options.vr && g.nitro.active) exhaustFlame(vertices,g);
     if (options.vr) glassMarks(vertices,g);
     finishRange();

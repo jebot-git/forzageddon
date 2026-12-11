@@ -86,8 +86,8 @@ std::filesystem::path copyAssets(ANativeActivity* activity) {
         try {
             extractAsset(activity->assetManager,item,dest,expected);
         } catch(const std::exception& e) {
-            if(item!="terrain/dyfi.rtin") throw;
-            // Keep the game playable with native terrain, and retry the cache on next launch.
+            if(item!="terrain/dyfi.rtin" && item!="traffic/fleet.bin") throw;
+            // Procedural fallback geometry is available. Retry extraction on the next launch.
             complete=false;
             __android_log_print(ANDROID_LOG_WARN,logTag,"%s",e.what());
         }

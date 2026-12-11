@@ -9,7 +9,7 @@
 
 namespace fz {
 namespace {
-constexpr float gravity = 9.81f, tireRadius = .335f, halfTrack = .78f, halfBase = 1.32f;
+constexpr float gravity = 9.81f, drivelineRadius = .335f, halfTrack = .78f, halfBase = 1.32f;
 struct TuneMenu { const char* name; std::array<const char*,3> values; };
 constexpr std::array<TuneMenu,static_cast<size_t>(TuneItem::Count)> choices{{
     {"ENGINE", {"2.0 TURBO I4", "1.8 N/A I4", "3.2 V6"}},
@@ -142,7 +142,7 @@ float engineForce(Car& car,const Setup& setup,const Gearbox& box,const EngineSpe
         signedRim+=car.wheels[i].rimSpeed*.5f*(i<2?frontWeight:1.f-frontWeight);
     const float ratio=car.gear<0 ? -box.reverse : (car.gear>0 ? box.ratios[car.gear-1] : 0.f);
     const float transmission=ratio*setup.finalDrive;
-    const float coupled=std::abs(signedRim*transmission)*9.5493f/tireRadius;
+    const float coupled=std::abs(signedRim*transmission)*9.5493f/drivelineRadius;
     const float unloaded=car.gear==0 ? engine.redline : engine.launchRpm;
     const float rpm=std::clamp(std::max(980.f+(unloaded-980.f)*gas,coupled),980.f,engine.redline);
     car.rpm+=(rpm-car.rpm)*(1.f-std::exp(-13.f*dt));
@@ -155,7 +155,7 @@ float engineForce(Car& car,const Setup& setup,const Gearbox& box,const EngineSpe
     // launch clutch opens near idle and neutral disconnects the engine entirely.
     const float overrun=std::clamp((coupled-1450.f)*.0042f,0.f,26.f)*(1.f-gas)*(1.f-gas);
     const float drag=std::copysign(overrun*std::abs(transmission),signedRim);
-    return (power-drag)*.90f/tireRadius*(car.shiftTime>.045f?.21f:1.f);
+    return (power-drag)*.90f/drivelineRadius*(car.shiftTime>.045f?.21f:1.f);
 }
 
 struct Decks {
@@ -275,7 +275,7 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
     car.steeringAngle = approach(car.steeringAngle, steerTarget, rackRate[rack] * dt);
     const auto& box=gearboxes[tuneIndex(car.tune,TuneItem::Gearbox)];
     const auto motor=fittedEngine(car.tune,spec);
-    selectGear(car,input,box,motor,std::abs(forward)*9.5493f/tireRadius*setup.finalDrive,forward,speed,dt);
+    selectGear(car,input,box,motor,std::abs(forward)*9.5493f/drivelineRadius*setup.finalDrive,forward,speed,dt);
     const bool autoReverse=!isManual(car.tune) && input.selectedGear==Controls::Sequential && car.gear==-1;
     const float accelerator=autoReverse ? (gas>.05f ? 0.f : brake) : gas;
     const float braking=autoReverse ? gas : brake;
@@ -290,7 +290,7 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
     if(car.gear==-1) engine=std::max(-6600.f,engine)*std::clamp((9.f+forward)/2.f,0.f,1.f);
     // A power-sensitive clutch transfers equal and opposite impulses within each
     // driven axle. Limit the impulse to equal rim speeds, even across a gear change.
-    constexpr float inverseRimMass = tireRadius*tireRadius / 1.50f;
+    constexpr float inverseRimMass = drivelineRadius*drivelineRadius / 1.50f;
     constexpr float lockFraction[]{.20f,0.f,.34f};
     const float coupling=lockFraction[tuneIndex(car.tune,TuneItem::Differential)];
     for (size_t axle : {0u,2u}) {
@@ -305,6 +305,7 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
     const int brakeTune=tuneIndex(car.tune,TuneItem::Brakes);
     constexpr float brakeBias[]{.58f,.69f,.49f}, brakePower[]{17.f,19.f,16.f};
     const int tires=tuneIndex(car.tune,TuneItem::Tires);
+    const float treadRadius=tireRadius(tireSetupFor(car.setup,car.tune));
     const float footBrake = braking * setup.mass * brakePower[brakeTune];
     const float quarter = setup.mass * .25f, staticLoad = quarter * gravity;
     const float spring = staticLoad / setup.sag;
@@ -331,6 +332,7 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
         const float load = compress > 0.f ? std::clamp(spring*(compress + 3.2f*bump) + damper*closing, 0.f, 9.f*staticLoad) : 0.f;
         wheel.normalLoad = load;
         wheel.compression = compress;
+        wheel.hubTravel = std::min(compress - setup.sag, setup.bumpTravel);
         wheel.surface = patch.surface;
         wheel.grounded = load > 1.f;
         if (wheel.grounded) {
@@ -406,7 +408,7 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
         const float trail=.065f*(1.f-.82f*utilization*utilization)*std::clamp(along/3.f,-1.f,1.f);
         wheel.aligningMoment=-trail*wheel.lateralForce;
         wheel.rimSpeed = std::clamp(freeRim - tireLong*inverseRimMass*dt, -82.f, 82.f);
-        wheel.angle = std::remainder(wheel.angle + wheel.rimSpeed*dt/tireRadius, 2.f*std::numbers::pi_v<float>);
+        wheel.angle = std::remainder(wheel.angle + wheel.rimSpeed*dt/treadRadius, 2.f*std::numbers::pi_v<float>);
         const float spin = std::abs(wheel.rimSpeed - along) / std::max(4.f, std::abs(along));
         wheel.slip = wheel.grounded ? std::clamp(std::max(spin, std::abs(across)/std::max(3.f,std::abs(along))), 0.f, 1.f) : 0.f;
         if (wheel.grounded && accelerator > 0.f && car.gear!=0 && driveShare>0.f) driveSlip = std::max(driveSlip, std::clamp((spin-.14f)*2.f, 0.f, 1.f));
@@ -488,6 +490,16 @@ DriveLayout driveLayout(const VehicleTune& tune,int modelIndex) {
     // alternative conversions, including AWD on a normally two-wheel-drive car.
     const int offset=tuneIndex(tune,TuneItem::Drive);
     return static_cast<DriveLayout>((static_cast<int>(carSpec(modelIndex).defaultDrive)+offset)%3);
+}
+RallySetup tireSetupFor(RallySetup setup,const VehicleTune& tune) {
+    const int tires=tuneIndex(tune,TuneItem::Tires);
+    return tires==1?RallySetup::Tarmac:(tires==2&&setup!=RallySetup::Raid?RallySetup::Gravel:setup);
+}
+float tireRadius(RallySetup setup) {
+    return setup==RallySetup::Raid?.448f:(setup==RallySetup::Gravel?.401f:.377f);
+}
+float engineRedlineRpm(const VehicleTune& tune,int modelIndex) {
+    return fittedEngine(tune,carSpec(modelIndex)).redline;
 }
 float ratedPowerKw(const VehicleTune& tune,int modelIndex) {
     const int index=tuneIndex(tune,TuneItem::Engine);
