@@ -113,6 +113,9 @@ int main() {
             distances[j]=stopping.z; launches[j]=launch.vz; coasts[j]=coasting.vz;
             check(stopping.vz<=.5f,"vehicle stops on every weather and road combination");
         }
+        const char* material=surface==Surface::Asphalt ? "Asphalt" : surface==Surface::Gravel ? "Gravel" : "Grass";
+        std::cout<<material<<" 100 km/h braking to 0.5 m/s, dry/wet/snow (m): "
+                 <<distances[0]<<" / "<<distances[1]<<" / "<<distances[2]<<'\n';
         check(distances[1]>distances[0]+5.f && distances[2]>distances[1],
               "wet and snowy surfaces extend emergency braking distance");
         check(launches[0]>launches[1]+1.f && launches[1]>launches[2]+.5f,
@@ -239,6 +242,30 @@ int main() {
     onTrack(stick,{.shiftDown=true},1);
     check(stick.gear==2, "dangerous over-rev downshift is rejected");
 
+    Car pattern;
+    onTrack(pattern,{.throttle=1.f,.selectedGear=0},100);
+    check(pattern.gear==0 && std::abs(pattern.vz)<.001f, "H-pattern neutral overrides automatic drive");
+    onTrack(pattern,{.throttle=1.f,.selectedGear=-1},140);
+    check(pattern.gear==-1 && pattern.vz<-2.f, "H-pattern reverse uses accelerator with stock automatic setting");
+    onTrack(pattern,{.selectedGear=1},1);
+    check(pattern.gear==0, "H-pattern forward gear cannot engage while rolling backward");
+    Car overrev{.vz=34.f,.gear=4};
+    onTrack(overrev,{.throttle=1.f,.selectedGear=1},1);
+    check(overrev.gear==0, "H-pattern over-rev attempt leaves transmission uncoupled");
+    Car align{.vz=18.f};
+    onTrack(align,{.steer=.55f},8);
+    check(align.wheels[0].lateralForce>0.f && align.wheels[0].aligningMoment<0.f,
+          "loaded front tire generates a restoring moment in a right turn");
+    Car suspended{.vz=18.f,.y=4.f};
+    onTrack(suspended,{.steer=.55f},8);
+    check(!suspended.wheels[0].grounded && suspended.wheels[0].aligningMoment==0.f,
+          "airborne tire applies no restoring moment");
+    Car unbraked{.vz=14.f}, analog=unbraked, locked=unbraked;
+    onTrack(unbraked,{},20);
+    onTrack(analog,{.handbrakePressure=.35f},20);
+    onTrack(locked,{.handbrake=true},20);
+    check(unbraked.wheels[2].rimSpeed>analog.wheels[2].rimSpeed &&
+          analog.wheels[2].rimSpeed>locked.wheels[2].rimSpeed,"analog handbrake applies proportional rear brake");
     Car reverseAuto; onTrack(reverseAuto,{.brake=1.f},160);
     check(reverseAuto.gear==-1 && reverseAuto.vz<-2.f, "automatic reverse selects reverse gear");
     onTrack(reverseAuto,gas,300);

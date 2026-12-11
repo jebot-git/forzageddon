@@ -42,6 +42,48 @@ void chimney(WorldMesh& m,Vec3 foot,float height,Vec3 tint) {
          Material::Tar,rgb(0x484145));
 }
 }
+void appendFacade(WorldMesh& mesh,Vec3 start,Vec3 end,float top,Material mat,Vec3 tint,
+                  float repeatU,float repeatV,std::span<const FacadePanel> panels) {
+    struct Rect {
+        float left,right,bottom,top;
+        bool hasArea() const { return left<right && bottom<top; }
+    };
+    const float run=std::hypot(end.x-start.x,end.z-start.z);
+    const Vec3 direction=(end-start)*(1.f/run);
+    auto emit=[&](Rect r,Material material,Vec3 color,float x,float y,float u,float v) {
+        auto vertex=[&](float t,float h) {
+            Vec3 p=Vec3{start.x,h,start.z}+direction*t;
+            return iron::WorldVertex{p,color,x+t*u,y+h*v,3,float(material)};
+        };
+        const auto a=vertex(r.left,r.bottom),b=vertex(r.right,r.bottom);
+        const auto c=vertex(r.right,r.top),d=vertex(r.left,r.top);
+        mesh.insert(mesh.end(),{a,d,c,a,c,b});
+    };
+    // Place each trim surface in its wall opening. Only the remaining wall
+    // rectangles are drawn, so even a grazing view has one depth per surface.
+    std::vector<Rect> wall{{0,run,start.y,top}},remaining;
+    for(const auto& panel:panels) {
+        remaining.clear();
+        for(const auto& r:wall) {
+            const Rect opening{std::max(r.left,panel.left),std::min(r.right,panel.right),
+                               std::max(r.bottom,panel.bottom),std::min(r.top,panel.top)};
+            if(!opening.hasArea()) {
+                remaining.push_back(r);
+                continue;
+            }
+            const float u=panel.repeat>0?panel.repeat:.996f/(panel.right-panel.left);
+            const float v=panel.repeat>0?panel.repeat:.996f/(panel.top-panel.bottom);
+            emit(opening,panel.material,panel.tint,.002f-panel.left*u,.002f-panel.bottom*v,u,v);
+            for(const auto piece:{Rect{r.left,r.right,r.bottom,opening.bottom},Rect{r.left,r.right,opening.top,r.top},
+                    Rect{r.left,opening.left,opening.bottom,opening.top},
+                    Rect{opening.right,r.right,opening.bottom,opening.top}})
+                if(piece.hasArea()) remaining.push_back(piece);
+        }
+        wall.swap(remaining);
+    }
+    for(const auto& r:wall)
+        emit(r,mat,tint,.002f,.002f-start.y*repeatV,repeatU,repeatV);
+}
 void appendVillageBuilding(WorldMesh& mesh,const RegionBuilding& house) {
     const auto box=house.footprint;
     const float x=box.minX,X=box.maxX,z=box.minZ,Z=box.maxZ,cx=(X+x)*.5f,cz=(Z+z)*.5f;
@@ -51,7 +93,8 @@ void appendVillageBuilding(WorldMesh& mesh,const RegionBuilding& house) {
     unsigned seed=unsigned(std::lround((cx+9000)*13))^unsigned(std::lround((cz+9000)*7));
     constexpr unsigned walls[]={0xc1baab,0xe2d6c1,0xb5b0a7,0xb49b88,0xe6decb,0xcac7b7};
     constexpr unsigned frames[]={0x6a8b7e,0x75889b,0x9d6450,0x70747c};
-    Vec3 tint=rgb(walls[seed%6]),trim=rgb(frames[(seed/6)%4]), roof=rgb(0x727d89);
+    constexpr unsigned roofs[]={0x6a7584,0x697577,0x817574,0x596573};
+    Vec3 tint=rgb(walls[seed%6]),trim=rgb(frames[(seed/6)%4]), roof=rgb(roofs[(seed/24)%4]);
     const auto wallMat=seed%4==0?Material::Plaster:Material::Masonry;
     std::array<Vec3,4> floor{{{x,y,z},{X,y,z},{X,y,Z},{x,y,Z}}};
     const int front=frontWall({cx,cz});
@@ -59,22 +102,23 @@ void appendVillageBuilding(WorldMesh& mesh,const RegionBuilding& house) {
         const auto a=floor[i],b=floor[(i+1)%4];
         float run=std::hypot(b.x-a.x,b.z-a.z);
         Vec3 dir{(b.x-a.x)/run,0,(b.z-a.z)/run};
-        const Vec3 out{dir.z,0,-dir.x};
-        auto at=[&](float t,float h,float offset) { return Vec3{a.x,h,a.z}+dir*t+out*offset; };
-        auto panel=[&](float lo,float hi,float base,float head,float offset,Material mat,Vec3 col) {
-            quad(mesh,at(lo,base,offset),at(hi,base,offset),at(hi,head,offset),at(lo,head,offset),mat,col);
-        };
-        quad(mesh,a,b,at(run,top,0),at(0,top,0),wallMat,tint,run/3.5f,(top-y)/2.8f);
+        std::vector<FacadePanel> panels;
         const int bays=std::clamp(int(run/3.1f),1,i==front?8:5);
         for (int bay=0;bay<bays;++bay) {
             const float p=run*(bay+.5f)/bays;
-            const auto foot=at(p,0,0);
-            float sill=std::max(grade-.55f,regionHeight(foot.x,foot.z))+.06f;
-            if (i==front && bay==bays/2) panel(p-.48f,p+.48f,sill,sill+2.05f,.045f,Material::Door,trim);
-            else panel(p-.57f,p+.57f,sill+.78f,sill+1.93f,.045f,Material::Glass,rgb(0xf0e3c9));
+            const auto foot=a+dir*p;
+            const float sill=std::max(grade-.55f,regionHeight(foot.x,foot.z))+.06f;
+            if (i==front && bay==bays/2)
+                panels.push_back({p-.48f,p+.48f,sill,sill+2.05f,Material::Door,trim});
+            else
+                panels.push_back({p-.57f,p+.57f,sill+.78f,sill+1.93f,Material::Glass,rgb(0xf0e3c9)});
             if (top-sill>=4.2f)
-                panel(p-.50f,p+.50f,top-1.62f,top-.45f,.045f,(bay+seed)%7==0?Material::LitGlass:Material::Glass,rgb(0xd6e0df));
+                panels.push_back({p-.50f,p+.50f,top-1.62f,top-.45f,
+                                  (bay+seed)%7==0?Material::LitGlass:Material::Glass,rgb(0xd6e0df)});
         }
+        // Rough stone at grade is part of the wall tessellation as well.
+        panels.push_back({0,run,y,std::min(top-.3f,grade+.24f),Material::Masonry,rgb(0x9c978a),.32f});
+        appendFacade(mesh,a,b,top,wallMat,tint*(i%2?.97f:1.03f),1.f/3.5f,1.f/2.8f,panels);
     }
     // The ridge follows the long axis, a common slate-roof profile in the valley.
     const bool longX=width>=depth;

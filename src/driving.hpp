@@ -33,6 +33,7 @@ struct WheelContact {
     Surface surface{};
     float gripCoefficient{}, rollingResistance{}; // Conditions at this tire’s contact patch.
     float angle{}; // Rotation about this wheel’s axle, radians.
+    float lateralForce{}, aligningMoment{}; // Contact force (N) and pneumatic self-aligning moment (Nm).
     float rimSpeed{}, previousHeight{}; // Circumferential wheel speed in m/s.
 };
 
@@ -63,6 +64,9 @@ struct Car {
 struct Controls {
     float throttle{}, brake{}, steer{}; // Pedals 0..1, steer -1..1, +1 turns right.
     bool handbrake{}, boost{}, shiftUp{}, shiftDown{};
+    static constexpr int Sequential = -2;
+    int selectedGear{Sequential};
+    float handbrakePressure{};
 };
 
 using HeightSampler = float (*)(float x, float z);

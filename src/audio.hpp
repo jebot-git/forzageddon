@@ -7,19 +7,20 @@ namespace fz {
 
 class DriveAudio {
 public:
-    DriveAudio();
+    explicit DriveAudio(const std::filesystem::path& assets);
     ~DriveAudio();
     DriveAudio(const DriveAudio&) = delete;
     DriveAudio& operator=(const DriveAudio&) = delete;
 
-    void update(const Game&,const Controls&,bool driving);
+    std::string_view radioTitle(float x,float z) const { return synth.radioTitle(x,z); }
+    void update(const Game&,const Controls&,bool driving,bool inMenu=false);
 
 private:
     static void SDLCALL callback(void* self, Uint8* bytes, int length);
     EngineSound synth;
 
     SDL_AudioDeviceID device{};
-    bool initialized{};
+    bool initialized{},playing{};
 };
 
 } // namespace fz

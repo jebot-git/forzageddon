@@ -34,8 +34,14 @@ QuestWheel::QuestWheel(ANativeActivity* activity) : activity(activity) {
     mapping.commandButtons = {AKEYCODE_BUTTON_X, AKEYCODE_BUTTON_Y, AKEYCODE_BUTTON_L1,
                               AKEYCODE_BUTTON_R1, AKEYCODE_BUTTON_START, AKEYCODE_BUTTON_L2, AKEYCODE_BUTTON_R2};
     mapping.throttleInvert = mapping.brakeInvert = false;
-    if (activity->externalDataPath) mapping.load(std::string(activity->externalDataPath) + "/wheel.cfg");
-    if (activity->internalDataPath) mapping.load(std::string(activity->internalDataPath) + "/wheel.cfg");
+    if (activity->externalDataPath) {
+        configPath=std::filesystem::path(activity->externalDataPath)/"wheel.cfg";
+        mapping.load(configPath);
+    }
+    if (activity->internalDataPath) {
+        configPath=std::filesystem::path(activity->internalDataPath)/"wheel.cfg";
+        mapping.load(configPath);
+    }
 }
 
 bool QuestWheel::inspect(int id, bool configure) {
@@ -93,11 +99,15 @@ bool QuestWheel::inspect(int id, bool configure) {
     return !env->ExceptionCheck() && (steer.id >= 0 || throttle.id >= 0 || brake.id >= 0 || combined.id >= 0);
 }
 
+void QuestWheel::pause() {
+    held={};
+    navigation={};
+    armed=haveMotion=false;
+}
+
 void QuestWheel::clear() {
-    held = {};
-    navigation = {};
-    armed = haveMotion = false;
-    device = -1;
+    pause();
+    device=-1;
 }
 
 void QuestWheel::poll() {

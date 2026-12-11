@@ -6,6 +6,7 @@
 namespace fz {
 namespace {
 using iron::Vec3;
+#include "surface_detail.inc"
 Vec3 blend(Vec3 a,Vec3 b,float t) { return a+(b-a)*t; }
 float grain(int x,int y,int seed) {
     std::uint32_t h=std::uint32_t(x)*73856093u ^ std::uint32_t(y)*19349663u ^ std::uint32_t(seed)*83492791u;
@@ -61,8 +62,8 @@ Pigment texel(Material material,int x,int y,float wet,float snow) {
     case Material::Plate:
         return {white*((x+2*y)%7<2?.97f:.72f)+Vec3{0,.01f,.025f}};
     case Material::Bark: {
-        const float furrow=grain(x/2,(y+x%3)/8,62);
-        return {white*(.65f+.29f*furrow+.10f*fleck)};
+        const float furrow=barkDetail[y*28+x]/127.f;
+        return {white*(.80f+.30f*furrow+.035f*fleck)};
     }
     case Material::Water: {
         float u=x/28.f,v=y/28.f;
@@ -76,7 +77,8 @@ Pigment texel(Material material,int x,int y,float wet,float snow) {
         const float cobble=grain(x/2,(y+(x/3)%2)/2,219);
         Vec3 sand=material==Material::Shingle?Vec3{.63f,.66f,.62f}:Vec3{.51f,.51f,.43f};
         float stones=.93f+.13f*fleck+.16f*(cobble-.5f)+(noise>.93f?.07f:0.f);
-        return {blend(sand*stones,sand*.71f,wet*.65f)};
+        if (material==Material::Shingle) stones=.94f+.30f*shingleDetail[y*28+x]/127.f+.035f*fleck;
+        return {blend(sand*stones,sand*stones*.71f,wet*.65f)};
     }
     case Material::Leaves: {
         float leaf=billow(x/28.f,y/28.f,7,92);
@@ -128,7 +130,8 @@ Pigment texel(Material material,int x,int y,float wet,float snow) {
         float detail=asphalt?.085f:gravel?.145f:.11f;
         base=base*(.88f+.19f*grains+detail*fleck);
         if(asphalt)base=base*(.985f+.035f*billow(x/28.f,y/28.f,6,9));
-        if(gravel && noise>.94f) base=base*1.08f;
+        if(gravel) base=base*(1.f+.25f*gravelDetail[y*28+x]/127.f);
+        if(material==Material::Moor) base=base*(1.f+.28f*moorDetail[y*28+x]/127.f);
         base=blend(base,base*.67f+Vec3{.01f,.02f,.034f},wet);
         if(asphalt && wet>.1f) base=base+Vec3{.035f,.060f,.076f}*(wet*grains);
         float coverage=std::clamp(snow*(1.12f+.40f*grains)-(.20f+.15f*noise),0.f,.97f);

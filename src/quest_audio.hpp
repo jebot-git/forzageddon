@@ -6,8 +6,9 @@
 namespace fz {
 class QuestAudio {
 public:
-    QuestAudio();
+    explicit QuestAudio(const std::filesystem::path& assets);
     ~QuestAudio();
+    std::string_view radioTitle(float x,float z) const { return synth.radioTitle(x,z); }
     void update(const Game&,const Controls&,bool focused);
     QuestAudio(const QuestAudio&)=delete;
     QuestAudio& operator=(const QuestAudio&)=delete;

@@ -27,11 +27,40 @@ Mesh render(const ActorModels& model,ModelKind kind,RallySetup setup,Damage dama
     model.appendCar(result,kind,{},0,0,0,paint,setup,damage,steer,spin);
     return result;
 }
+void verifyTrafficGroundPose() {
+    const auto hillside=[](float x,float z){return 9.f+.20f*x-.32f*z;};
+    for(float yaw:{0.f,.67f,1.8f,3.14f}) {
+        const auto pose=trafficGroundPose(4.f,-8.f,yaw,hillside);
+        const auto m=actorModelMatrix({4.f,pose.y,-8.f},yaw,pose.pitch,pose.roll);
+        for(float axle:{-modelHalfWheelbase,modelHalfWheelbase}) {
+            for(float track:{-modelHalfTrack,modelHalfTrack}) {
+                const auto p=avp::point(m,{track,0,axle});
+                require(std::abs(p[1]-hillside(p[0],p[2]))<.0001f,"All four traffic wheel contacts follow road pitch and camber");
+            }
+        }
+    }
+    const auto twist=[](float x,float z){return .07f*x*z;};
+    const auto pose=trafficGroundPose(0,0,0,twist);
+    require(std::abs(pose.y-twist(modelHalfTrack,modelHalfWheelbase))<.0001f &&
+            std::abs(pose.pitch)+std::abs(pose.roll)<.0001f,"Twisted pavement supports traffic on its raised diagonal");
+}
 void verifyCar(const ActorModels& models,ModelKind kind) {
     const auto intact=render(models,kind,RallySetup::Tarmac);
     require(intact.size()>300,"Car lost its silhouette");
     const auto gravel=render(models,kind,RallySetup::Gravel),raid=render(models,kind,RallySetup::Raid);
     require(different(intact,gravel)&&different(gravel,raid)&&different(intact,raid),"Three distinct setups");
+    const iron::Vec3 origin{116.f,-14.f,218.f};
+    constexpr float yaw=1.6f,pitch=-.29f,roll=.08f;
+    const auto pose=actorModelMatrix(origin,yaw,pitch,roll);
+    Mesh placed;
+    models.appendCar(placed,kind,origin,yaw,pitch,roll,{1,0,0},RallySetup::Gravel,{});
+    require(placed.size()==gravel.size(),"Placing cached geometry preserves its vertex count");
+    for(size_t i=0;i<placed.size();++i) {
+        const auto p=gravel[i].position;
+        const auto world=avp::point(pose,{p.x,p.y,p.z});
+        require(close(placed[i].position,{world[0],world[1],world[2]}) && close(placed[i].color,gravel[i].color),
+                "Cached model pose and paint match the CPU mesh");
+    }
     auto customized=[&](int kit,int tires,int springs) {
         Mesh mesh;
         VehicleTune tune;
@@ -232,6 +261,7 @@ void verifyPedestrianImpact(const ActorModels& models,const std::filesystem::pat
 }
 
 void run(const std::filesystem::path& dir) {
+    verifyTrafficGroundPose();
     ActorModels models(dir);
     std::array<iron::Vec3,16> dimensions;
     for(size_t i=0;i<dimensions.size();++i) {
@@ -263,6 +293,24 @@ void run(const std::filesystem::path& dir) {
         models.append(right,kind,{},0,0,0,{1,1,1},1);
         require(left.size()==right.size()&&different(left,right),"Animated pedestrian gait");
     }
+    const auto dogKind=ModelKind::RallyDog;
+    const vesper::md3::Model dogAsset(dir/modelAssetName(dogKind));
+    require(dogAsset.frameCount()==1 && dogAsset.surfaces().size()==1,"Rally dog is a single static MD3 surface");
+    Mesh dog;
+    models.append(dog,dogKind,{},0);
+    require(!dog.empty() && dog.size()<=1400*3,"Rally dog fits its triangle budget");
+    float lowest=1.f,highest=0.f;
+    bool orange=false,brown=false;
+    for(const auto& v:dog) {
+        const auto p=v.position;
+        lowest=std::min(lowest,p.y);
+        highest=std::max(highest,p.y);
+        require(std::abs(p.x)<.16f && std::abs(p.z)<.31f,"Rally dog fits the passenger cushion");
+        orange|=v.color.x>.65f && v.color.y<.41f && v.color.z<.24f;
+        brown|=v.color.x>.35f && v.color.x<.61f && v.color.y<.42f && v.color.z<.28f;
+    }
+    require(std::abs(lowest)<.002f && highest>.43f && highest<.49f,"Rally dog pivot rests on the seat");
+    require(orange && brown,"Rally dog carries colored helmet and fur");
     verifyPedestrianImpact(models,dir,PedestrianStyle::Spectator);
     verifyPedestrianImpact(models,dir,PedestrianStyle::Marshal);
     for(auto kind:{ModelKind::GibHead,ModelKind::GibTorso,ModelKind::GibArm,ModelKind::GibLeg,

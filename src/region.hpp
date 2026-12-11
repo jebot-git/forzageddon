@@ -5,18 +5,23 @@
 
 namespace fz {
 inline constexpr int regionChunkSize=256;
+enum class RegionEvent { Circuit, Rally, Drag, TimeAttack, Stunt };
 struct RegionRoute {
     std::string name;
-    bool circuit;
+    RegionEvent kind;
     Gate start;
     std::vector<Gate> gates;
     std::vector<RoadPoint> path;
     float length;
 };
+struct RegionScoreSite {std::string name; Gate start;};
 struct RegionGarage {std::string name; Gate spawn;};
 struct RegionSettlement {std::string name; RoadPoint center;};
 struct RegionBuilding {WorldBox footprint; float baseY,wallHeight;};
+const char* rallyVenueAt(RoadPoint p);
+size_t starterRallyRoute();
 const std::vector<RegionRoute>& regionRoutes();
+const std::vector<RegionScoreSite>& regionScoreSites();
 const std::vector<RegionGarage>& regionGarages();
 const std::vector<RegionSettlement>& regionSettlements();
 const std::vector<Road>& regionRoads();

@@ -1,5 +1,6 @@
 #include "map_navigation.hpp"
 #include "region.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -41,7 +42,10 @@ const char* pinLabel(PinKind kind) {
     switch (kind) {
     case PinKind::Circuit: return "CIRCUIT";
     case PinKind::Rally: return "RALLY STAGE";
-    case PinKind::Junction: return "CRASH JUNCTION";
+    case PinKind::Junction: return "SCORE ATTACK";
+    case PinKind::Drag: return "DRAG";
+    case PinKind::TimeAttack: return "TIME ATTACK";
+    case PinKind::Stunt: return "STUNT";
     case PinKind::Garage: return "SERVICE GARAGE";
     }
     return "";
@@ -49,16 +53,39 @@ const char* pinLabel(PinKind kind) {
 const std::vector<MapPin>& mapPins() {
     static const auto pins=[] {
         std::vector<MapPin> out;
-        for (const auto& site:raceSites())
-            out.push_back({site.name,{site.start.x,site.start.z},site.mode==Mode::Junction?PinKind::Junction:site.mode==Mode::Circuit?PinKind::Circuit:PinKind::Rally,site.regionIndex});
+        for (const auto& site:raceSites()) {
+            PinKind kind;
+            switch (site.mode) {
+            case Mode::Circuit: kind=PinKind::Circuit; break;
+            case Mode::Rally: kind=PinKind::Rally; break;
+            case Mode::Junction: kind=PinKind::Junction; break;
+            case Mode::Drag: kind=PinKind::Drag; break;
+            case Mode::TimeAttack: kind=PinKind::TimeAttack; break;
+            case Mode::Stunt: kind=PinKind::Stunt; break;
+            default: throw std::logic_error("Unsupported map event");
+            }
+            out.push_back({site.name,{site.start.x,site.start.z},kind,site.regionIndex});
+        }
         for (const auto& garage:regionGarages())
             out.push_back({garage.name,{garage.spawn.x,garage.spawn.z},PinKind::Garage,-1});
         return out;
     }();
     return pins;
 }
+bool visiblePin(const Game& g,int id) {
+    return id>=0 && size_t(id)<mapPins().size() && (size_t(id)>=raceSites().size() || g.eventDiscovered(id));
+}
+
+std::vector<int> mapDestinations(const Game& g) {
+    std::vector<int> result{-1}; // Clear waypoint.
+    for (int id=0;id<int(mapPins().size());++id)
+        if (visiblePin(g,id)) result.push_back(id);
+    return result;
+}
+
 std::string locationName(RoadPoint p) {
     if (std::abs(p.x)<252 && std::abs(p.z)<252) return "Cinder Vale";
+    if(const char* venue=rallyVenueAt(p)) return venue;
     const std::string* name=nullptr;
     float nearest=580.f;
     for (const auto& town:regionSettlements()) {
@@ -78,11 +105,14 @@ bool activateMapDestination(Game& g) {
 }
 const MapPin* selectedPin(const Game& g) {
     const auto& pins=mapPins();
-    return g.mapSelection>=0 && size_t(g.mapSelection)<pins.size()?&pins[g.mapSelection]:nullptr;
+    return visiblePin(g,g.mapSelection)?&pins[g.mapSelection]:nullptr;
 }
 void selectMapDestination(Game& g,int delta) {
-    const int count=int(mapPins().size())+1; // Slot zero clears the waypoint.
-    g.mapSelection=((g.mapSelection+1+delta%count+count)%count)-1;
+    const auto destinations=mapDestinations(g);
+    const int count=int(destinations.size());
+    const auto it=std::find(destinations.begin(),destinations.end(),g.mapSelection);
+    const int selected=it==destinations.end()?0:int(it-destinations.begin());
+    g.mapSelection=destinations[(selected+delta%count+count)%count];
 }
 std::string mapDistance(float metres) {
     if (metres<1000.f) return std::to_string(int(std::round(metres)))+" m";

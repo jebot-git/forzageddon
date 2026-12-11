@@ -11,8 +11,12 @@ constexpr int shadowSize=512;
 constexpr float reach=60.f;
 constexpr char depthVertex[]=R"(#version 330 core
 layout(location=0) in vec3 position;
-uniform mat4 lightTransform;
-void main(){ gl_Position=lightTransform*vec4(position,1.); }
+uniform mat4 lightTransform,worldFromModel;
+uniform bool hasModel;
+void main(){
+    vec4 world=hasModel?worldFromModel*vec4(position,1.):vec4(position,1.);
+    gl_Position=lightTransform*world;
+}
 )";
 constexpr char depthFragment[]=R"(#version 330 core
 void main(){}
@@ -27,16 +31,18 @@ layout(location=5) in vec3 normal;
 uniform bool litTerrain;
 uniform vec4 sun;
 uniform float solarAmbient;
-uniform mat4 projection,lightTransform;
+uniform mat4 projection,lightTransform,worldFromModel;
+uniform bool hasModel;
 out vec3 point,albedo;
 out vec2 texcoord;
 out vec4 lightClip;
 out float eyeDepth;
 flat out float textureKind,tileId;
 void main(){
-    gl_Position=projection*vec4(position,1.);
-    lightClip=lightTransform*vec4(position,1.);
-    point=position; eyeDepth=gl_Position.w; albedo=color; texcoord=uv;
+    vec4 world=hasModel?worldFromModel*vec4(position,1.):vec4(position,1.);
+    gl_Position=projection*world;
+    lightClip=lightTransform*world;
+    point=world.xyz; eyeDepth=gl_Position.w; albedo=color; texcoord=uv;
     if(litTerrain && dot(normal,normal)>.01){
         float direct=max(0.,dot(normal,sun.xyz))*sun.w;
         float ambient=solarAmbient+.055*max(0.,normal.y);
@@ -75,7 +81,15 @@ vec4 surface(){
         return vec4(hasGameplayAtlas ? texture(gameplayAtlas,texcoord).rgb : vec3(1.),0.);
     return vec4(albedo,0.);
 }
-float beam(){
+// Sample above upward-facing receivers as well so shallow ridges soften
+// headlight shadows while taller obstacles can still block both samples.
+uniform mat4 lightTransform;
+float visibility(vec4 clip){
+    vec3 sc=clip.xyz/clip.w*.5+.5;
+    if(any(lessThanEqual(sc,vec3(0.))) || any(greaterThanEqual(sc,vec3(1.)))) return 1.;
+    return texture(shadowMap,vec3(sc.xy,sc.z-.00016));
+}
+float beam(bool groundReceiver){
     vec3 delta=point-origin;
     float ahead=dot(delta,axis);
     if(ahead<=0. || ahead>=60.) return 0.;
@@ -90,10 +104,9 @@ float beam(){
     float falloff=smoothstep(.15,1.35,ahead)*(1.-smoothstep(7.,60.,ahead))/(1.+.014*ahead);
     float direct=horizontal*upper*lower*falloff;
     if(direct<=0.) return 0.;
-    vec3 sc=lightClip.xyz/lightClip.w*.5+.5;
-    float visible=1.;
-    if(all(greaterThan(sc,vec3(0.))) && all(lessThan(sc,vec3(1.))))
-        visible=texture(shadowMap,vec3(sc.xy,sc.z-.00016));
+    float visible=visibility(lightClip);
+    if(groundReceiver && visible<1.)
+        visible=mix(visible,visibility(lightClip+.20*lightTransform[1]),.85);
     return strength*direct*visible;
 }
 float contactShade() {
@@ -113,7 +126,9 @@ float contactShade() {
 void main(){
     if(textureKind<2.5 && tileId>.5 && !gl_FrontFacing) discard;
     vec4 paint=surface();
-    float power=strength>0. ? beam() : 0.;
+    vec3 face=cross(dFdx(point),dFdy(point));
+    bool groundReceiver=receivesContacts && face.y*face.y>.55*dot(face,face);
+    float power=strength>0. ? beam(groundReceiver) : 0.;
     vec3 base=textureKind>.5 && textureKind<1.5 ? tint : ambient;
     vec3 lit=paint.rgb*(base+vec3(1.,.89,.71)*power)*contactShade();
     if(paint.a>0.){
@@ -160,11 +175,18 @@ avp::Matrix lampProjection(iron::Vec3 p,iron::Vec3 axis) {
     proj[14]=-2*reach*near/(reach-near);
     return avp::multiply(proj,view);
 }
-void drawSlices(std::span<const Headlights::Slice> slices) {
+void drawSlices(std::span<const Headlights::Slice> slices,GLint model,GLint hasModel) {
     GLuint bound=0;
+    const avp::Matrix* current=nullptr;
+    glUniform1i(hasModel,0);
     for(const auto& part:slices) {
         if(!part.count) continue;
         if(bound!=part.vao) {bound=part.vao; glBindVertexArray(bound);}
+        if(current!=part.model) {
+            if(bool(current)!=bool(part.model)) glUniform1i(hasModel,part.model!=nullptr);
+            current=part.model;
+            if(current) glUniformMatrix4fv(model,1,GL_FALSE,current->data());
+        }
         glDrawArrays(GL_TRIANGLES,part.first,part.count);
     }
 }
@@ -175,6 +197,10 @@ Headlights::Headlights() {
     projection=glGetUniformLocation(colorProgram,"projection");
     lightProjection=glGetUniformLocation(colorProgram,"lightTransform");
     depthProjection=glGetUniformLocation(depthProgram,"lightTransform");
+    drawModel=glGetUniformLocation(colorProgram,"worldFromModel");
+    drawHasModel=glGetUniformLocation(colorProgram,"hasModel");
+    shadowModel=glGetUniformLocation(depthProgram,"worldFromModel");
+    shadowHasModel=glGetUniformLocation(depthProgram,"hasModel");
     origin=glGetUniformLocation(colorProgram,"origin"); axis=glGetUniformLocation(colorProgram,"axis");
     intensity=glGetUniformLocation(colorProgram,"strength"); ambient=glGetUniformLocation(colorProgram,"ambient");
     fog=glGetUniformLocation(colorProgram,"fog"); tint=glGetUniformLocation(colorProgram,"tint");
@@ -242,7 +268,7 @@ void Headlights::prepare(const iron::MeshFrame& frame,std::span<const Slice> ter
     glDisable(GL_CULL_FACE); glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2.f,3.f);
     glClear(GL_DEPTH_BUFFER_BIT);
     glUseProgram(depthProgram); glUniformMatrix4fv(depthProjection,1,GL_FALSE,lampMatrix.data());
-    drawSlices(terrain); drawSlices(actors);
+    drawSlices(terrain,shadowModel,shadowHasModel); drawSlices(actors,shadowModel,shadowHasModel);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,target);
 }
@@ -260,7 +286,7 @@ void Headlights::draw(const iron::MeshFrame& frame,float strength,std::span<cons
     glUniform4f(fog,frame.fog.x,frame.fog.y,frame.fog.z,frame.fogDensity);
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D,frame.psxAtlas);
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D,shadowTexture);
-    glUniform1i(receivesContacts,1); glUniform1i(litTerrain,1); drawSlices(terrain);
-    glUniform1i(receivesContacts,0); glUniform1i(litTerrain,0); drawSlices(actors);
+    glUniform1i(receivesContacts,1); glUniform1i(litTerrain,1); drawSlices(terrain,drawModel,drawHasModel);
+    glUniform1i(receivesContacts,0); glUniform1i(litTerrain,0); drawSlices(actors,drawModel,drawHasModel);
 }
 }

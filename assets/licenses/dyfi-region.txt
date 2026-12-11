@@ -11,3 +11,17 @@ The service canopy and race flag use Kenney Racing Kit 1.2 models (CC0 1.0).
 https://kenney.nl/assets/racing-kit
 https://opengameart.org/content/racing-kit
 https://creativecommons.org/publicdomain/zero/1.0/
+
+Additional Welsh venues use Mapzen Terrain Tiles accessed 10 December 2026.
+European terrain uses Copernicus data and information funded by the European Union (EU-DEM).
+United Kingdom terrain data © Environment Agency copyright and/or database right 2015. All rights reserved.
+Global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey. ETOPO1 courtesy of NOAA.
+https://registry.opendata.aws/terrain-tiles/
+https://github.com/tilezen/joerd/blob/master/docs/attribution.md
+
+Venue woodland and standing-water outlines use modified ESA WorldCover 2021 v200.
+© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium.
+The tree and permanent-water classes were resampled, simplified and placed in game coordinates.
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+https://doi.org/10.5281/zenodo.7254221

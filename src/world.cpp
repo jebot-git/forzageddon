@@ -5,6 +5,8 @@
 #include "md3.hpp"
 #include "materials.hpp"
 #include "road_mesh.hpp"
+#include "regional_buildings.hpp"
+#include "region_props.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -244,13 +246,15 @@ std::vector<GroundPatch> roadPatches() {
             add(paving::rectangle(p.x+.33,z,p.x+.97,z+.09),Layer::Seam,paint(0x545b60));
         }
     }
-    for(int i=-7;i<7;i++) for(int row=0;row<2;row++)
-        add(paving::rectangle(i,9+row,i+1,10+row),Layer::StartingGrid,paint((i+row)%2==0?0xe8e0cd:0x333746));
-    for(double z:{-14.,-5.,1.}) for(double x:{-3.1,3.1}) {
+    const auto line=asphaltGates().back();
+    for(int i=-6;i<6;i++) for(int row=0;row<2;row++)
+        add(paving::rectangle(line.x+i,line.z-1+row,line.x+i+1,line.z+row),
+            Layer::StartingGrid,paint((i+row)%2==0?0xe8e0cd:0x333746));
+    for(double z:{line.z+9.,line.z+15.,line.z+24.}) for(double x:{line.x-3.1,line.x+3.1}) {
         add(paving::rectangle(x-1.10,z,x+1.10,z+.14),Layer::StartingGrid,paint(0xd0cec1));
         for(double side:{-1.,1.}) {
             double edge=x+side*1.04;
-            add(paving::rectangle(edge-.065,z-1,edge+.065,z),Layer::StartingGrid,paint(0xd0cec1));
+            add(paving::rectangle(edge-.065,z,edge+.065,z+1),Layer::StartingGrid,paint(0xd0cec1));
         }
     }
     std::stable_sort(patches.begin(),patches.end(),[](auto& a,auto& b){return a.layer<b.layer;});
@@ -364,38 +368,53 @@ constexpr Building buildings[]={
 void workshop(WorldMesh& m,Building b) {
     Vec3 c=rgb(b.color),navy=rgb(0x3e555d),sill=rgb(0xc6b5a2);
     float x=b.x,z=b.z,w=b.w,d=b.d,h=b.h,y=groundHeight(x,z)-.03f;
-    const auto first=m.size();
-    box(m,x,y,z,w,h,d,c);
     const bool masonry=c.x>c.z+.09f;
-    tile(m,first,masonry?Material::Brick:Material::Siding,masonry?2.45f:2.9f);
-    for(size_t i=first;i<m.size();++i) {
-        // The darker splash course fades up each wall through interpolated corner colors.
-        if(m[i].position.y<y+.5f) m[i].color=m[i].color*.73f;
+    const auto wallMat=masonry?Material::Brick:Material::Siding;
+    const float repeat=1.f/(masonry?2.45f:2.9f);
+    const float left=x-w*.5f,right=x+w*.5f,front=z-d*.5f,back=z+d*.5f;
+    const float top=y+h-.23f;
+    const auto bandMaterial=masonry?Material::Concrete:Material::Steel;
+    const Vec3 band=masonry?rgb(0xc3aa94):rgb(0x758986);
+    auto facade=[&](Vec3 start,Vec3 end,float length,std::vector<FacadePanel> panels) {
+        panels.push_back({0,length,y,y+.47f,Material::Concrete,rgb(0xb2aba1),1.f/3.4f});
+        panels.push_back({0,length,top-.58f,top-.11f,bandMaterial,band,1.f/2.2f});
+        appendFacade(m,start,end,top,wallMat,c,repeat,repeat,panels);
+    };
+    facade({left,y,front},{right,y,front},w,{
+        {w*.23f,w*.23f+4.55f,y,y+3.35f,Material::Shutter,sill},
+        {w*.73f,w*.73f+1.35f,y,y+2.4f,Material::Door,{1,1,1}},
+        {w*.18f,w*.39f,top-2.25f,top-.86f,Material::Glass,{.93f,.96f,.94f}},
+        {w*.57f,w*.78f,top-2.25f,top-.86f,Material::Glass,{.93f,.96f,.94f}}});
+    facade({right,y,back},{left,y,back},w,{});
+    for(float side:{-1.f,1.f}) {
+        const float face=x+side*w*.5f;
+        const float startZ=side>0?front:back;
+        std::vector<FacadePanel> panels;
+        auto add=[&](float near,float far,float base,float head,Material material,Vec3 tint) {
+            const float lo=side>0?near-front:back-far;
+            panels.push_back({lo,lo+(far-near),base,head,material,tint});
+        };
+        int bay=0;
+        for(float zz=front+1.6f;zz<back-3.1f;zz+=3.8f,++bay) {
+            const float bottom=y+h*(masonry?.57f:.47f);
+            const auto glass=(bay+int(w))%4==0?Material::LitGlass:Material::Glass;
+            const float span=masonry?2.36f:2.9f;
+            add(zz,zz+span,bottom,bottom+(masonry?1.41f:1.9f),glass,{.97f,.99f,1.f});
+        }
+        const float zz=z+d*.15f;
+        add(zz,zz+3.4f,y,y+2.8f,Material::Shutter,sill);
+        if(masonry) {
+            add(front+2.1f,front+4.1f,y+.72f,y+2.10f,Material::Glass,rgb(0xbfc6bf));
+            add(back-4.1f,back-2.1f,y+.72f,y+2.10f,Material::Glass,rgb(0xc4c6bc));
+        }
+        facade({face,y,startZ},{face,y,side>0?back:front},d,std::move(panels));
     }
     const auto roof=m.size();
-    box(m,x,y+h-.23f,z,w+.45f,.34f,d+.45f,navy);
+    box(m,x,top,z,w+.45f,.34f,d+.45f,navy);
     tile(m,roof,Material::Tar,3.8f);
-    const auto plinth=m.size();
-    box(m,x,y,z,w+.09f,.47f,d+.09f,rgb(0xb2aba1));
-    tile(m,plinth,Material::Concrete,3.4f);
     const auto vent=m.size();
     box(m,x+w*.18f,y+h+.10f,z-d*.24f,3.8f,1.7f,3.f,rgb(0x9ca8a3));
     tile(m,vent,Material::Steel,1.5f);
-    for(float side:{-1.f,1.f}) {
-        const float face=x+side*(w*.5f+.045f);
-        int bay=0;
-        for(float zz=z-d/2+1.6f;zz<z+d/2-3.1f;zz+=3.8f,++bay) {
-            const float bottom=y+h*.52f,top=bottom+1.65f;
-            Material glass=(bay+int(w))%4==0?Material::LitGlass:Material::Glass;
-            panel(m,{face,bottom,zz},{face,bottom,zz+2.7f},{face,top,zz+2.7f},{face,top,zz},glass,{1,1,1},side>0);
-        }
-        const float zz=z+d*.15f;
-        panel(m,{face,y,zz},{face,y,zz+3.4f},{face,y+2.8f,zz+3.4f},{face,y+2.8f,zz},Material::Shutter,sill,side>0);
-    }
-    const float face=z-d*.5f-.06f, left=x-w*.27f;
-    panel(m,{left,y,face},{left+4.55f,y,face},{left+4.55f,y+3.35f,face},{left,y+3.35f,face},Material::Shutter,sill,true);
-    const float door=x+w*.23f;
-    panel(m,{door,y,face},{door+1.35f,y,face},{door+1.35f,y+2.4f,face},{door,y+2.4f,face},Material::Door,{1,1,1},true);
     if(b.color==0xdb9474 || b.color==0x769a99 || b.color==0xc18975) {
         for(int i=0;i<4;i++) {
             float zz=z-d*.42f+i*d*.21f;
@@ -407,6 +426,22 @@ void workshop(WorldMesh& m,Building b) {
             tri(m,{l,base,zz},{l,base,zz+d*.18f},{l,peak,zz+1},navy);
             tri(m,{r,base,zz},{r,peak,zz+1},{r,base,zz+d*.18f},navy);
         }
+    }
+    if(b.color==0xb67e69 || b.color==0xc18975 || b.color==0x82918d) {
+        const float ox=x-w*.21f,oz=z-d*.26f,base=top+.32f;
+        auto machine=m.size();
+        box(m,ox,base,oz,5.1f,2.4f,3.8f,c*.91f);
+        tile(m,machine,wallMat,2.5f);
+        const auto cap=m.size();
+        box(m,ox,base+2.38f,oz,5.5f,.27f,4.2f,navy);
+        tile(m,cap,Material::Tar,2.0f);
+        // The tall exhaust neck and elbow distinguish the foundry blocks from
+        // the lower workshops without changing the usable road or yards.
+        const Vec3 duct=rgb(0x777e75);
+        auto stack=m.size();
+        box(m,ox+1.22f,base+2.5f,oz+.4f,.78f,1.43f,.78f,duct);
+        box(m,ox+1.48f,base+3.76f,oz+.4f,1.28f,.42f,.90f,duct*.88f);
+        tile(m,stack,Material::Steel,1.5f);
     }
 }
 struct Trunk { float x,z,h,r; };
@@ -474,9 +509,8 @@ void quarryFurniture(WorldMesh& m) {
         float w=1.1f+.7f*std::sin(k*3.1f);
         if(std::any_of(trail.begin(),trail.end(),[&](Point p){return std::hypot(x-p.x,z-p.z)<10;})) continue;
         Vec3 base{x,groundHeight(x,z)-.1f,z};
-        auto rock=m.size();
-        drum(m,base,w*.85f,w,w*.46f,rgb(k%2?0xa78671:0x9b8071),5);
-        tile(m,rock,Material::Stone,2.1f);
+        const float tone=.5f+.5f*std::sin(k*1.69f);
+        appendShale(m,base,w,a,tone);
     }
 
 }
@@ -511,14 +545,9 @@ void fixtures(WorldMesh& m) {
     }
     for(float z:{-93.f,-89.f}) beam(m,{151,13.6f,z},{188,21.4f,z},.24f,rgb(0xc38356));
     for(auto tree:pines()) {
-        float h=tree.h,r=tree.r,y=groundHeight(tree.x,tree.z);
-        auto bark=m.size();
-        drum(m,{tree.x,y,tree.z},h*.44f,.24f,.16f,rgb(0x6a5948),5);
-        tile(m,bark,Material::Bark,1.3f);
-        auto needles=m.size();
-        drum(m,{tree.x,y+h*.20f,tree.z},h*.56f,r,.02f,rgb(0x466759),6);
-        drum(m,{tree.x,y+h*.43f,tree.z},h*.57f,r*.76f,.02f,rgb(0x5e795e),6);
-        tile(m,needles,Material::Needles,1.7f);
+        const float yaw=tree.x*.27f+tree.z*.54f,variation=.5f+.5f*std::sin(yaw*1.33f);
+        appendTree(m,{tree.x,groundHeight(tree.x,tree.z)-.24f,tree.z},tree.h,tree.r,yaw,variation,
+                   tree.x<92.f && variation>.65f);
     }
 }
 void launchDecks(WorldMesh& mesh) {
@@ -582,6 +611,7 @@ Vec3 paint(std::string_view name) {
 } // namespace
 
 const std::vector<Road>& roads() {
+    const float stuntX=stuntRamp().x;
     static const std::vector<Road> network{
         {{{0,-101},{0,125}},Surface::Asphalt,7.5f},
         {{{-80,-75},{-80,110}},Surface::Asphalt,6.5f},
@@ -590,6 +620,8 @@ const std::vector<Road>& roads() {
         {{{-89,38},{91,38}},Surface::Asphalt,7.f},
         {{{-88,110},{92,110}},Surface::Asphalt,7.f},
         {{{92,110},{144,111},{198,134},{234,140},{252,140}},Surface::Asphalt,5.5f},
+        {{{stuntX,-145},{stuntX,38}},Surface::Asphalt,5.5f},
+        {{{stuntX,38},{-89,38}},Surface::Asphalt,5.5f},
         {{{90,38},{122,38},{157,56},{186,85},{209,81},{220,54},{207,30},
            {175,10},{149,-12},{147,-31},{165,-46},{195,-58},{211,-81},
            {206,-111},{179,-136},{146,-147},{119,-135},{105,-104},{90,-75}},
@@ -623,13 +655,15 @@ Surface surfaceAt(float x,float z) {
     }
     return Surface::Grass;
 }
-const std::array<Ramp,2>& ramps() {
-    static const std::array<Ramp,2> decks{{
+const std::array<Ramp,3>& ramps() {
+    static const std::array<Ramp,3> decks{{
         {-6.1f, 14.f, 2.15f, 16.f, 3.25f},
-        {89.6f, -55.f, 2.4f, 20.f, 4.65f}
+        {89.6f, -55.f, 2.4f, 20.f, 4.65f},
+        {-192.f,-74.f,3.8f,20.f,4.2f}
     }};
     return decks;
 }
+const Ramp& stuntRamp() { return ramps().back(); }
 namespace {
 const Ramp* deckAt(float x,float z) {
     for (const auto& r:ramps())
@@ -646,8 +680,8 @@ Surface driveSurface(float x,float z) {
     return deckAt(x,z)?Surface::Asphalt:surfaceAt(x,z);
 }
 const std::vector<Gate>& asphaltGates() {
-    static const std::vector<Gate> gates{{0,24,0},{0,94,0},{-58,110,-pi/2},
-        {-80,51,pi},{-80,-56,pi},{-23,-75,pi/2},{0,10,0}};
+    static const std::vector<Gate> gates{{-80,-56,pi},{-23,-75,pi/2},{0,24,0},
+        {0,94,0},{-58,110,-pi/2},{-80,51,pi},{-80,-6,pi}};
     return gates;
 }
 const std::vector<Gate>& gravelGates() {
@@ -656,7 +690,8 @@ const std::vector<Gate>& gravelGates() {
         const auto& path=roads().back().points;
         for(int end:{1,3,5,7,9,11,13,15,17,18}) {
             auto a=path[end-1],b=path[end];
-            float t=end==1?.34f:.65f;
+            // Keep the stage on the quarry road clear of Foundry Boulevard.
+            float t=end==1?.82f:end==18?.20f:.65f;
             markers.push_back({mix(a.x,b.x,t),mix(a.z,b.z,t),std::atan2(b.x-a.x,b.z-a.z)});
         }
         return markers;
@@ -770,13 +805,36 @@ struct ActorPose {
     ActorPose(Vec3 pos,float yaw,float pitch,float roll):origin(pos),
         cy(std::cos(yaw)),sy(std::sin(yaw)),cp(std::cos(pitch)),sp(std::sin(pitch)),
         cr(std::cos(roll)),sr(std::sin(roll)) {}
-    Vec3 world(Vec3 local) const {
+    Vec3 rotate(Vec3 local) const {
         float x=cr*local.x-sr*local.y, y=sr*local.x+cr*local.y;
         float z=cp*local.z-sp*y;
-        return origin+Vec3{cy*x+sy*z,cp*y+sp*local.z,-sy*x+cy*z};
+        return {cy*x+sy*z,cp*y+sp*local.z,-sy*x+cy*z};
     }
+    Vec3 world(Vec3 local) const {return origin+rotate(local);}
 };
 Vec3 colored(Vec3 a,Vec3 b) { return {a.x*b.x,a.y*b.y,a.z*b.z}; }
+}
+avp::Matrix actorModelMatrix(Vec3 origin,float yaw,float pitch,float roll) {
+    const ActorPose pose(origin,yaw,pitch,roll);
+    const auto x=pose.rotate({1,0,0}),y=pose.rotate({0,1,0}),z=pose.rotate({0,0,1});
+    return {x.x,x.y,x.z,0,y.x,y.y,y.z,0,z.x,z.y,z.z,0,origin.x,origin.y,origin.z,1};
+}
+TrafficGroundPose trafficGroundPose(float x,float z,float yaw,float (*height)(float,float)) {
+    if(!height) return {};
+    const float sn=std::sin(yaw),cs=std::cos(yaw);
+    auto sample=[&](float across,float along) {
+        return height(x+cs*across+sn*along,z-sn*across+cs*along);
+    };
+    const float frontLeft=sample(-modelHalfTrack,modelHalfWheelbase),frontRight=sample(modelHalfTrack,modelHalfWheelbase);
+    const float rearLeft=sample(-modelHalfTrack,-modelHalfWheelbase),rearRight=sample(modelHalfTrack,-modelHalfWheelbase);
+    const float front=(frontLeft+frontRight)*.5f,rear=(rearLeft+rearRight)*.5f;
+    const float grade=(front-rear)/(2*modelHalfWheelbase);
+    const float camber=((frontRight-frontLeft)+(rearRight-rearLeft))/(4*modelHalfTrack);
+    const float pitch=std::atan(grade),roll=std::atan(camber*std::cos(pitch));
+    // On a twisted surface the rigid body rests on the raised diagonal. The
+    // other pair can lift slightly, while the supported tyres stay above grade.
+    const float lift=.25f*std::abs((frontLeft-frontRight)-(rearLeft-rearRight));
+    return {(front+rear)*.5f+lift,pitch,roll};
 }
 namespace {
 constexpr std::array cars{ModelKind::Car,ModelKind::Coupe,ModelKind::Larch,ModelKind::Meridian,
@@ -791,7 +849,7 @@ const char* modelAssetName(ModelKind kind) {
         "pika.md3","kestrel.md3","union.md3","brass.md3","parcel.md3","nomad.md3","tundra.md3",
         "solstice.md3","breakwater.md3","switchback.md3","outrider.md3","vector.md3",
         "gib_right_arm.md3","gib_right_leg.md3","spectator_gib_head.md3","spectator_gib_torso.md3",
-        "spectator_gib_arm.md3","spectator_gib_right_arm.md3","spectator_gib_leg.md3","spectator_gib_right_leg.md3"};
+        "spectator_gib_arm.md3","spectator_gib_right_arm.md3","spectator_gib_leg.md3","spectator_gib_right_leg.md3","rally_dog.md3"};
     static_assert(names.size()==size_t(ModelKind::Count));
     return names.at(size_t(kind));
 }
@@ -837,7 +895,7 @@ const std::vector<ActorModels::Part>& ActorModels::partsFor(ModelKind kind) cons
             part.paint=material=="paint"||material=="bakedpaint";
         }
         const auto color=paint(material);
-        const bool baked=car&&(material=="bakedpaint"||material=="bakedfinish");
+        const bool baked=material=="bakedpaint"||material=="bakedfinish";
         for(size_t f=0;f<model.frameCount();++f) {
             auto sampled=model.sample(si,float(f));
             if(f) part.deltas.emplace_back().reserve(part.base.size());
@@ -860,6 +918,21 @@ const std::vector<ActorModels::Part>& ActorModels::partsFor(ModelKind kind) cons
     models_[k]=std::move(parts);
     return models_[k];
 }
+namespace {
+RallySetup tireSetupFor(RallySetup setup,const VehicleTune& tune) {
+    const int tires=tuneIndex(tune,TuneItem::Tires);
+    return tires==1?RallySetup::Tarmac:(tires==2&&setup!=RallySetup::Raid?RallySetup::Gravel:setup);
+}
+float tireRadius(RallySetup setup) {
+    return setup==RallySetup::Raid?.448f:(setup==RallySetup::Gravel?.401f:.377f);
+}
+}
+float bodyLift(RallySetup setup,const VehicleTune& tune) {
+    const int springs=tuneIndex(tune,TuneItem::Suspension);
+    const float setupLift=setup==RallySetup::Raid?.135f:(setup==RallySetup::Gravel?.052f:0.f);
+    return setupLift+tireRadius(tireSetupFor(setup,tune))-tireRadius(setup)
+           +(springs==1?.103f:springs==2?-.065f:0.f);
+}
 void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,float pitch,
                             float roll,Vec3 livery,RallySetup setup,const Damage& damage,
                             float wheelSteer,float wheelSpin) const {
@@ -871,12 +944,8 @@ void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,flo
                             const VehicleTune& tune,int bodyKit) const {
     if(!isCar(body)) throw std::invalid_argument("Expected a car model");
     const ActorPose pose(pos,yaw,pitch,roll);
-    const int tires=tuneIndex(tune,TuneItem::Tires), springs=tuneIndex(tune,TuneItem::Suspension);
-    const auto tireSetup=tires==1?RallySetup::Tarmac:(tires==2&&setup!=RallySetup::Raid?RallySetup::Gravel:setup);
-    auto radius=[](RallySetup s){return s==RallySetup::Raid?.448f:(s==RallySetup::Gravel?.401f:.377f);};
-    const float axleHeight=radius(tireSetup);
-    float lift=setup==RallySetup::Raid?.135f:(setup==RallySetup::Gravel?.052f:0.f);
-    lift+=axleHeight-radius(setup)+(springs==1?.103f:(springs==2?-.065f:0.f));
+    const auto tireSetup=tireSetupFor(setup,tune);
+    const float axleHeight=tireRadius(tireSetup),lift=bodyLift(setup,tune);
     std::array<float,4> cosSpin, sinSpin;
     for(size_t i=0;i<wheelAngles.size();++i) {
         cosSpin[i]=std::cos(wheelAngles[i]);
@@ -898,7 +967,7 @@ void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,flo
                 const size_t corner=(p.z>0 ? 0u : 2u)+(p.x>0 ? 1u : 0u);
                 if(wheelAngles[corner]!=0 || (corner<2 && wheelSteer!=0)) {
                     const float cs=cosSpin[corner],ss=sinSpin[corner];
-                    Vec3 axle{std::copysign(.895f,p.x),axleHeight,std::copysign(1.30f,p.z)};
+                    Vec3 axle{std::copysign(modelHalfTrack,p.x),axleHeight,std::copysign(modelHalfWheelbase,p.z)};
                     Vec3 hub=p-axle;
                     float z=ss*hub.y+cs*hub.z;
                     hub.y=cs*hub.y-ss*hub.z;

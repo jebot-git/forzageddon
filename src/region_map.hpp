@@ -1,5 +1,6 @@
 #pragma once
 #include "hud_canvas.hpp"
+#include "radio_region.hpp"
 #include "map_navigation.hpp"
 #include "region.hpp"
 #include <algorithm>
@@ -35,7 +36,7 @@ void drawRegionMap(Canvas& c,const Game& g,const MapGuidance& guidance,bool touc
     const float sidebar=std::clamp(w*.28f,160.f,244.f);
     c.box(x,top,w,h,ink);
     c.box(x,top,w,4,rally,.86f);
-    label(x+17,top+38,"DYFI FOREST",26,paper,true);
+    label(x+17,top+38,"WELSH RALLY REGION",26,paper,true);
     label(x+w-95,top+31,"WALES  /  UK",11,muted,true);
     auto view=overview(x+14,top+51,w-sidebar-25,425);
     c.box(view.x,view.y,view.w,view.h,land,.87f);
@@ -48,7 +49,13 @@ void drawRegionMap(Canvas& c,const Game& g,const MapGuidance& guidance,bool touc
     auto selected=selectedPin(g);
     if (selected && selected->regionRoute>=0)
         drawPolyline(c,view,regionRoutes()[selected->regionRoute].path,2.4f,pin,.76f);
-    for (const auto& p:mapPins()) symbol(c,view.project(p.point),p.kind,4.f,.74f);
+    const auto destinations=mapDestinations(g);
+    const auto& pins=mapPins();
+    for (int id:destinations) {
+        if (id<0) continue;
+        const auto& p=pins[id];
+        symbol(c,view.project(p.point),p.kind,4.f,.74f);
+    }
     // Offset settlement captions away from site symbols and suppress intersecting text.
     std::vector<std::array<float,4>> captions;
     for (const auto& town:regionSettlements()) {
@@ -76,12 +83,14 @@ void drawRegionMap(Canvas& c,const Game& g,const MapGuidance& guidance,bool touc
     label(view.x+8,view.y+view.h-13,"1 km",9,paper);
     const float panelX=x+w-sidebar+4;
     label(panelX,top+68,"DESTINATIONS",15,paper,true);
-    const auto& pins=mapPins();
-    label(panelX,top+309,std::to_string(g.mapSelection+2)+" / "+std::to_string(pins.size()+1),10,muted);
-    const int rowCount=std::min(9,int(pins.size())+1);
-    const int begin=std::clamp(g.mapSelection+1-rowCount/2,0,int(pins.size())+1-rowCount);
+    const auto it=std::find(destinations.begin(),destinations.end(),g.mapSelection);
+    const int row=it==destinations.end()?0:int(it-destinations.begin());
+    const int count=int(destinations.size());
+    label(panelX,top+309,std::to_string(row+1)+" / "+std::to_string(count),10,muted);
+    const int rowCount=std::min(9,count);
+    const int begin=std::clamp(row-rowCount/2,0,count-rowCount);
     for (int i=0;i<rowCount;++i) {
-        const int id=begin+i-1;
+        const int id=destinations[begin+i];
         const float y=top+94+i*23;
         if (id==g.mapSelection) c.box(panelX-4,y-15,sidebar-12,21,{.21f,.27f,.24f},.84f);
         if (id<0) label(panelX+1,y,"No waypoint",11,muted);
@@ -95,16 +104,20 @@ void drawRegionMap(Canvas& c,const Game& g,const MapGuidance& guidance,bool touc
         label(panelX,top+327,pinLabel(selected->kind),11,color(selected->kind),true);
         label(panelX,top+352,mapDistance(guidance.path().empty()?std::hypot(selected->point.x-g.car.x,selected->point.z-g.car.z):guidance.distance()),20,paper,true);
         label(panelX,top+371,guidance.path().empty()?"straight-line distance":"driving distance",10,muted);
+        label(panelX,top+423,radioStationName(radioRegionAt(selected->point.x,selected->point.z)),11,muted);
         if (selected->regionRoute>=0)
             label(panelX,top+396,mapDistance(regionRoutes()[selected->regionRoute].length)+" race distance",11,paper);
     } else {
         label(panelX,top+330,"Select a destination",12,paper,true);
         label(panelX,top+350,"to pin it while driving.",11,muted);
+        label(panelX,top+385,"Explore to find events.",11,muted);
     }
-    float lx=x+18;
-    for (auto k:{PinKind::Circuit,PinKind::Rally,PinKind::Junction,PinKind::Garage}) {
-        symbol(c,{lx+4,top+496},k,4,.72f);
-        lx=label(lx+15,top+500,pinLabel(k),10,paper,true)+14;
+    float lx=x+18,ly=top+493;
+    for (auto k:{PinKind::Circuit,PinKind::Rally,PinKind::Junction,PinKind::Garage,
+                 PinKind::Drag,PinKind::TimeAttack,PinKind::Stunt}) {
+        if (k==PinKind::Drag) { lx=x+18; ly+=18; }
+        symbol(c,{lx+4,ly-4},k,4,.72f);
+        lx=label(lx+15,ly,pinLabel(k),10,paper,true)+14;
     }
     if (selected) {
         const bool garage=selected->kind==PinKind::Garage;
@@ -134,10 +147,12 @@ void drawDrivingMap(Canvas& c,const Game& g,const MapGuidance& guidance,float x,
         const auto& site=raceSites()[g.activeRaceSite()];
         if (site.regionIndex>=0) {
             const auto& trace=regionRoutes()[site.regionIndex].path;
-            drawPolyline(c,view,trace,1.4f,color(site.mode==Mode::Circuit?PinKind::Circuit:PinKind::Rally),.78f);
+            drawPolyline(c,view,trace,1.4f,color(mapPins()[g.activeRaceSite()].kind),.78f);
         }
     }
-    for (const auto& p:mapPins()) {
+    for (int id=0;id<int(mapPins().size());++id) {
+        if (!visiblePin(g,id)) continue;
+        const auto& p=mapPins()[id];
         auto at=view.project(p.point);
         if (view.contains(at,5)) symbol(c,at,p.kind,3.f,.74f);
     }

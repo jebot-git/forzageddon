@@ -1,6 +1,6 @@
 # Career garage
 
-Cinder R4 and Vela S2 are ready on the first drive. Your score carries across Free Drive, Circuit, Rally and Crash Junction. Each point you earn counts toward the garage total. Unlocks apply to the entire garage, and fitting a part or selecting a car costs no points.
+Cinder R4 and Vela S2 are ready on the first drive. Points earned in Free Drive and burnout score attacks count toward the garage total. Circuit and rally finishes still count toward completion unlocks. In timed events, spectator and boundary strikes add penalties to the clock. Unlocks apply to the entire garage, and fitting a part or selecting a car costs no points.
 
 ![Locked Vector PX in the career roster](career-roster.png)
 

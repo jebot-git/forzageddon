@@ -1,5 +1,6 @@
 #pragma once
 #include "game.hpp"
+#include "main_menu.hpp"
 #include "map_guidance.hpp"
 #include "streaming.hpp"
 #include "matrix.hpp"
@@ -13,10 +14,14 @@ struct Camera {
     iron::Vec3 eye, right, up, forward;
     float aspect{}, slope{};
     avp::Matrix projection() const;
+    Camera localView() const { return {{},{1,0,0},{0,1,0},{0,0,1},aspect,slope}; }
 };
 Camera chaseCamera(const Game&, float yaw, float aspect);
 Camera seatCamera(const Game&);
-struct HudOptions { bool help{}; bool showScores{}; bool vr{}; bool touch{}; };
+struct HudOptions { bool help{}; bool showScores{}; bool vr{}; bool touch{}; const MainMenu* menu{}; bool virtualWheel{}; };
+inline bool showGarage(HudOptions options,const Game& game) {
+    return options.help && !game.eventPanelOpen();
+}
 struct ServiceLayout {
     float x,y,width,split;
     static ServiceLayout forAspect(float aspect) {
@@ -33,12 +38,19 @@ class Dashboard {
 public:
     explicit Dashboard(const std::filesystem::path&);
     void appendEventSigns(iron::WorldMesh&,const Camera&,const Game&,bool touch) const;
-    void append(iron::WorldMesh&,const Camera&,const Game&,HudOptions) const;
+    void append(iron::WorldMesh&,const Camera&,const Game&,HudOptions,const Camera* notificationView=nullptr) const;
     void appendInstruments(iron::WorldMesh&,const Camera&,const Game&) const;
 };
+struct TrafficInstance {
+    int variant{};
+    avp::Matrix model;
+};
+inline constexpr int trafficVariants=8;
+
 class Scene {
     iron::WorldMesh vertices;
     std::vector<DrawRange> movingRanges;
+    std::vector<TrafficInstance> traffic;
     ActorModels models;
     Dashboard hud;
     iron::WorldMesh skyMesh, overlayMesh, bonnet, mirrorGlass, instruments;
@@ -57,7 +69,10 @@ class Scene {
 public:
     explicit Scene(const std::filesystem::path&);
     iron::WorldMesh environment() const { return staticWorld(); }
-    const iron::WorldMesh& build(const Camera&, const Game&, HudOptions);
+    const iron::WorldMesh& build(const Camera&, const Game&, HudOptions,const Camera* notificationView=nullptr);
+    void appendTraffic(iron::WorldMesh&,int variant,iron::Vec3 origin={},float yaw=0,float pitch=0,float roll=0,
+                       const Damage& damage={}) const;
+    const std::vector<TrafficInstance>& trafficInstances() const { return traffic; }
     const std::vector<DrawRange>& actorRanges() const { return movingRanges; }
     int reflectedVertexCount() const { return cockpitStart; }
     const iron::WorldMesh& mirrors() const { return mirrorGlass; }

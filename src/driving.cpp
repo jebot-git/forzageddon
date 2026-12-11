@@ -106,11 +106,15 @@ void selectGear(Car& car,const Controls& input,const Gearbox& box,const EngineSp
     const bool up=input.shiftUp && !car.shiftUpHeld, down=input.shiftDown && !car.shiftDownHeld;
     car.shiftUpHeld=input.shiftUp; car.shiftDownHeld=input.shiftDown;
     int next=car.gear;
-    if(isManual(car.tune)) {
-        if(up!=down) next=std::clamp(next+(up?1:-1),-1,6);
-        if(next==-1 && forward>1.f) next=car.gear;
-        if(next>0 && car.gear<=0 && forward < -1.f) next=car.gear;
-        if(next>0 && next<car.gear && shaftRpm*box.ratios[next-1]>engine.redline) next=car.gear;
+    if(isManual(car.tune) || input.selectedGear!=Controls::Sequential) {
+        const bool direct=input.selectedGear!=Controls::Sequential;
+        if(direct) next=std::clamp(input.selectedGear,-1,6);
+        else if(up!=down) next=std::clamp(next+(up?1:-1),-1,6);
+        const bool wrongDirection=(next==-1 && forward>1.f) ||
+                                  (next>0 && (direct || car.gear<=0) && forward<-1.f);
+        const bool overrev=next>0 && (direct ? next!=car.gear : next<car.gear) &&
+                           shaftRpm*box.ratios[next-1]>engine.redline;
+        if(wrongDirection || overrev) next=direct ? 0 : car.gear;
     } else if(car.gear<=0) {
         if(car.gear==0 || (input.throttle>.05f && forward>=-.25f)) next=1;
     } else if(input.brake>.05f && input.throttle<.05f && forward<=.25f) {
@@ -240,13 +244,14 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
     const auto& box=gearboxes[tuneIndex(car.tune,TuneItem::Gearbox)];
     const auto motor=fittedEngine(car.tune,spec);
     selectGear(car,input,box,motor,std::abs(forward)*9.5493f/tireRadius*setup.finalDrive,forward,dt);
-    const bool autoReverse=!isManual(car.tune) && car.gear==-1;
+    const bool autoReverse=!isManual(car.tune) && input.selectedGear==Controls::Sequential && car.gear==-1;
     const float accelerator=autoReverse ? (gas>.05f ? 0.f : brake) : gas;
     const float braking=autoReverse ? gas : brake;
-    const bool standingHold=input.handbrake && speed<2.5f;
+    const float handbrake=std::max(float(input.handbrake),std::clamp(input.handbrakePressure,0.f,1.f));
+    const bool standingHold=handbrake>.75f && speed<2.5f;
     const DriveLayout layout=driveLayout(car.tune,car.modelIndex);
     const bool rearBurnout=layout==DriveLayout::RWD && standingHold && accelerator>.05f && car.gear!=0;
-    const float frontWeight=layout==DriveLayout::RWD ? 0.f : (layout==DriveLayout::FWD || input.handbrake ? 1.f : .47f);
+    const float frontWeight=layout==DriveLayout::RWD ? 0.f : (layout==DriveLayout::FWD ? 1.f : std::lerp(.47f,1.f,handbrake));
     const float rpmWeight=frontWeight==.47f ? .5f : frontWeight;
     float engine=engineForce(car,setup,box,motor,accelerator,input.boost,rpmWeight,dt);
     if(car.gear==-1) engine=std::max(-6600.f,engine)*std::clamp((9.f+forward)/2.f,0.f,1.f);
@@ -302,16 +307,15 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
         constexpr float inverseRimMass = tireRadius*tireRadius / 1.50f;
         // A RWD standing burnout holds the front brakes. Sliding handbrake turns
         // lock the rear axle, and the AWD coupling routes engine torque forward.
-        const bool axleLocked=input.handbrake && (rearBurnout ? front : !front);
+        const float axleBrake=(rearBurnout ? front : !front) ? handbrake : 0.f;
         const float driveShare=.5f*(front ? frontWeight : 1.f-frontWeight);
         const float drive=engine*driveShare;
         const float brakeForce=footBrake*.5f*(front ? brakeBias[brakeTune] : 1.f-brakeBias[brakeTune])
-                              +(axleLocked ? 6000.f : 0.f);
+                              +6000.f*axleBrake;
         float freeRim = approach(wheel.rimSpeed + drive*inverseRimMass*dt, 0.f, brakeForce*inverseRimMass*dt);
         const float stiffness = 11.f * load / std::max(3.5f, std::abs(along));
         float tireLong = stiffness * (freeRim - along) / (1.f + stiffness*inverseRimMass*dt);
-        const bool lockedRear = axleLocked && !front;
-        float tireSide = -load * (lockedRear ? 1.5f : 13.f) * std::atan2(across, std::max(3.5f, std::abs(along)));
+        float tireSide = -load * (front ? 13.f : std::lerp(13.f,1.5f,axleBrake)) * std::atan2(across, std::max(3.5f, std::abs(along)));
         wheel.surface=patch.surface;
         const auto material=contactMaterial(patch.surface,setup.friction[static_cast<size_t>(patch.surface)],road,tires,std::abs(along));
         wheel.gripCoefficient=material.grip;
@@ -321,6 +325,11 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
         const float requested = std::hypot(tireLong, tireSide);
         const float scale = requested > grip && requested > 0.f ? grip/requested : 1.f;
         tireLong *= scale; tireSide *= scale;
+        wheel.lateralForce=standingHold ? 0.f : tireSide;
+        // Pneumatic trail falls as the patch slides. Reverse changes which end trails.
+        const float utilization=grip>0.f ? std::min(requested/grip,1.f) : 0.f;
+        const float trail=.065f*(1.f-.82f*utilization*utilization)*std::clamp(along/3.f,-1.f,1.f);
+        wheel.aligningMoment=-trail*wheel.lateralForce;
         wheel.rimSpeed = std::clamp(freeRim - tireLong*inverseRimMass*dt, -82.f, 82.f);
         wheel.angle = std::remainder(wheel.angle + wheel.rimSpeed*dt/tireRadius, 2.f*std::numbers::pi_v<float>);
         const float spin = std::abs(wheel.rimSpeed - along) / std::max(4.f, std::abs(along));

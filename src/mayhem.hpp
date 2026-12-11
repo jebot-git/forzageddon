@@ -3,6 +3,7 @@
 #include "damage.hpp"
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -10,8 +11,11 @@
 namespace fz {
 struct Car;
 struct WorldBox;
+struct RoadPoint;
+struct TrafficPath;
 
 enum class ActorKind { Traffic, Pedestrian, Breakable, Obstacle, Lamp, Sign };
+enum class CourseProp { None, Cone, Tape, Barrier };
 enum class PedestrianStyle { Marshal, Spectator };
 enum class SignStyle { Chevron, Cinder, Quarry, Marker };
 constexpr bool isRoadside(ActorKind k) { return k==ActorKind::Lamp || k==ActorKind::Sign; }
@@ -26,7 +30,10 @@ struct Actor {
     PedestrianStyle pedestrian{};
     float panicTime{}, threatX{}, threatZ{}, escapeBias{};
     SignStyle sign{};
+    CourseProp courseProp{};
+    int courseIndex{-1};
     float bend{}, bendYaw{}, poleHeight{}, baseWidth{};
+    std::shared_ptr<const TrafficPath> trafficPath;
 };
 
 struct Explosion {
@@ -57,6 +64,12 @@ struct GlassSplash {
     float x{}, y{}, size{}, strength{}; // Centered windshield, +x right / +y up.
 };
 
+enum class ContactMaterial { Bodywork, Wood, Plastic, Water, Count };
+struct ContactSound {
+    ContactMaterial material{};
+    float x{}, z{}, severity{};
+};
+
 struct Score {
     int kills{}, crashes{}, burnouts{}, chain{}, takedowns{}, wallCrashes{};
     int explosions{}, trafficTotalled{}, terrainCrashes{}, riverWrecks{};
@@ -74,12 +87,19 @@ public:
     std::vector<TireTrack> tracks;
     std::vector<GlassSplash> windshield;
     Score score;
+    // Keep contacts from intervening physics steps until the audio update.
+    std::array<ContactSound,32> recentContacts{};
+    unsigned contactCount{};
     std::string latest;
     float noticeTime{};
     float playerMass = 1200.f;
+    bool awardMayhemPoints{true};
+    int boundaryPenalty{};
     float simulationRadius{}; // Zero advances every actor; regional play uses nearby collision cells.
 
     Actor& add(ActorKind kind, float x, float z, float endX, float endZ, float speed);
+    // The final road point repeats loopStart. A prefix can lead into that loop.
+    Actor& addTraffic(std::span<const RoadPoint> road,size_t loopStart,float laneOffset,float speed);
     void step(Car& car, float previousX, float previousZ, float dt,
               GroundSampler ground=nullptr, std::span<const WorldBox> walls={});
     bool wall(Car& car, float previousX, float previousZ,
@@ -98,7 +118,8 @@ private:
     float random();
     void burst(EffectKind kind, float x, float z, float vx, float vz, int count);
     void announce(const char* label, int points);
-    void crash(float x, float z, float severity, const char* label);
+    void contactSound(ContactMaterial,float x,float z,float severity);
+    void crash(float x, float z, float severity, const char* label, ContactMaterial=ContactMaterial::Bodywork);
     void runover(Actor&, float vx, float vz, float closing, GroundSampler);
     void alertWitnesses(const Actor&, std::span<const WorldBox>);
     void splashGlass(float across);

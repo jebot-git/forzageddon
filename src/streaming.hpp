@@ -27,17 +27,25 @@ ChunkGeometry prepareChunk(iron::WorldMesh source);
 // Conservative screen-space coverage. Only fully covered cells receive depth.
 // The near test for an occludee is against the farthest depth of each occluder.
 class Visibility {
+public:
+    class ProjectedBounds {
+        friend class Visibility;
+        int x0{},y0{},x1{},y1{};
+        float nearDepth{};
+        bool crossesNear{};
+    };
+private:
     struct Point {float x,y,z,w;};
-    struct Rect {int x0,y0,x1,y1;float nearDepth;bool crossesNear;};
     static constexpr int cols=40,rows=24;
     avp::Matrix matrix;
     std::array<float,cols*rows> depth;
     Point project(iron::Vec3) const;
-    bool rectangle(DrawBounds,Rect&) const;
     void cover(std::span<const Point> polygon,float farDepth);
 public:
     explicit Visibility(const avp::Matrix&);
+    bool projectBounds(DrawBounds,ProjectedBounds&) const;
     bool inFrustum(DrawBounds) const;
+    bool hidden(const ProjectedBounds&) const;
     bool hidden(DrawBounds) const;
     void add(const Triangle&);
     void addSolid(DrawBounds);

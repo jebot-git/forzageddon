@@ -7,12 +7,15 @@
 #include "roster.hpp"
 #include "world.hpp"
 #include <array>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
 
 namespace fz {
-enum class Mode { Roam, Circuit, Rally, Junction };
+enum class Mode { Roam, Circuit, Rally, Junction, Drag, TimeAttack, Stunt, Count };
+constexpr bool isTimedRace(Mode mode) { return mode!=Mode::Roam && mode!=Mode::Junction && mode!=Mode::Count; }
+constexpr bool isScoreEvent(Mode mode) { return mode==Mode::Junction; }
 enum class SiteAction { None, Preview, Race, Garage, Continue };
 struct RaceSite {
     Mode mode;
@@ -29,7 +32,7 @@ struct GhostSample {
     VehicleTune tune{};
     int bodyKit{};
 };
-struct Record { float time{}; std::vector<GhostSample> path; };
+struct Record { float time{}; std::vector<GhostSample> path; int score{}; };
 
 class Game {
 public:
@@ -43,6 +46,7 @@ public:
     int offeredRace() const { return offered; }
     bool confirmingLeave() const { return leaving; }
     bool handleEventPanel(bool confirm, bool dismiss);
+    unsigned runSerial() const { return runSequence; }
     int activeRaceSite() const { return raceSite; }
     int routeIndex() const;
     int nearbyRaceSite() const;
@@ -53,6 +57,8 @@ public:
     void recover();
     // In the paused service menu these are the event, recover and replay buttons.
     void service(bool body,bool setup,bool paint);
+    bool radioEnabled{true};
+    void toggleRadio();
     void useGarageFile(const std::filesystem::path&);
     void browseCar(int delta);
     void nextGaragePage();
@@ -72,6 +78,7 @@ public:
     enum class GaragePage { Workshop, Career, Guide, Map };
     GaragePage garagePage{GaragePage::Workshop};
     int mapSelection{-1};
+    bool eventDiscovered(int index) const;
     Career career;
     int catalog{};
     std::string careerNotice;
@@ -85,7 +92,8 @@ public:
     const char* eventName() const;
     const Gate* target() const;
     bool ghostAt(float t, GhostSample&) const;
-    bool racing() const { return mode == Mode::Circuit || mode == Mode::Rally; }
+    bool racing() const { return isTimedRace(mode); }
+    bool canFinishCourse() const { return mode!=Mode::Stunt || jumpQualified; }
     float best() const;
 
     Environment environment;
@@ -96,13 +104,18 @@ public:
     Mode mode = Mode::Roam;
     Nitro nitro;
     float elapsed{}, worldTime{}, crashFlash{};
+    int racePenalty{};
+    std::string penaltyNotice;
+    float penaltyNoticeTime{};
     int checkpoint{}, resultScore{};
     float jumpDistance{},landingNotice{};
     bool finished{},submerged{};
     float waterImmersion{},waterRecoveryTime{};
     static constexpr float junctionDuration = 45.f;
+    static constexpr float stuntJumpDistance = 8.f;
 
 private:
+    unsigned runSequence{};
     struct Build { unsigned paint{}; RallySetup setup{}; VehicleTune tune{}; int kit{}; };
     std::array<Build,carCount> builds{};
     int inspectedPart{-1};
@@ -112,21 +125,31 @@ private:
     void rememberBuild();
     void applyBuild();
     void saveGarage();
+    void discoverNearbyEvents();
+    void discoverEvent(int index);
+    std::vector<bool> discoveries;
     int offered{-1};
     bool leaving{};
     void resumeRoam();
     int raceSite{-1}, servicedGarage{-1};
-    std::array<int,2> preferredRoute{};
+    std::array<int,size_t(Mode::Count)> preferredRoute{};
     std::vector<Record> records;
     std::optional<std::pair<int,int>> physicsCell;
     std::vector<WorldBox> localWalls;
+    std::vector<Actor> courseProps;
+    std::map<std::pair<int,int>,std::vector<size_t>> courseChunks;
+    std::optional<std::pair<int,int>> courseCell;
+    void prepareRaceCourse();
+    void clearRaceCourse();
+    void refreshRaceCourse();
+    void addRacePenalty(int seconds,const char* reason);
     void refreshWalls();
     float splashCooldown{};
     void updateWater(float oldX,float oldY,float oldZ,float fallSpeed,float dt);
     SiteAction nearbySite(int& index) const;
     std::vector<GhostSample> recording;
-    int junctionBest{};
     float airborneTime{},airDistance{};
+    bool stuntLaunch{},jumpQualified{};
     GhostSample captureGhost() const;
     Gate startPose() const;
     void positionCar(Gate);

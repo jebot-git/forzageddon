@@ -2,12 +2,25 @@
 #include "map_navigation.hpp"
 #include <algorithm>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <string_view>
 #include <unistd.h>
 
 namespace fz {
 namespace {
 constexpr std::array kits{"CLUB","SPORT","WORKS"};
+
+std::string_view discoverySaveName(const RaceSite& site) {
+    // These rally slots predate the map-based stage names. Keep the existing
+    // on-disk identifiers when loading and saving a player's discoveries.
+    if (site.mode==Mode::Rally && site.routeIndex==0) return "SWITCHBACK RUN";
+    if (site.mode==Mode::Rally && site.routeIndex==2) return "Glyn Forest Traverse";
+    if (site.mode==Mode::Rally && site.routeIndex==3) return "Corris Slate Climb";
+    if (site.mode==Mode::Rally && site.routeIndex==5) return "North Moor Rally";
+    if (site.mode==Mode::Rally && site.routeIndex==6) return "Glyn East Rally";
+    return site.name;
+}
 }
 void Game::rememberBuild() {
     builds[car.modelIndex]={paint,car.setup,car.tune,bodyKit};
@@ -113,8 +126,13 @@ void Game::garageButtons(bool garage,bool previous,bool next) {
     garageWasOpen=garage;
     previousRow=previous; nextRow=next;
 }
+void Game::toggleRadio() {
+    radioEnabled=!radioEnabled;
+    saveGarage();
+}
 void Game::useGarageFile(const std::filesystem::path& path) {
     garagePath=path;
+    radioEnabled=true;
     std::ifstream file(path);
     std::string type; int selected;
     if (!(file>>type>>selected) || (type!="FZ1" && type!="FZ2")) return;
@@ -137,6 +155,24 @@ void Game::useGarageFile(const std::filesystem::path& path) {
             if (!savedCareer.partUnlocked(item,value)) setTuneIndex(build.tune,item,0);
         }
     }
+    // Older FZ2 saves end after the vehicle builds. Persist names independently
+    // of catalog order so adding a course cannot transfer a discovery.
+    bool savedRadio=true;
+    std::string section;
+    if (file>>section && section=="DISCOVERED") {
+        std::string name;
+        const auto& sites=raceSites();
+        while (file>>std::quoted(name)) {
+            if (name=="RADIO") {
+                int value;
+                if (file>>value && (value==0 || value==1)) savedRadio=value!=0;
+                continue;
+            }
+            const auto found=std::find_if(sites.begin(),sites.end(),[&](const RaceSite& s){ return discoverySaveName(s)==name || s.name==name; });
+            if (found!=sites.end()) discoveries[size_t(found-sites.begin())]=true;
+        }
+    }
+    radioEnabled=savedRadio;
     career=savedCareer;
     car.modelIndex=career.carUnlocked(selected)?selected:0;
     catalog=car.modelIndex;
@@ -145,10 +181,11 @@ void Game::useGarageFile(const std::filesystem::path& path) {
 void Game::updateCareer(bool finishedEvent) {
     if (finished && !finishedEvent) return;
     const Career previous=career;
-    bool changed=career.observe(mayhem.score.total(),mayhem.score.takedowns,mayhem.score.chain,jumpDistance);
+    bool changed=!racing() && career.observe(mayhem.score.total(),mayhem.score.takedowns,mayhem.score.chain,jumpDistance);
     if (finishedEvent) {
-        const auto event=mode==Mode::Circuit?CareerEvent::Circuit:mode==Mode::Rally?CareerEvent::Rally:CareerEvent::Junction;
-        changed|=career.finish(event);
+        if(mode==Mode::Circuit) changed|=career.finish(CareerEvent::Circuit);
+        if(mode==Mode::Rally) changed|=career.finish(CareerEvent::Rally);
+        if(mode==Mode::Junction) changed|=career.finish(CareerEvent::Junction);
     }
     if (!changed) return;
     for (int i=0;i<carCount;++i) {
@@ -171,6 +208,10 @@ void Game::saveGarage() {
         for (int i=0;i<int(TuneItem::Count);++i) out<<' '<<tuneIndex(build.tune,static_cast<TuneItem>(i));
         out<<'\n';
     }
+    out<<"DISCOVERED\n";
+    for (size_t i=0;i<discoveries.size();++i)
+        if (discoveries[i]) out<<std::quoted(discoverySaveName(raceSites()[i]))<<'\n';
+    out<<"RADIO "<<int(radioEnabled)<<'\n';
     out.close();
     std::error_code ec;
     if (out) std::filesystem::rename(temp,garagePath,ec);

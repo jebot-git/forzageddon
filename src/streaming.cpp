@@ -80,7 +80,7 @@ Visibility::Point Visibility::project(iron::Vec3 p) const {
     auto row=[&](int i){return matrix[i]*p.x+matrix[4+i]*p.y+matrix[8+i]*p.z+matrix[12+i];};
     return {row(0),row(1),row(2),row(3)};
 }
-bool Visibility::rectangle(DrawBounds b,Rect& out) const {
+bool Visibility::projectBounds(DrawBounds b,ProjectedBounds& out) const {
     int rejected=63;
     float x0=1,y0=1,x1=-1,y1=-1,z0=1;
     bool near=false;
@@ -95,13 +95,17 @@ bool Visibility::rectangle(DrawBounds b,Rect& out) const {
     }
     if(rejected) return false;
     auto cell=[](float v,int size){return std::clamp(int((std::clamp(v,-1.f,1.f)*.5f+.5f)*size),0,size-1);};
-    out={cell(x0,cols),cell(y0,rows),cell(x1,cols),cell(y1,rows),z0,near};
+    out.x0=cell(x0,cols); out.y0=cell(y0,rows);
+    out.x1=cell(x1,cols); out.y1=cell(y1,rows);
+    out.nearDepth=z0; out.crossesNear=near;
     return true;
 }
-bool Visibility::inFrustum(DrawBounds b) const {Rect r{};return rectangle(b,r);}
+bool Visibility::inFrustum(DrawBounds b) const {ProjectedBounds r;return projectBounds(b,r);}
 bool Visibility::hidden(DrawBounds b) const {
-    Rect r{};
-    if(!rectangle(b,r)) return true;
+    ProjectedBounds r;
+    return !projectBounds(b,r) || hidden(r);
+}
+bool Visibility::hidden(const ProjectedBounds& r) const {
     if(r.crossesNear) return false;
     for(int y=r.y0;y<=r.y1;++y) for(int x=r.x0;x<=r.x1;++x)
         if(depth[y*cols+x]+.000002f>=r.nearDepth) return false;

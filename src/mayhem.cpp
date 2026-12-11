@@ -6,8 +6,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 namespace fz {
+struct TrafficPath {
+    struct Knot { RoadPoint position; float distance,yaw,speedLimit,sectionLimit; };
+    std::vector<Knot> knots;
+    float loopDistance{};
+};
+
 namespace {
 constexpr float carWidth = .92f, carLength = 1.94f; // Half extents in metres
 constexpr int particleLimit = 384;
@@ -142,10 +149,128 @@ float collide(Body a,Body b,Contact h,float dt) {
 
 float floorAt(GroundSampler ground,float x,float z) { return ground ? ground(x,z) : 0.f; }
 
+constexpr float trafficBrake=3.f,trafficAcceleration=2.f;
+
+std::shared_ptr<const TrafficPath> prepareTrafficPath(std::span<const RoadPoint> road,size_t loopStart,
+                                                      float lane,float speed) {
+    auto route=std::make_shared<TrafficPath>();
+    const auto node=[&](size_t i) {return V2{road[i].x,road[i].z};};
+    auto unit=[](V2 p) {return p*(1.f/std::hypot(p.x,p.z));};
+    auto left=[](V2 p) {return V2{-p.z,p.x};};
+    auto add=[&](V2 position,V2 direction,float limit) {
+        const float yaw=std::atan2(direction.x,direction.z);
+        float metres=0;
+        if(!route->knots.empty()) {
+            auto& prev=route->knots.back();
+            const float length=std::hypot(position.x-prev.position.x,position.z-prev.position.z);
+            if(length<.002f) {prev.speedLimit=std::min(prev.speedLimit,limit);return;}
+            metres=prev.distance+length;
+            const float angle=std::abs(std::remainder(yaw-prev.yaw,2.f*iron::pi));
+            // Enforce a steering-rate cap even for very short OSM links.
+            if(angle>.001f) prev.sectionLimit=std::min(speed,2.1f*length/angle);
+            prev.speedLimit=std::min(prev.speedLimit,prev.sectionLimit);
+            limit=std::min(limit,prev.sectionLimit);
+        }
+        route->knots.push_back({{position.x,position.z},metres,yaw,std::min(speed,limit),speed});
+    };
+    // Anchors on straight sections preserve the spawn heading and the seam of
+    // a closed drive. Corner knots carry the tangent of the lane centreline.
+    const V2 first=unit(node(1)-node(0));
+    add(node(0)+left(first)*lane,first,speed);
+    for(size_t i=1;i+1<road.size();++i) {
+        const V2 center=node(i);
+        const V2 from=center-node(i-1),to=node(i+1)-center;
+        const float incomingLength=std::hypot(from.x,from.z),outgoingLength=std::hypot(to.x,to.z);
+        const V2 incoming=from*(1.f/incomingLength),outgoing=to*(1.f/outgoingLength);
+        const float alignment=std::clamp(dot(incoming,outgoing),-1.f,1.f);
+        if(alignment>.99995f || i==loopStart) {
+            add(center+left(outgoing)*lane,outgoing,speed);
+            if(i==loopStart) route->loopDistance=route->knots.back().distance;
+            continue;
+        }
+        if(alignment<-.9999f) {
+            // A dead end turns into the opposite lane before the road stops.
+            const float radius=std::max(.65f,lane);
+            const float setback=std::min(radius+carLength+.25f,.8f*std::min(incomingLength,outgoingLength));
+            const V2 hub=center-incoming*setback,side=left(incoming);
+            const float limit=std::sqrt(2.5f*radius);
+            for(int j=0;j<=16;++j) {
+                const float a=iron::pi*j/16.f;
+                add(hub+incoming*(radius*std::sin(a))+side*(radius*std::cos(a)),
+                    incoming*std::cos(a)-side*std::sin(a),limit);
+            }
+            continue;
+        }
+        const float bend=std::acos(alignment),slope=std::tan(bend*.5f);
+        const float trim=std::min({5.f,.4f*incomingLength,.4f*outgoingLength});
+        const float cornerLane=std::min(lane,.65f*trim/slope);
+        const V2 in=center-incoming*trim+left(incoming)*cornerLane;
+        const V2 out=center+outgoing*trim+left(outgoing)*cornerLane;
+        const V2 intersection=center+(left(incoming)+left(outgoing))*(cornerLane/(1.f+alignment));
+        const float arcFactor=(4.f/3.f)*std::tan(bend*.25f)/slope;
+        const float entry=dot(intersection-in,incoming),exit=dot(out-intersection,outgoing);
+        const V2 firstControl=in+incoming*(arcFactor*entry),secondControl=out-outgoing*(arcFactor*exit);
+        const float limit=std::sqrt(2.5f*std::max(.35f,std::min(entry,exit)/slope));
+        const int steps=std::max(3,int(std::ceil(bend*5)));
+        for(int j=0;j<=steps;++j) {
+            const float t=float(j)/steps,u=1.f-t;
+            add(in*(u*u*u)+firstControl*(3*u*u*t)+secondControl*(3*u*t*t)+out*(t*t*t),
+                unit((firstControl-in)*(u*u)+(secondControl-firstControl)*(2*u*t)+(out-secondControl)*(t*t)),limit);
+        }
+    }
+    const size_t last=road.size()-1;
+    const V2 lastDirection=unit(node(last)-node(last-1));
+    add(node(last)+left(lastDirection)*lane,lastDirection,speed);
+    const auto loop=std::lower_bound(route->knots.begin(),route->knots.end(),route->loopDistance,
+                                    [](const auto& knot,float metres){return knot.distance<metres;});
+    // Brake before each bend. A second sweep carries its speed limit across
+    // the loop seam, including a bend immediately after the repeated anchor.
+    for(int pass=0;pass<2;++pass) {
+        route->knots.back().speedLimit=std::min(route->knots.back().speedLimit,loop->speedLimit);
+        for(size_t i=route->knots.size()-1;i>0;--i) {
+            const auto& ahead=route->knots[i];
+            auto& here=route->knots[i-1];
+            here.speedLimit=std::min(here.speedLimit,std::sqrt(ahead.speedLimit*ahead.speedLimit+
+                                                              2.f*trafficBrake*(ahead.distance-here.distance)));
+        }
+    }
+    return route;
+}
+
+void driveTraffic(Actor& a,float dt) {
+    const auto& path=*a.trafficPath;
+    auto segment=[&](float metres) {
+        const auto following=std::upper_bound(path.knots.begin(),path.knots.end()-1,metres,
+                                              [](float d,const auto& knot){return d<knot.distance;});
+        return std::pair{following-1,following};
+    };
+    auto limit=[&](float metres) {
+        auto [from,to]=segment(metres);
+        const float depart=from->speedLimit*from->speedLimit+2.f*trafficAcceleration*(metres-from->distance);
+        const float arrive=to->speedLimit*to->speedLimit+2.f*trafficBrake*(to->distance-metres);
+        return std::min(from->sectionLimit,std::sqrt(std::min(depart,arrive)));
+    };
+    const float previousSpeed=dt==0?limit(a.patrolDistance):std::hypot(a.vx,a.vz);
+    float speed=std::min(previousSpeed+trafficAcceleration*dt,limit(a.patrolDistance));
+    a.patrolDistance+=speed*dt;
+    const float end=path.knots.back().distance;
+    if(a.patrolDistance>=end)
+        a.patrolDistance=path.loopDistance+std::fmod(a.patrolDistance-path.loopDistance,end-path.loopDistance);
+    auto [from,to]=segment(a.patrolDistance);
+    const float t=(a.patrolDistance-from->distance)/(to->distance-from->distance);
+    a.x=std::lerp(from->position.x,to->position.x,t);
+    a.z=std::lerp(from->position.z,to->position.z,t);
+    a.yaw=from->yaw+std::remainder(to->yaw-from->yaw,2.f*iron::pi)*t;
+    speed=std::min(speed,limit(a.patrolDistance));
+    a.vx=std::sin(a.yaw)*speed; a.vz=std::cos(a.yaw)*speed;
+}
+
 void patrol(Actor& a, float dt) {
+    if(a.trafficPath) {driveTraffic(a,dt);return;}
+    if(a.speed<=0.f) return;
     float dx = a.endX - a.startX, dz = a.endZ - a.startZ;
     float length = std::hypot(dx, dz);
-    if (a.speed <= 0.f || length <= .001f) return;
+    if (length <= .001f) return;
     a.patrolDistance = std::fmod(a.patrolDistance + a.speed * dt, length * 2);
     bool returning = a.patrolDistance >= length;
     float t = (returning ? length*2 - a.patrolDistance : a.patrolDistance) / length;
@@ -257,8 +382,33 @@ Actor& Mayhem::add(ActorKind kind, float x, float z, float endX, float endZ, flo
         actor.height=actor.pedestrian==PedestrianStyle::Marshal?1.78f:1.70f;
         break;
     }
+    if(kind==ActorKind::Traffic && speed>0.f && std::hypot(endX-x,endZ-z)>.10f) {
+        const float length=std::hypot(endX-x,endZ-z),lane=1.3f;
+        const RoadPoint start{x+(endZ-z)*lane/length,z-(endX-x)*lane/length};
+        const RoadPoint end{start.x+endX-x,start.z+endZ-z};
+        const RoadPoint middle{(start.x+end.x)*.5f,(start.z+end.z)*.5f};
+        const std::array road{start,middle,end,start,middle};
+        actor.trafficPath=prepareTrafficPath(road,1,lane,speed);
+    }
     patrol(actor, 0.f);
-    return actors.emplace_back(actor);
+    return actors.emplace_back(std::move(actor));
+}
+
+Actor& Mayhem::addTraffic(std::span<const RoadPoint> road,size_t loopStart,float laneOffset,float speed) {
+    if(road.size()<3 || loopStart>=road.size()-1 || !(laneOffset>=0.f))
+        throw std::invalid_argument("Invalid traffic route");
+    const auto same=[](RoadPoint a,RoadPoint b) {return a.x==b.x && a.z==b.z;};
+    if(!same(road.back(),road[loopStart]) || std::adjacent_find(road.begin(),road.end(),same)!=road.end())
+        throw std::invalid_argument("Traffic route needs a continuous loop");
+    const auto start=road.front(),end=road[1];
+    const float cruise=std::max(speed,0.f);
+    auto path=prepareTrafficPath(road,loopStart,laneOffset,cruise);
+    auto& a=add(ActorKind::Traffic,start.x,start.z,end.x,end.z,0.f);
+    a.speed=cruise;
+    a.trafficPath=std::move(path);
+    driveTraffic(a,0.f);
+    a.previousX=a.x; a.previousZ=a.z;
+    return a;
 }
 
 float Mayhem::random() {
@@ -365,24 +515,33 @@ void Mayhem::announce(const char* label, int points) {
     noticeTime = 2.2f;
 }
 
-void Mayhem::crash(float x, float z, float severity, const char* label) {
-    score.chain = (chainTime > 0) ? std::min(score.chain + 1, 8) : 1;
-    chainTime = 3.f;
+void Mayhem::contactSound(ContactMaterial material,float x,float z,float severity) {
+    recentContacts[contactCount++ % recentContacts.size()]={material,x,z,severity};
+}
+
+void Mayhem::crash(float x, float z, float severity, const char* label,ContactMaterial material) {
+    contactSound(material,x,z,severity);
     ++score.crashes;
-    int points = (40 + int(severity * 7.f)) * score.chain;
-    score.crashPoints += points;
-    announce(label, points);
+    if(awardMayhemPoints) {
+        score.chain=(chainTime>0)?std::min(score.chain+1,8):1;
+        chainTime=3.f;
+        const int points=(40+int(severity*7.f))*score.chain;
+        score.crashPoints+=points;
+        announce(label,points);
+    }
     burst(EffectKind::Spark, x,z, 0,0, 12);
     burst(EffectKind::Shard, x,z, 0,0, 7);
 }
 
 void Mayhem::runover(Actor& target,float vx,float vz,float speed,GroundSampler ground) {
     target.active=false;
-    int bonus=20+int(std::min(40.f,speed)*2);
     ++score.kills;
-    score.killPoints+=100;
-    score.gorePoints+=bonus;
-    announce("RUNOVER",100+bonus);
+    if(awardMayhemPoints) {
+        const int bonus=20+int(std::min(40.f,speed)*2);
+        score.killPoints+=100;
+        score.gorePoints+=bonus;
+        announce("RUNOVER",100+bonus);
+    }
     burst(EffectKind::Splat,target.x,target.z,0,0,1);
     burst(EffectKind::Gore,target.x,target.z,vx,vz,14);
     float floor=floorAt(ground,target.x,target.z);
@@ -481,6 +640,7 @@ void Mayhem::terrainCrash(Car& car,float closing,float nx,float nz) {
 }
 
 void Mayhem::waterSplash(const Car& car,float depth,float impactSpeed) {
+    contactSound(ContactMaterial::Water,car.x,car.z,impactSpeed);
     const size_t count=std::clamp(int(7.f+impactSpeed*.6f),7,36);
     if (effects.size()+count>particleLimit) effects.erase(effects.begin(),effects.begin()+(effects.size()+count-particleLimit));
     const auto first=effects.size();
@@ -546,8 +706,10 @@ void Mayhem::burnout(const Car& car, float dt) {
         burnoutClock -= .5f;
         if (!burning) ++score.burnouts;
         burning = true;
-        score.burnoutPoints += 25;
-        announce("BURNOUT", 25);
+        if(awardMayhemPoints) {
+            score.burnoutPoints+=25;
+            announce("BURNOUT",25);
+        }
     }
 }
 
@@ -564,9 +726,11 @@ void Mayhem::resolveExplosions(Car& car,GroundSampler ground,std::span<const Wor
         ++score.explosions;
         if (!player) {
             ++score.trafficTotalled;
-            const int bonus=300*std::max(1,score.chain);
-            score.crashPoints+=bonus;
-            trafficBonus+=bonus;
+            if(awardMayhemPoints) {
+                const int bonus=300*std::max(1,score.chain);
+                score.crashPoints+=bonus;
+                trafficBonus+=bonus;
+            }
         } else {
             playerLost=true;
         }
@@ -578,7 +742,8 @@ void Mayhem::resolveExplosions(Car& car,GroundSampler ground,std::span<const Wor
             crash(a.x,a.z,8.f,"TAKEDOWN");
         }
         a.loose=a.wrecked=true;
-        detonate(a.damage,a.x,floorAt(ground,a.x,a.z)+.75f,a.z,false);
+        const auto pose=trafficGroundPose(a.x,a.z,a.yaw,ground);
+        detonate(a.damage,a.x,pose.y+.75f*std::cos(pose.pitch)*std::cos(pose.roll),a.z,false);
     };
     detonate(car.damage,car.x,car.y+.75f,car.z,true);
     for (Actor& a:actors)
@@ -604,12 +769,17 @@ void Mayhem::resolveExplosions(Car& car,GroundSampler ground,std::span<const Wor
         for (Actor& a:actors) {
             if (!a.active || a.damage.totalled ||
                 (a.kind!=ActorKind::Traffic && a.kind!=ActorKind::Breakable && a.kind!=ActorKind::Obstacle)) continue;
-            const float kick=impulse(body(a),floorAt(ground,a.x,a.z)+a.height*.5f);
+            float centerY=a.height*.5f;
+            if(a.kind==ActorKind::Traffic) {
+                const auto pose=trafficGroundPose(a.x,a.z,a.yaw,ground);
+                centerY=pose.y+centerY*std::cos(pose.pitch)*std::cos(pose.roll);
+            } else centerY+=floorAt(ground,a.x,a.z);
+            const float kick=impulse(body(a),centerY);
             if (kick<=0) continue;
             a.loose=true;
             if (a.kind==ActorKind::Breakable && kick>=2.4f) {
                 a.active=false;
-                crash(a.x,a.z,kick,"BLAST SMASH");
+                crash(a.x,a.z,kick,"BLAST SMASH",a.courseProp==CourseProp::Cone?ContactMaterial::Plastic:ContactMaterial::Wood);
             } else if (kick>=6.f && !a.wrecked) {
                 a.wrecked=true;
                 if (a.kind==ActorKind::Traffic) ++score.takedowns;
@@ -690,7 +860,6 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
         if (!h.hit()) return;
         const V2 n{h.nx,h.nz};
         const V2 contactCenter=mover.center(h.fraction),targetCenter=receiver.center(h.fraction);
-        const float base=floorAt(ground,targetCenter.x,targetCenter.z);
         if (direct) {
             // The car origin is at tire contact height. Include pitch and roll at
             // the bumper or sill that reaches the other actor first.
@@ -699,7 +868,16 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
             float localX=std::clamp(dot(displacement,mover.right),-carWidth,carWidth);
             float underside=car.y-(1.f-h.fraction)*car.verticalSpeed*dt
                 + std::sin(car.pitch)*localZ + std::sin(car.roll)*localX;
-            if (underside>base+target.height || underside+1.5f<base) return;
+            float base=0.f,targetHeight=target.height;
+            if(target.kind==ActorKind::Traffic) {
+                const auto pose=trafficGroundPose(targetCenter.x,targetCenter.z,target.yaw,ground);
+                const float along=std::clamp(-dot(displacement,receiver.front),-receiver.hl,receiver.hl);
+                const float across=std::clamp(-dot(displacement,receiver.right),-receiver.hw,receiver.hw);
+                const float cosPitch=std::cos(pose.pitch);
+                base=pose.y+std::sin(pose.pitch)*along+cosPitch*std::sin(pose.roll)*across;
+                targetHeight*=cosPitch*std::cos(pose.roll);
+            } else base=floorAt(ground,targetCenter.x,targetCenter.z);
+            if (underside>base+targetHeight || underside+1.5f<base) return;
         }
         float closing=-dot(V2{mover.vx-target.vx,mover.vz-target.vz},n);
         if (target.kind==ActorKind::Pedestrian) {
@@ -711,6 +889,27 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
             if (direct && -dot(n,mover.front)>.68f && ahead>0 && ahead<carLength+.6f
                 && std::abs(across)<1.07f && dot(V2{mover.vx,mover.vz},mover.front)>5.f)
                 splashGlass(across);
+            return;
+        }
+
+        if(target.courseProp!=CourseProp::None) {
+            const float impact=collide(mover,receiver,h,dt);
+            if(target.courseProp==CourseProp::Barrier) {
+                if(direct && impact>=4.f && wallCooldown<=0.f) {
+                    ++score.wallCrashes;
+                    boundaryPenalty+=2;
+                    crash(target.x,target.z,impact,"BARRIER HIT");
+                    wallCooldown=.7f;
+                }
+            } else if(impact>=1.6f) {
+                target.active=false;
+                if(direct) ++boundaryPenalty;
+                contactSound(target.courseProp==CourseProp::Cone?ContactMaterial::Plastic:ContactMaterial::Wood,
+                             target.x,target.z,impact);
+                burst(EffectKind::Shard,target.x,target.z,mover.vx,mover.vz,4);
+            } else if(impact>=.35f) {
+                target.loose=true;
+            }
             return;
         }
 
@@ -745,7 +944,7 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
         target.loose=true;
         if (target.kind==ActorKind::Breakable && severity>=2.4f) {
             target.active=false;
-            crash(target.x,target.z,severity,direct?"SMASH":"CHAIN SMASH");
+            crash(target.x,target.z,severity,direct?"SMASH":"CHAIN SMASH",ContactMaterial::Wood);
         } else if (severity>=6.f && !target.wrecked) {
             target.wrecked=true;
             if (target.kind==ActorKind::Traffic) ++score.takedowns;

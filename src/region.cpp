@@ -1,4 +1,5 @@
 #include "region.hpp"
+#include "radio_region.hpp"
 #include "materials.hpp"
 #include "arms.hpp"
 #include "region_props.hpp"
@@ -21,10 +22,15 @@ using iron::WorldMesh;
 using paving::Polygon;
 using P=paving::Point;
 struct RawPoint {int x,z;};
-struct RawRoad {unsigned offset,count; int halfCm,gravel; std::uint64_t osmWay;};
-struct RawEvent {const char* name; bool circuit;unsigned offset,count;};
+struct RawRoad {unsigned offset,count; int halfCm,gravel; std::uint64_t osmWay;bool levelDeck{};};
+struct RawEvent {const char* name; RegionEvent kind;unsigned offset,count,trimStart,trimFinish;};
+struct RawVenue {const char* name; WorldBox bounds; RadioRegion station;};
+struct RawScoreSite {const char* name; unsigned road,segment;};
 struct RawPlace {const char* name;RawPoint point;unsigned road,segment;};
 struct RawBuilding {RawPoint point;int width,depth,height,style;};
+struct RawSeaGrid {int left,top,width,rows,offset;};
+struct RawWaterFace {RawPoint a,b,c;};
+struct RawWaterEdge {RawPoint a,b;};
 struct RawStream {unsigned offset,count;int widthDm;};
 #include "region_data.inc"
 
@@ -50,10 +56,29 @@ float srtm(float x,float z) {
     const auto* row=dem+iz*width+ix;
     return .25f*lerp(lerp(row[0],row[1],gx-ix),lerp(row[width],row[width+1],gx-ix),gz-iz);
 }
+bool hasVenueCover(float x,float z) {
+    return std::any_of(std::begin(raceCoverAreas),std::end(raceCoverAreas),[&](const WorldBox& b) {
+        return x>=b.minX && x<b.maxX && z>=b.minZ && z<b.maxZ;
+    });
+}
 bool woods(float x,float z){
     if(x<demLeft||z<demBottom||x>=demRight||z>=demTop)return false;
     int bit=(int(z-demBottom)/32)*((demRight-demLeft)/32)+int(x-demLeft)/32;
     return (woodland[bit/8]&(1<<(bit%8)))!=0;
+}
+float seaCover(float x,float z) {
+    for(const auto& g:raceSeaGrids) {
+        const float u=(x-g.left)/16.f-.5f,v=(g.top-z)/16.f-.5f;
+        if(u<0.f || v<0.f || u>=g.width-1 || v>=g.rows-1)continue;
+        const int col=int(u),row=int(v);
+        auto wet=[&](int i,int j){
+            const int bit=j*g.width+i;
+            return float((raceSeaBits[g.offset+bit/8]>>(bit%8))&1);
+        };
+        return lerp(lerp(wet(col,row),wet(col+1,row),u-col),
+                    lerp(wet(col,row+1),wet(col+1,row+1),u-col),v-row);
+    }
+    return 0.f;
 }
 float vertexHeight(float x,float z) {
     const float h=srtm(x,z)-srtm(336.7f,140.f)+8.f;
@@ -140,11 +165,11 @@ struct RoadGrades {
             if(inserted){nodes.push_back({p,relief().height(p.x,p.z)});links.emplace_back();}
             return it->second;
         };
-        auto add=[&](const std::vector<RoadPoint>& line,float w,bool gravel){
+        auto add=[&](const std::vector<RoadPoint>& line,float w,bool gravel,bool level=false){
             auto samples=gradeSamples(roundedRoad(line));unsigned a=node(samples[0]);
             for(size_t j=1;j<samples.size();++j){
                 unsigned b=node(samples[j]);auto p=nodes[a].p,q=nodes[b].p;
-                float rise=distance(p,q)*(gravel?.205f:.125f);
+                float rise=level?0.f:distance(p,q)*(gravel?.205f:.125f);
                 links[a].push_back({b,rise});links[b].push_back({a,rise});
                 unsigned seg=unsigned(segments.size());segments.push_back({a,b,w});
                 float margin=w+9.f;
@@ -156,7 +181,7 @@ struct RoadGrades {
         };
         for(auto raw:mapRoads){
             std::vector<RoadPoint> line;for(unsigned i=0;i<raw.count;++i)line.push_back(decode(mapPoints[raw.offset+i]));
-            add(line,roadWidth(raw),raw.gravel);
+            add(line,roadWidth(raw),raw.gravel,raw.levelDeck);
         }
         add({{252,140},{278,140},{302,149},decode(connectorEnd)},5.5f,false);
         // A hairpin or two parallel village lanes can lie only a few metres
@@ -385,18 +410,24 @@ const Hydrology& hydro(){static const Hydrology h;return h;}
 float landOrWater(float x,float z){
     float cover=0,y=grades().height(x,z,&cover);
     if(cover>=.9999f||std::max(std::abs(x),std::abs(z))<=oldEdge)return y;
+    const float sea=seaCover(x,z);
+    if(sea>0.f){
+        static const float seaLevel=8.f-srtm(336.7f,140.f);
+        return lerp(y,seaLevel,sea*(1-cover));
+    }
     auto h=hydro().sample(x,z);
     return lerp(y,h.surface,h.bank*(1-cover));
 }
 bool detailed(float l,float b,float r,float t){return grades().affects(l,b,r,t)||hydro().affects(l,b,r,t);}
 
-enum class Layer { Paint,Asphalt,Rut,Gravel,Shoulder,Water,Shore };
+enum class Layer { Paint,Asphalt,Rut,Gravel,Shoulder,Water,Shore,StandingWater };
 struct Patch {Polygon points;paving::Bounds bounds;Layer kind;RoadPoint axis,origin;float station;};
 struct Prop {float x,z,yaw;bool tent;};
 struct Tree {float x,z,height,radius;};
 struct BankFeature {float x,z,r,spin;bool reeds;};
 struct BridgeEdge {RoadPoint a,b;bool timber;};
-struct Chunk {std::vector<BankFeature> bank;std::vector<BridgeEdge> bridgeEdges;std::vector<Tree> trees;std::vector<size_t> patches;std::vector<RegionBuilding> buildings;std::vector<WorldBox> colliders;std::vector<Prop> props;};
+struct ShoreEdge {RoadPoint a,b;};
+struct Chunk {bool standingWater{};std::vector<ShoreEdge> shoreEdges;std::vector<BankFeature> bank;std::vector<BridgeEdge> bridgeEdges;std::vector<Tree> trees;std::vector<size_t> patches;std::vector<RegionBuilding> buildings;std::vector<WorldBox> colliders;std::vector<Prop> props;};
 
 template<class F> void visitChunks(float xmin,float zmin,float xmax,float zmax,F f) {
     for(int z=chunkAt(zmin);z<=chunkAt(zmax);++z)for(int x=chunkAt(xmin);x<=chunkAt(xmax);++x)f(x,z);
@@ -412,6 +443,7 @@ P offset(RoadPoint a,float nx,float nz,float w){return {a.x+nx*w,a.z+nz*w};}
 struct Region {
     std::vector<Road> roads;
     std::vector<RegionRoute> routes;
+    std::vector<RegionScoreSite> scoreSites;
     std::vector<RegionGarage> garages{{"Cinder Vale Foundry",{-3,-11,0}}};
     std::vector<RegionSettlement> settlements;
     std::vector<Patch> patches;
@@ -544,18 +576,39 @@ struct Region {
             return;
         }
     }
+    static void trimCourseStart(std::vector<RoadPoint>& path,float metres) {
+        if (metres<=0) return;
+        size_t next=1;
+        float length=distance(path[0],path[1]);
+        while (metres>=length) {
+            metres-=length;
+            ++next;
+            length=distance(path[next-1],path[next]);
+        }
+        const float fraction=metres/length;
+        auto& start=path[next-1];
+        const auto end=path[next];
+        start={lerp(start.x,end.x,fraction),lerp(start.z,end.z,fraction)};
+        path.erase(path.begin(),path.begin()+next-1);
+    }
     void events() {
         for(auto r:mapEvents){
-            RegionRoute out{r.name,r.circuit,{},{},{},0};
+            RegionRoute out{r.name,r.kind,{},{},{},0};
             for(unsigned k=0;k<r.count;++k){
                 int edge=eventLinks[r.offset+k];auto& ps=roads[size_t(std::abs(edge)-1)].points;
                 for(size_t j=out.path.empty()?0:1;j<ps.size();++j)out.path.push_back(ps[edge<0?ps.size()-1-j:j]);
+            }
+            trimCourseStart(out.path,float(r.trimStart));
+            if (r.trimFinish) {
+                std::reverse(out.path.begin(),out.path.end());
+                trimCourseStart(out.path,float(r.trimFinish));
+                std::reverse(out.path.begin(),out.path.end());
             }
             out.start={out.path[0].x,out.path[0].z,heading(out.path[0],out.path[1])};
             float next=155;
             for(size_t i=1;i<out.path.size();++i){
                 auto a=out.path[i-1],b=out.path[i];float len=distance(a,b);
-                while(next<out.length+len){
+                while(r.kind!=RegionEvent::Drag && next<out.length+len){
                     float f=(next-out.length)/len;
                     if(f>=0)out.gates.push_back({lerp(a.x,b.x,f),lerp(a.z,b.z,f),heading(a,b)});
                     next+=155;
@@ -566,6 +619,17 @@ struct Region {
             if(!out.gates.empty()&&std::hypot(b.x-out.gates.back().x,b.z-out.gates.back().z)<45)out.gates.pop_back();
             out.gates.push_back({b.x,b.z,heading(out.path[out.path.size()-2],b)});
             roadside(out.start,false);routes.push_back(std::move(out));
+        }
+        const auto& ramp=stuntRamp();
+        const float stage=ramp.z-57.f,finish=ramp.z+ramp.length+58.f;
+        routes.push_back({"Foundry Ramp Trial",RegionEvent::Stunt,{ramp.x,stage,0},{{ramp.x,finish,0}},
+            {{ramp.x,stage},{ramp.x,finish}},finish-stage});
+        for (auto raw:mapScoreSites) {
+            const auto& road=roads[raw.road];
+            const auto a=road.points[raw.segment],b=road.points[raw.segment+1];
+            Gate start{(a.x+b.x)*.5f,(a.z+b.z)*.5f,heading(a,b)};
+            scoreSites.push_back({raw.name,start});
+            roadside(start,false);
         }
     }
     void riverMargins(){
@@ -611,7 +675,9 @@ struct Region {
             for (int n=0;n<perSide*perSide;++n) {
                 float px=x+(n%perSide+random())*(256.f/perSide),pz=z+(n/perSide+random())*(256.f/perSide);
                 if (std::abs(px)<oldEdge+12 && std::abs(pz)<oldEdge+12) continue;
-                float coverage=woods(px,pz)?.90f:.019f;
+                const bool mapped=hasVenueCover(px,pz);
+                float coverage=woods(px,pz)?.90f:(mapped?0.f:.019f);
+                if(mapped && coverage==0.f) continue;
                 if (group!=trackEdges.end() && coverage<.1f) {
                     const float band=42.f+22.f*std::sin(px*.018f+pz*.011f);
                     for (auto [a,b]:group->second) {
@@ -633,7 +699,8 @@ struct Region {
         for(auto raw:mapRoads){
             Road r{{},raw.gravel?Surface::Gravel:Surface::Asphalt,roadWidth(raw)};
             for(unsigned j=0;j<raw.count;++j)r.points.push_back(decode(mapPoints[raw.offset+j]));
-            if(std::binary_search(std::begin(bridgeWays),std::end(bridgeWays),raw.osmWay))bridge(r);
+            if(std::binary_search(std::begin(bridgeWays),std::end(bridgeWays),raw.osmWay) ||
+               std::binary_search(std::begin(mappedDeckRoads),std::end(mappedDeckRoads),roads.size()))bridge(r);
             addRoad(std::move(r));
         }
         addRoad({{{252,140},{278,140},{302,149},decode(connectorEnd)},Surface::Asphalt,5.5f});
@@ -644,6 +711,21 @@ struct Region {
                 float w=width*channelScale(p);
                 disc(p,w+.5f,Layer::Shore);disc(p,w,Layer::Water);
             }
+        }
+        for(const auto& face:raceWaterFaces) {
+            Polygon tri;
+            for(auto raw:{face.a,face.b,face.c}) {
+                const auto p=decode(raw);
+                tri.push_back({p.x,p.z});
+            }
+            const auto b=paving::bounds(tri);
+            patch(std::move(tri),Layer::StandingWater);
+            visitChunks(b.left,b.bottom,b.right,b.top,[&](int cx,int cz){chunks[{cx,cz}].standingWater=true;});
+        }
+        for(const auto& edge:raceShoreEdges) {
+            const auto a=decode(edge.a),b=decode(edge.b);
+            visitChunks(std::min(a.x,b.x)-16,std::min(a.z,b.z)-16,std::max(a.x,b.x)+16,std::max(a.z,b.z)+16,
+                [&](int cx,int cz){chunks[{cx,cz}].shoreEdges.push_back({a,b});});
         }
         for(auto& [key,chunk]:chunks)std::stable_sort(chunk.patches.begin(),chunk.patches.end(),
             [&](size_t a,size_t b){return patches[a].kind<patches[b].kind;});
@@ -671,8 +753,26 @@ struct Region {
     }
 };
 const Region& region(){static const Region data;return data;}
+const RawVenue* venueAt(RoadPoint p){
+    for(const auto& venue:stageVenues){
+        const auto& b=venue.bounds;
+        if(p.x>=b.minX && p.x<=b.maxX && p.z>=b.minZ && p.z<=b.maxZ)return &venue;
+    }
+    return nullptr;
 }
+}
+const char* rallyVenueAt(RoadPoint p){
+    const auto* venue=venueAt(p);
+    return venue?venue->name:nullptr;
+}
+RadioRegion radioRegionAt(float x,float z){
+    if(std::abs(x)<oldEdge && std::abs(z)<oldEdge)return RadioRegion::CinderVale;
+    const auto* venue=venueAt({x,z});
+    return venue?venue->station:RadioRegion::Dyfi;
+}
+size_t starterRallyRoute(){return starterRallyIndex;}
 const std::vector<RegionRoute>& regionRoutes(){return region().routes;}
+const std::vector<RegionScoreSite>& regionScoreSites(){return region().scoreSites;}
 const std::vector<RegionGarage>& regionGarages(){return region().garages;}
 const std::vector<RegionSettlement>& regionSettlements(){return region().settlements;}
 const std::vector<Road>& regionRoads(){return region().roads;}
@@ -683,12 +783,24 @@ Surface regionSurface(float x,float z){return region().surface(x,z);}
 float regionLandscapeHeight(float x,float z){return landOrWater(x,z);}
 RegionWater regionWater(float x,float z){
     if(std::max(std::abs(x),std::abs(z))<=oldEdge||x<demLeft||z<demBottom||x>=demRight||z>=demTop)return {};
-    auto h=hydro().sample(x,z);if(h.depth<=0)return {};
+    const auto h=hydro().sample(x,z);
+    if(h.depth<=0 && !hasVenueCover(x,z))return {};
     const auto& d=region();
-    for(auto id:d.chunk(chunkAt(x),chunkAt(z)).patches){
+    const auto& chunk=d.chunk(chunkAt(x),chunkAt(z));
+    if(h.depth<=0 && !chunk.standingWater)return {};
+    for(auto id:chunk.patches){
         const auto& patch=d.patches[id];
         if(!in(patch,x,z))continue;
         if(patch.kind<=Layer::Shoulder)return {};
+        if(patch.kind==Layer::StandingWater) {
+            float distanceToShore=16.f;
+            for(auto edge:chunk.shoreEdges) {
+                const float dx=edge.b.x-edge.a.x,dz=edge.b.z-edge.a.z;
+                const float t=std::clamp(((x-edge.a.x)*dx+(z-edge.a.z)*dz)/std::max(.001f,dx*dx+dz*dz),0.f,1.f);
+                distanceToShore=std::min(distanceToShore,std::hypot(x-edge.a.x-t*dx,z-edge.a.z-t*dz));
+            }
+            return {distanceToShore*.15f,regionHeight(x,z),0,0};
+        }
         if(patch.kind==Layer::Water)return {h.depth,regionHeight(x,z),h.flowX,h.flowZ};
     }
     return {};
@@ -702,6 +814,7 @@ Finish finish(Layer layer){
     case Layer::Rut: return {Material::Gravel,rgb(0xc5c3b3),1.1f};
     case Layer::Gravel: return {Material::Gravel,rgb(0xdad7c3),1.15f};
     case Layer::Shoulder: return {Material::Verge,rgb(0xcdbfa4),1.1f};
+    case Layer::StandingWater:
     case Layer::Water: return {Material::Water,rgb(0xe4f0e9),5.2f};
     case Layer::Shore: return {Material::Shingle,rgb(0xaaa79a),1.05f};
     }
@@ -728,9 +841,18 @@ void groundPolygon(WorldMesh& m,const PlanePair& plane,const Polygon& polygon,Fi
     if(polygon.size()<3)return;
     const auto vertex=[&](P v){
         float x=float(v.x),z=float(v.z),y=plane.height(x,z);
-        float shade=grass?(woods(x,z)?.78f:.94f)+.10f*std::sin(x*.004f+z*.007f)+.055f*std::cos(z*.011f):1.f;
         float u=x/f.span,vv=z/f.span;
         Vec3 tint=f.tint;
+        if(grass) {
+            // These broad grass and heather colors interpolate on the existing
+            // road/terrain sheet without a second layer over the mesh.
+            const float drift=.50f+.24f*std::sin(x*.008f+z*.012f)+.25f*std::cos(z*.014f-x*.007f);
+            const bool wooded=woods(x,z);
+            const Vec3 lo=rgb(wooded?0x72875f:0x879a68),hi=rgb(wooded?0xa4a079:0xbbaf76);
+            tint=lo+(hi-lo)*drift;
+            u=(x*.96f+z*.28f)/f.span;
+            vv=(z*.96f-x*.28f)/f.span;
+        }
         if(patch&&(patch->axis.x!=0||patch->axis.z!=0)){
             float dx=x-patch->origin.x,dz=z-patch->origin.z;
             u=(dx*patch->axis.z-dz*patch->axis.x)/f.span;
@@ -738,13 +860,13 @@ void groundPolygon(WorldMesh& m,const PlanePair& plane,const Polygon& polygon,Fi
         }
         if(f.tile==Material::Water){
             auto water=hydro().sample(x,z);
-            float deep=std::min(1.f,water.depth/2.f);
+            float deep=patch && patch->kind==Layer::StandingWater ? 1.f : std::min(1.f,water.depth/2.f);
             tint=(rgb(0x7d9282)*(1-deep)+rgb(0x497678)*deep)*
                  (.97f+.025f*std::sin(x*.14f+z*.29f)+.02f*std::cos(z*.16f-x*.071f));
             // An unbroken world-space field crosses adjacent river segments.
             u=(x*.93f+z*.37f)/4.3f;vv=(-x*.37f+z*.93f)/3.7f;
         }
-        return iron::WorldVertex{{x,y,z},tint*shade,u,vv,3,float(f.tile)};
+        return iron::WorldVertex{{x,y,z},tint,u,vv,3,float(f.tile)};
     };
     auto a=vertex(polygon[0]),b=vertex(polygon[1]);
     for(size_t k=2;k<polygon.size();++k){
@@ -849,52 +971,11 @@ void bridgeParapet(WorldMesh& m,const BridgeEdge& edge){
     }
 }
 void treeMesh(WorldMesh& m,const Tree& tree){
-    float x=tree.x,z=tree.z,h=tree.height,y=regionHeight(x,z)-.23f;
-    const float spin=std::fmod(x*.27f+z*.54f,6.2831853f);
+    const float x=tree.x,z=tree.z;
+    const float spin=std::fmod(x*.27f+z*.54f,2*iron::pi);
     const float seed=.5f+.5f*std::sin(x*3.3f+z*1.94f);
-    const bool deciduous=seed>(woods(x,z)?.85f:.38f);
-    auto point=[&](float angle,float radius,float dy){
-        return Vec3{x+radius*std::sin(angle),y+dy,z+radius*std::cos(angle)};
-    };
-    float clearTrunk=deciduous?.60f:.34f;
-    for(int i=0;i<5;++i){
-        float a=spin+i*1.256637f,b=a+1.256637f;
-        quad(m,point(a,.27f,0),point(b,.27f,0),point(b,.16f,h*clearTrunk),point(a,.16f,h*clearTrunk),
-             Material::Bark,rgb(deciduous?0x9d8f78:0x867b65),1.2f);
-    }
-    if(!deciduous){
-        // Alternate projecting boughs and recessed gaps around each whorl.
-        // Successive tiers face different directions and have drooping tips.
-        for(int level=0;level<3;++level){
-            float base=.19f+.19f*level,tip=.66f+.17f*level;
-            auto rim=[&](int i){
-                float a=spin+i*.785398f+level*.59f;
-                float branch=(i%2?.63f:1.f)*(.92f+.1f*std::sin(a*3+spin));
-                return point(a,tree.radius*branch*(1.f-.19f*level),h*(base+(i%2?.068f:0.f)));
-            };
-            for(int i=0;i<8;++i){
-                auto tint=rgb(level==0?0x456754:level==1?0x53785c:0x63805c)*(.90f+.14f*seed);
-                face(m,rim(i),rim(i+1),point(spin+.3f,h*.018f,h*tip),Material::Needles,tint,1.05f);
-            }
-        }
-        return;
-    }
-    // Rounded rowan/oak crowns use an irregular lower skirt and a narrower
-    // sunlit shoulder. A lateral crown shift breaks the plantation silhouette.
-    float broad=tree.radius*1.18f;
-    auto crown=[&](int i,bool upper){
-        float a=spin+i*1.047198f+(upper?.23f:0.f);
-        float r=broad*(upper?.74f:1.f)*(.88f+.13f*std::cos(3*a+spin));
-        auto p=point(a,r,h*((upper?.85f:.55f)+.05f*std::sin(3*a+spin)));
-        p.x+=.12f*broad*std::sin(spin);return p;
-    };
-    auto dark=rgb(seed>.87f?0x777e47:0x657947),light=rgb(seed>.87f?0xadb06a:0x91a05d);
-    for(int i=0;i<6;++i){
-        auto a=crown(i,false),b=crown(i+1,false),A=crown(i,true),B=crown(i+1,true);
-        face(m,point(spin,0,h*.38f),b,a,Material::Leaves,dark*.81f,1.15f);
-        quad(m,a,b,B,A,Material::Leaves,dark*(.91f+.08f*std::cos(i+spin)),1.15f);
-        face(m,A,B,point(spin,broad*.18f,h),Material::Leaves,light,1.15f);
-    }
+    const bool broadleaf=seed>(woods(x,z)?.80f:.44f);
+    appendTree(m,{x,regionHeight(x,z)-.23f,z},tree.height,tree.radius,spin,seed,broadleaf);
 }
 }
 float regionHeight(float x,float z){

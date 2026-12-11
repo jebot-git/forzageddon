@@ -50,13 +50,15 @@ void finish(Game& game) {
 }
 
 void verifyTrafficTotalLoss() {
-    Game g; g.start(Mode::Circuit);
-    // From the stock grid, ease left into the oncoming lane and hold boost.
+    Game g;
+    g.car.z=10.f;
+    g.car.y=driveHeight(g.car.x,g.car.z);
+    // On Foundry Boulevard, ease left into the oncoming lane and hold boost.
     // Traffic, car mass, damage, gear selection and velocities all arise in play.
     const auto incoming=std::find_if(g.mayhem.actors.begin(),g.mayhem.actors.end(),[](const Actor& a) {
         return a.kind==ActorKind::Traffic && std::abs(a.x)<5.f && a.vz< -5.f;
     });
-    require(incoming!=g.mayhem.actors.end(),"Oncoming boulevard traffic is moving at the circuit start");
+    require(incoming!=g.mayhem.actors.end(),"Oncoming boulevard traffic is moving");
     bool headOn=false;
     for (int i=0;i<600 && !incoming->damage.totalled;++i) {
         const float vz=g.car.vz,trafficVz=incoming->vz;
@@ -68,7 +70,7 @@ void verifyTrafficTotalLoss() {
     }
     require(headOn && g.mayhem.score.trafficTotalled==1 && g.mayhem.score.takedowns==1 &&
             g.mayhem.score.explosions==1 && !g.car.damage.totalled && g.career.points==g.mayhem.score.total(),
-            "Stock circuit start totals oncoming moving traffic at an attainable speed and credits it once");
+            "Boulevard driving totals oncoming traffic at an attainable speed and credits it once");
 }
 
 void verifyTotalledRecovery() {
@@ -206,13 +208,27 @@ void verifyRegionalGameplay() {
     Game g;
     const auto& sites=raceSites();
     const auto& routes=regionRoutes();
-    require(sites.size()==3+routes.size(),"Legacy courses and every regional course appear in the event catalogue");
+    require(sites.size()==2+routes.size()+regionScoreSites().size(),
+            "Legacy and regional courses and score trials appear in the event catalogue");
+    std::array<int,size_t(Mode::Count)> counts{};
+    for (size_t i=0;i<sites.size();++i) {
+        ++counts[size_t(sites[i].mode)];
+        for (size_t j=0;j<i;++j)
+            if(std::hypot(sites[i].start.x-sites[j].start.x,sites[i].start.z-sites[j].start.z)<100.f) {
+                std::cerr<<sites[i].name<<" crowds "<<sites[j].name<<'\n';
+                require(false,"Event grids must be at least 100 metres apart");
+            }
+    }
+    require(counts==std::array{0,7,7,7,1,1,1},"Balanced circuits, rallies and score attacks plus three timed challenges");
     int circuitCount=0,rallyCount=0;
     for (size_t id=2;id<sites.size();++id) {
         const auto& site=sites[id];
-        if (site.mode==Mode::Junction) continue;
+        if (site.mode==Mode::Junction || site.mode==Mode::Stunt) continue;
         const auto& authored=routes.at(site.regionIndex);
         g.start(site.mode,site.routeIndex);
+        if (g.racing()) require(std::none_of(g.mayhem.actors.begin(),g.mayhem.actors.end(),
+            [](const Actor& a){return a.kind==ActorKind::Traffic || (a.kind==ActorKind::Pedestrian && a.courseIndex<0);}),
+            "Closed timed courses admit only course spectators and officials");
         require(g.activeRaceSite()==int(id) && g.routeIndex()==site.routeIndex && &g.gates()==&authored.gates &&
                 near(g.car.x,site.start.x) && near(g.car.z,site.start.z) && near(g.car.y,driveHeight(g.car.x,g.car.z)),
                 "Selected event starts on its physical grid and uses its own gate sequence");
@@ -222,6 +238,12 @@ void verifyRegionalGameplay() {
             require(surfaceAt(gate.x,gate.z)!=Surface::Grass,"Regional course gates lie on mapped roads");
         cross(g,g.gates().front(),-1);
         require(g.checkpoint==0,"A reversed regional start gate grants no credit");
+        if(site.mode==Mode::Drag) {
+            require(g.gates().size()==1,"A drag sprint uses one finish line");
+            finish(g);
+            require(g.best()>0 && !g.resultScore,"A drag sprint records a time");
+            continue;
+        }
         cross(g,*g.target());
         const auto reached=g.gates().front();
         const auto before=g.elapsed;
@@ -237,7 +259,8 @@ void verifyRegionalGameplay() {
         require(g.eventPanelOpen() && g.handleEventPanel(true,false) && g.mode==Mode::Roam &&
                 g.car.x==finishPose.x && g.car.z==finishPose.z && g.career.points==points,
                 "The finish card banks the result once and returns the driver to the finish location");
-        site.mode==Mode::Circuit?++circuitCount:++rallyCount;
+        if(site.mode==Mode::Circuit) ++circuitCount;
+        if(site.mode==Mode::Rally) ++rallyCount;
         g.start(site.mode);
         GhostSample ghost;
         require(g.activeRaceSite()==int(id) && near(g.best(),best) && g.ghostAt(0,ghost) &&
@@ -249,7 +272,23 @@ void verifyRegionalGameplay() {
     g.start(Mode::Circuit,0);
     require(!g.best(),"Regional circuit times stay out of the Foundry record book");
     g.start(Mode::Rally,0);
-    require(!g.best(),"Regional rally times stay out of the Switchback record book");
+    require(!g.best(),"Regional rally times stay out of the starter rally record book");
+
+    for (const auto& site:sites) {
+        if (site.mode!=Mode::Junction) continue;
+        g.start(site.mode,site.routeIndex);
+        require(!g.best() && near(g.car.x,site.start.x) && near(g.car.z,site.start.z)
+                && std::string(g.eventName())==site.name,"Each score trial has its own identity and blank record");
+        for (int step=0;step<200;++step) g.step({.throttle=1.f,.handbrake=true},tick);
+        require(g.mayhem.score.burnoutPoints>0,"A score grid supports a physical burnout");
+        g.elapsed=Game::junctionDuration-tick*.5f;
+        g.step({},tick);
+        const auto best=g.best();
+        require(g.finished && best>0 && near(best,float(g.resultScore)),"Each score trial banks a result");
+        g.start(Mode::Junction);
+        require(g.routeIndex()==site.routeIndex && near(g.best(),best) && !g.resultScore,
+                "Score trial repeat retains its own record");
+    }
 
     // Stop at each start and choose the on-site event with no menu or teleport.
     for (size_t i=0;i<sites.size();++i) {
@@ -265,6 +304,16 @@ void verifyRegionalGameplay() {
                 "Dismissing an event card stays in free drive");
         require(g.interact()==SiteAction::Preview && g.interact()==SiteAction::Race && g.activeRaceSite()==int(i),
                 "A parked driver can start the named race from its physical marker");
+        auto traffic=[](const Actor& a){return a.kind==ActorKind::Traffic;};
+        if (g.racing()) {
+            require(std::none_of(g.mayhem.actors.begin(),g.mayhem.actors.end(),traffic),"No civilian cars at a timed grid");
+            g.requestLeave(); g.handleEventPanel(true,false);
+            require(std::any_of(g.mayhem.actors.begin(),g.mayhem.actors.end(),traffic),"Public traffic returns after a closed course");
+            for (const auto& a:g.mayhem.actors)
+                if(traffic(a)) require(std::hypot(a.x-g.car.x,a.z-g.car.z)>35.f,"Reopening road cannot spawn a car on the player");
+        } else {
+            require(std::any_of(g.mayhem.actors.begin(),g.mayhem.actors.end(),traffic),"Burnout events retain traffic");
+        }
     }
     const auto& garages=regionGarages();
     require(garages.size()>=2,"Region contains multiple functional service points");
@@ -292,7 +341,9 @@ void verifyRegionalGameplay() {
             g.nearbyGarage()==int(garages.size())-1,
             "Map travel starts free drive parked at the chosen service point and keeps the career");
     g.start(Mode::Roam);
+    g.mapSelection=-1;
     for (size_t i=0;i<sites.size();++i) {
+        if (!g.eventDiscovered(int(i))) continue;
         g.nextEvent();
         require(g.mapSelection==int(i) && g.mode==Mode::Roam && g.car.x==remote.x && g.car.z==remote.z,
                 "Cycling destinations in free drive sets the pin without moving the car");
@@ -307,6 +358,77 @@ void verifyRegionalGameplay() {
     g.requestLeave();
     require(g.handleEventPanel(true,false) && g.mode==Mode::Roam && g.car.x==parked,"Leaving an event resumes on site");
 
+}
+
+void verifyStraightChallenges() {
+    Game g;
+    for (Mode mode:{Mode::Drag,Mode::Stunt}) {
+        g.start(mode);
+        require(g.gates().size()==1,"A straight challenge has one finish line");
+        if(mode==Mode::Stunt) {
+            cross(g,g.gates().back());
+            require(!g.finished && !g.checkpoint && !g.best(),"Stunt finish requires a qualified jump");
+            g.start(mode);
+        }
+        for(int i=0;i<120*15 && !g.finished && !g.car.damage.totalled;++i)
+            g.step({.throttle=1.f,.boost=true},tick);
+        require(g.finished && g.checkpoint==1 && g.best()>0 && !g.resultScore,
+                "A stock car completes the straight challenge with steering centered and throttle applied");
+        if(mode==Mode::Stunt)
+            require(g.jumpDistance>=Game::stuntJumpDistance && !g.car.airborne,
+                    "The stunt timer finishes after a qualifying landing");
+    }
+}
+
+void verifyTimedCourseFurniture() {
+    Game g;
+    g.start(Mode::Circuit);
+    std::set<int> visited;
+    int struck=-1;
+    for(const auto& actor:g.mayhem.actors) {
+        if(actor.courseIndex<0) continue;
+        visited.insert(actor.courseIndex);
+        if(actor.courseProp==CourseProp::Cone && struck<0) struck=actor.courseIndex;
+    }
+    require(!visited.empty() && struck>=0 && !g.mayhem.awardMayhemPoints,
+            "The active timed course has roadside furniture near the player");
+    const auto actorFor=[&](int index) {
+        return std::find_if(g.mayhem.actors.begin(),g.mayhem.actors.end(),
+                            [&](const Actor& actor) { return actor.courseIndex==index; });
+    };
+    const auto position=[&](float x,float z) {
+        g.car={};
+        g.car.x=x; g.car.z=z; g.car.y=driveHeight(x,z);
+    };
+    const auto cone=*actorFor(struck);
+    const auto initial=g.car;
+    const float s=std::sin(cone.yaw),c=std::cos(cone.yaw);
+    position(cone.x-3.f*s,cone.z-3.f*c);
+    g.car.yaw=cone.yaw;
+    g.car.vx=19.f*s; g.car.vz=19.f*c;
+    for(int count=0;count<25 && !g.racePenalty;++count) idle(g,1);
+    require(g.racePenalty==1 && g.elapsed>=1.f && g.penaltyNotice=="BOUNDARY HIT +1S" &&
+            g.mayhem.score.total()==0 && g.career.points==0 &&
+            actorFor(struck)!=g.mayhem.actors.end() && !actorFor(struck)->active,
+            "Driving through a live cone breaks it and adds only a time penalty");
+
+    position(-4*regionChunkSize,-4*regionChunkSize);
+    idle(g,1);
+    for(const auto& actor:g.mayhem.actors)
+        require(actor.courseIndex<0,"Remote roadside furniture is unloaded");
+    position(initial.x,initial.z);
+    idle(g,1);
+    require(actorFor(struck)==g.mayhem.actors.end() &&
+            std::any_of(g.mayhem.actors.begin(),g.mayhem.actors.end(),
+                        [](const Actor& actor) { return actor.courseIndex>=0; }),
+            "The nearby course reloads and already broken markers stay gone");
+
+    g.requestLeave();
+    require(g.handleEventPanel(true,false) && g.mode==Mode::Roam &&
+            g.mayhem.awardMayhemPoints && g.racePenalty==0 &&
+            std::none_of(g.mayhem.actors.begin(),g.mayhem.actors.end(),
+                         [](const Actor& actor) { return actor.courseIndex>=0; }),
+            "Leaving the timed event removes its furniture and restores roaming scores");
 }
 
 void verifyCourse(const std::vector<Gate>& gates, Surface surface) {
@@ -327,18 +449,25 @@ void verifyCourse(const std::vector<Gate>& gates, Surface surface) {
 int main() {
     verifyRegionalDrive();
     verifyRegionalGameplay();
+    verifyStraightChallenges();
     verifyRegionalCollisions();
     verifyTotalledRecovery();
     verifyTrafficTotalLoss();
+    verifyTimedCourseFurniture();
     using namespace fz;
     verifyCourse(asphaltGates(), Surface::Asphalt);
     verifyCourse(gravelGates(), Surface::Gravel);
     Game game;
-    require(game.mode == Mode::Roam && !game.target(), "Free drive opens without a race");
+    require(game.mode == Mode::Roam && !game.target() && game.nearbyRaceSite()<0 && game.sitePrompt().empty() &&
+            game.interact()==SiteAction::None,"Free drive opens clear of event prompts");
+    const RoadPoint roamSpawn{game.car.x,game.car.z};
     game.start(Mode::Circuit);
     const auto& route = game.gates();
-    require(route.size() >= 3, "Circuit has ordered intermediate gates");
+    require(route.size()>=3 && std::hypot(game.car.x-roamSpawn.x,game.car.z-roamSpawn.z)>60.f &&
+            std::hypot(game.car.x-route.back().x,game.car.z-route.back().z)>10.f,
+            "The Foundry Circuit grid is clear of the free-drive spawn and finish line");
     cross(game, route[1]);
+    cross(game, route.back());
     cross(game, route.front(), -1);
     cross(game, route.front(), 1, 10.5f);
     require(!game.finished && game.checkpoint == 0, "Skipping, reversing or missing a gate earns no progress");

@@ -80,14 +80,14 @@ def graph(data):
     return coords,edges,adj,ll,ur
 
 
-def shortest(adj,edges,start,end,exclude=-1,mode='any'):
+def shortest(adj,edges,start,end,excluded=frozenset(),mode='any'):
     queue=[(0,start)];distance={start:0};parent={}
     while queue:
         cost,a=heappop(queue)
         if cost!=distance[a]:continue
         if a==end:break
         for b,k in adj[a]:
-            if k==exclude:continue
+            if k in excluded:continue
             e=edges[k]
             if mode=='asphalt' and e[2]:continue
             if mode=='gravel' and not e[2]:continue
@@ -120,44 +120,120 @@ def build():
         tables.append('static constexpr '+type_name+' '+name+'[]{\n'+',\n'.join('    '+','.join(rows[i:i+7])for i in range(0,len(rows),7))+'\n};')
     def pair(p):return '{%d,%d}'%(round(p[0]*10),round(p[1]*10))
     def quoted(s):return json.dumps(s,ensure_ascii=False)
-    points=[];roads=[]
-    for wid,ids,gravel,w,length,kind in edges:
-        roads.append('{%d,%d,%d,%d,%d}'%(len(points),len(ids),round(w*100),gravel,wid))
-        points.extend(pair(coords[i]) for i in ids)
-    table('RawPoint','mapPoints',points);table('RawRoad','mapRoads',roads)
     bridges=sorted(wid for wid,ids,tags in data['ways'] if tags.get('bridge')=='yes' and tags.get('highway') in ROAD_CLASS)
     table('uint64_t','bridgeWays',[str(wid) for wid in bridges])
-    # Pin starts to stable OSM topology; traverse the shortest alternative
-    # asphalt arc back to the same start, or a connected gravel-only itinerary.
-    events=[]
-    for name,way,first,last in [
-            ('Pantperthog Valley Run',706495283,12219587353,691864585),
-            ('Corris Town Circuit',1584154047,30260314,30260317),
-            ('Corris Uchaf Loop',410654116,1399012638,920873697),
-            ('Tal-y-llyn Pass',622833491,1179525927,30260429)]:
-        start_index=next(i for i,e in enumerate(edges) if (e[0],e[1][0],e[1][-1])==(way,first,last))
-        e=edges[start_index]
-        alternative=shortest(adj,edges,e[1][-1],e[1][0],start_index,'asphalt')
-        if not alternative:raise ValueError('Missing closed road circuit '+name)
-        events.append((name,True,[(start_index,False)]+alternative))
-    for name,a,b in [('Ceinws Forest Stage',2444111259,2444111514),('Glyn Forest Traverse',1743960325,1742003285),('Corris Slate Climb',920871006,10816391920)]:
-        path=shortest(adj,edges,a,b,mode='gravel')
-        if not path:raise ValueError('Missing gravel stage '+name)
-        events.append((name,False,path))
-    route_links=[];event_rows=[]
-    for name,closed,path in events:
+    # Use stable OSM topology for course definitions and reserve every link
+    # once. Junction crossings remain possible on the public road network.
+    link_by_nodes={(way,ids[0],ids[-1]):(i,False)
+                   for i,(way,ids,*_) in enumerate(edges)}
+    link_by_nodes.update({(way,ids[-1],ids[0]):(i,True)
+                          for i,(way,ids,*_) in enumerate(edges)})
+    def link(way,a,b):
+        return link_by_nodes[way,a,b]
+    # The 2007 organizer map follows both OSM ways in this order where
+    # the stage crosses the bundled extract.
+    pant_nodes=(2444111831,2444122883,2444122888,2444111956,
+                2444112005,2444111794,2444111911,2444111817)
+    pant_ways=(312133654,312133654,312133654,312133654,236378665,236378665,312133654)
+    pant=[link(way,a,b) for way,a,b in zip(pant_ways,pant_nodes,pant_nodes[1:])]
+    rally=[('Pantperthog 2007 Section','Rally',pant,0,0)]
+    # Bulldog Rally 2007 SS2, J9 through J12. Trim the ends where
+    # the 1998 route uses nearby roads on the same hillside.
+    dyfi07=[link(162592360,1744548761,1744548300),
+            link(162592361,1744548300,1744548626),
+            link(162592362,1744548626,1744548344),
+            link(162592354,1744548344,2443322681)]
+    rally.append(('Dyfi Main 2007 Section','Rally',dyfi07,125,80))
+    # Section matched to the stage plan on page 22 of the organizer's press
+    # book. Ordered way nodes preserve the historic alignment at junctions.
+    dyfi_nodes=(2443322529,2443322596,1373741657,2443322711,2443322725,1744548761)
+    dyfi=[link(236291391,a,b) for a,b in zip(dyfi_nodes,dyfi_nodes[1:])]
+    rally.append(('Dyfi Main 1998 Section','Rally',dyfi,0,0))
+
+    reserved={i for _,_,path,_,_ in rally for i,_ in path}
+    circuits=[]
+    for name,way,a,b,mode in [
+            ('Pantperthog Valley Run',706495283,12219587353,691864585,'asphalt'),
+            ('Corris Uchaf Loop',1215102345,920871144,30260338,'asphalt'),
+            ('Tal-y-llyn Pass',622833491,1179525927,30260429,'asphalt'),
+            ('North Forest Circuit',1163038096,10816392143,10816392244,'gravel')]:
+        start=link(way,a,b)
+        if start[0] in reserved:raise ValueError('Circuit grid overlaps another route: '+name)
+        alternative=shortest(adj,edges,b,a,reserved|{start[0]},mode)
+        if not alternative:raise ValueError('Missing independent closed circuit '+name)
+        path=[start]+alternative
+        reserved.update(i for i,_ in path)
+        circuits.append((name,'Circuit',path,0,0))
+    # Keep Corris Uchaf and Tal-y-llyn on their original selector slots.
+    events=[circuits[0],circuits[3],circuits[1],circuits[2],rally[0],rally[1],None,rally[2]]
+    # Keep the existing regional indices and append courses on unused links.
+    for name,way,a,b,mode in [
+            ('Corris Village Circuit',92016338,1399012561,1068923501,'asphalt'),
+            ('West Forest Circuit',399108478,8744037231,4018492620,'gravel')]:
+        start=link(way,a,b)
+        alternative=shortest(adj,edges,b,a,reserved|{start[0]},mode)
+        if start[0] in reserved or not alternative:raise ValueError('Missing independent closed circuit '+name)
+        path=[start]+alternative
+        reserved.update(i for i,_ in path)
+        events.append((name,'Circuit',path,0,0))
+    events.extend([None,None])  # Rally selector slots populated from the external stages.
+    drag=[link(23582598,255377031,255377036)]
+    sprint=shortest(adj,edges,3623809607,10056166045,reserved,'asphalt')
+    if not sprint:raise ValueError('Missing independent time attack')
+    events.extend([('Dulas Straight Drag','Drag',drag,924,188),('West Ridge Time Attack','TimeAttack',sprint,0,0)])
+    from race_sections import sections,add_roads
+    venues=sections()
+    starter,decks,level_decks=add_roads(venues,coords,edges,events)
+    tables.append(f'static constexpr unsigned starterRallyIndex={starter};')
+    table('RawVenue','stageVenues',[
+        '{%s,{%d,%d,%d,%d},RadioRegion::%s}'%(quoted(v.name.rsplit(' ',2)[0]),*v.raster_bounds(),v.radio_region)
+        for v in venues])
+    table('unsigned','mappedDeckRoads',[str(k) for k in sorted(decks)])
+    points=[];roads=[]
+    for wid,ids,gravel,w,length,kind in edges:
+        fields=[len(points),len(ids),round(w*100),int(gravel),wid]
+        if len(roads) in level_decks:fields.append(1)
+        roads.append('{'+','.join(map(str,fields))+'}')
+        points.extend(pair(coords[i]) for i in ids)
+    table('RawPoint','mapPoints',points);table('RawRoad','mapRoads',roads)
+    route_links=[];event_rows=[];used=set()
+    for name,kind,path,head,tail in events:
         line=route_geometry(path,edges,coords)
-        if closed!=(line[0]==line[-1]):raise ValueError('Incorrect event topology')
-        event_rows.append('{%s,%d,%d,%d}'%(quoted(name),closed,len(route_links),len(path)))
+        closed=kind=='Circuit'
+        route_ids={idx for idx,_ in path}
+        if closed!=(line[0]==line[-1]):raise ValueError('Incorrect event topology: '+name)
+        if len(route_ids)!=len(path) or route_ids&used:raise ValueError('Shared event road links: '+name)
+        minimum={'Circuit':450,'Rally':2000,'Drag':140,'TimeAttack':450}[kind]
+        if sum(math.dist(a,b) for a,b in zip(line,line[1:]))<=head+tail+minimum:
+            raise ValueError('Event is too short: '+name)
+        used.update(route_ids)
+        event_rows.append('{%s,RegionEvent::%s,%d,%d,%d,%d}'%(quoted(name),kind,len(route_links),len(path),head,tail))
         route_links.extend(str((-1 if rev else 1)*(idx+1)) for idx,rev in path)
     table('int','eventLinks',route_links);table('RawEvent','mapEvents',event_rows)
+
+    # These separate score-attack locations start midway along straight mapped
+    # segments so traffic and breakable targets have room beyond the grid.
+    score_sites=[]
+    for name,way,a,b in [
+            ('Dyfi Valley Crash Trial',120667951,1352468125,9312737261),
+            ('Glyn Valley Burnout',162286555,1742003451,1742003440),
+            ('West Pass Burnout',102213359,1179600997,549494435),
+            ('Aberllefenni Crash Trial',23582598,255377036,1269500562),
+            ('Dulas Valley Burnout',111422371,1269499691,1269498864),
+            ('Llanwrin Crash Trial',1215104433,12749077946,269497673)]:
+        i,j=next((i,j) for i,(w,ids,*_) in enumerate(edges) if w==way
+                 for j,(u,v) in enumerate(zip(ids,ids[1:])) if (u,v)==(a,b))
+        if i in used or math.dist(coords[a],coords[b])<85 or edges[i][2]:
+            raise ValueError('Score attack requires a clear paved straight: '+name)
+        score_sites.append('{%s,%d,%d}'%(quoted(name),i,j))
+    table('RawScoreSite','mapScoreSites',score_sites)
     places=[]
     for i,name,kind in sorted(data['places'],key=lambda x:x[1]):
         p=coords[i]
         # Pick an interior point on an asphalt road close to the mapped centre.
         options=[]
         for k,(_,ids,gravel,w,length,typ) in enumerate(edges):
-            if gravel or length<22:continue
+            if gravel or length<22 or not edges[k][0]:continue
             for j in range(len(ids)-1):
                 a,b=(coords[v]for v in ids[j:j+2]);mid=tuple((u+v)/2 for u,v in zip(a,b))
                 if math.dist(a,b)>2:options.append((math.dist(mid,p)+(8 if typ=='trunk' else 0),k,j))
@@ -204,6 +280,14 @@ def build():
         if min(e)<-100: raise ValueError('Elevation void in the drivable extract')
         return (1-v)*((1-u)*e[0]+u*e[1])+v*((1-u)*e[2]+u*e[3])
     minx,minz,maxx,maxz=-512,-7168,7936,2048;step=64
+    minx=min(minx,*(math.floor(v.raster_bounds()[0]/256)*256 for v in venues))
+    maxx=max(maxx,*(math.ceil(v.raster_bounds()[2]/256)*256 for v in venues))
+    maxz=max(maxz,*(math.ceil(v.raster_bounds()[3]/256)*256 for v in venues))
+    for venue in venues:venue.load()
+    def terrain(x,z):
+        height=elevation(x,z)
+        for venue in venues:height=venue.height(x,z,height)
+        return height
     # Rasterize mapped closed woodland ways at 32 m; a one-bit mask keeps the
     # offline vegetation distribution small enough for standalone headsets.
     wood_step=32
@@ -220,12 +304,14 @@ def build():
             for start,end in zip(hits[::2],hits[1::2]):
                 for i in range(max(0,math.ceil((start-minx)/wood_step-.5)),min(width,math.ceil((end-minx)/wood_step-.5))):
                     idx=j*width+i; woodland[idx//8]|=1<<(idx%8)
+    import race_landcover
+    race_landcover.apply(venues,minx,minz,width,rows,woodland,table)
     table('uint8_t','woodland',[str(v) for v in woodland])
-    heights=[str(round(elevation(x,z)*4)) for z in range(minz,maxz+1,step)for x in range(minx,maxx+1,step)]
+    heights=[str(round(terrain(x,z)*4)) for z in range(minz,maxz+1,step)for x in range(minx,maxx+1,step)]
     tables.append(f'static constexpr int demLeft={minx},demBottom={minz},demRight={maxx},demTop={maxz},demStep={step};')
     table('int16_t','dem',heights)
     tables.append('static constexpr RawPoint connectorEnd='+pair(coords[1259461757])+';')
-    (ROOT/'src/region_data.inc').write_text('// Generated by tools/region/generate.py. OSM geometry © OpenStreetMap contributors (ODbL 1.0).\n// Heights are NASA/USGS SRTM. See data/region/README.md.\n'+'\n'.join(tables)+'\n')
+    (ROOT/'src/region_data.inc').write_text('// Generated by tools/region/generate.py. OSM geometry © OpenStreetMap contributors (ODbL 1.0).\n// Heights: USGS SRTM and Mapzen Terrain Tiles. Modified ESA WorldCover 2021 land cover (CC BY 4.0). See data/region/README.md.\n'+'\n'.join(tables)+'\n')
     print(len(edges),'connected links;',len(points),'vertices;',round(sum(e[4]for e in edges)/1000,1),'km;',len(buildings),'building sites;',len(events),'events')
 
 

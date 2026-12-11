@@ -24,6 +24,40 @@ void trajectory(fz::Car& car,fz::Mayhem& world,int steps) {
     }
 }
 
+void verifyTrafficRoutes() {
+    using namespace fz;
+    Car player;
+    player.x=200.f; player.z=200.f;
+    Mayhem city;
+    const std::array<RoadPoint,7> shortcutFree{{{0,0},{0,30},{0,75},{45,75},{45,-25},{0,-25},{0,0}}};
+    const auto& car=city.addTraffic(shortcutFree,0,1.3f,10.f);
+    bool crossedJoin=false,turnedAtCorner=false,completedLoop=false;
+    for(int i=0;i<6500;++i) {
+        const float oldYaw=car.yaw,oldDistance=car.patrolDistance;
+        const float x=car.x,z=car.z;
+        city.step(player,player.x,player.z,tick);
+        require(std::abs(std::remainder(car.yaw-oldYaw,2.f*iron::pi))<.055f,"Traffic turns continuously at connected junctions");
+        require(std::hypot(car.x-x,car.z-z)<.1f,"Traffic travels continuously through the loop seam");
+        if(z<30.f && car.z>=30.f) crossedJoin|=car.vz>8.f && std::abs(car.vx)<.1f;
+        if(car.z>65.f && car.vx>4.f) turnedAtCorner=true;
+        if(car.patrolDistance<oldDistance) completedLoop=true;
+    }
+    require(crossedJoin && turnedAtCorner && completedLoop,"Traffic keeps its heading across straight joins and continues around connected roads");
+
+    Mayhem deadEnd;
+    const std::array<RoadPoint,5> lane{{{0,0},{0,12},{0,40},{0,-15},{0,12}}};
+    const auto& turnaround=deadEnd.addTraffic(lane,1,1.3f,9.f);
+    bool reachedEnd=false,returned=false;
+    for(int i=0;i<1500;++i) {
+        const float oldYaw=turnaround.yaw;
+        deadEnd.step(player,player.x,player.z,tick);
+        require(std::abs(std::remainder(turnaround.yaw-oldYaw,2.f*iron::pi))<.04f,"Dead ends use a rolling turnaround");
+        if(turnaround.z>36.f) reachedEnd=true;
+        if(reachedEnd && turnaround.z<30.f && turnaround.x>1.2f && turnaround.vz< -4.f) returned=true;
+    }
+    require(reachedEnd && returned,"Traffic returns in the opposite lane after reaching a real road end");
+}
+
 float carAfterImpact(float targetMass,float offset) {
     using namespace fz;
     Car car{};
@@ -317,6 +351,55 @@ void verifyRunovers() {
     for (const auto& p:crowd.gibs) require(std::isfinite(p.vx+p.vy+p.vz+p.life),"Gib simulation remains finite");
 }
 
+void verifyTimedContacts() {
+    using namespace fz;
+    auto fixture=[](ActorKind kind,CourseProp form) {
+        Mayhem course;
+        course.awardMayhemPoints=false;
+        auto& actor=course.add(kind,0,6,0,6,0);
+        actor.courseProp=form;
+        actor.mass=form==CourseProp::Barrier?0.f:3.f;
+        actor.halfWidth=.25f;
+        actor.halfLength=form==CourseProp::Tape?1.5f:.25f;
+        actor.height=.8f;
+        return course;
+    };
+    auto approach=[] {
+        Car car;
+        car.z=12;
+        car.vz=23;
+        return car;
+    };
+    for(auto form:{CourseProp::Cone,CourseProp::Tape}) {
+        auto course=fixture(ActorKind::Breakable,form);
+        auto car=approach();
+        course.step(car,0,0,tick);
+        require(!course.actors.front().active && car.vz>15.f &&
+                course.boundaryPenalty==1 && course.score.total()==0,
+                "Timed cones and tape break away with a single time penalty");
+        const auto material=form==CourseProp::Cone?ContactMaterial::Plastic:ContactMaterial::Wood;
+        require(course.contactCount==1 && course.recentContacts.front().material==material,
+                "A broken marker emits the matching physical impact");
+        course.step(car,0,0,tick);
+        require(course.contactCount==1 && course.boundaryPenalty==1,"Broken markers cannot penalize a second time");
+    }
+
+    auto concrete=fixture(ActorKind::Obstacle,CourseProp::Barrier);
+    auto car=approach();
+    concrete.step(car,0,0,tick);
+    require(concrete.actors.front().active && concrete.actors.front().z==6.f &&
+            car.z<6.f && car.vz<1.f && car.damage.integrity<1.f &&
+            concrete.boundaryPenalty==2 && concrete.score.total()==0,
+            "Concrete stays fixed and physically stops the car with a timed penalty");
+
+    auto spectators=fixture(ActorKind::Pedestrian,CourseProp::None);
+    car=approach();
+    spectators.step(car,0,0,tick);
+    require(!spectators.actors.front().active && spectators.score.kills==1 &&
+            spectators.score.total()==0 && spectators.latest.empty(),
+            "Timed spectator contact keeps its physical consequence with no achievement points");
+}
+
 void terrainConsequences() {
     using namespace fz;
     Car car; Mayhem city;
@@ -337,6 +420,8 @@ void terrainConsequences() {
     river.waterSplash(sunk,2.1f,20);
     river.flood(sunk);river.flood(sunk);
     river.step(sunk,0,0,tick);
+    require(river.contactCount==1 && river.recentContacts.front().material==ContactMaterial::Water,
+            "River entry emits one splash and flooding emits no chassis crash");
     require(sunk.damage.totalled && sunk.damage.flooded && river.score.riverWrecks==1 && river.score.crashes==1 &&
             !river.score.explosions && !river.score.crashPoints && !river.effects.empty() &&
             std::all_of(river.effects.begin(),river.effects.end(),[](const Effect& p){return p.kind==EffectKind::Spray && p.y>2;}),
@@ -346,7 +431,9 @@ void terrainConsequences() {
 }
 
 int main() {
+    verifyTrafficRoutes();
     terrainConsequences();
+    verifyTimedContacts();
     using namespace fz;
     Car car{};
     Mayhem city;

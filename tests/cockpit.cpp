@@ -1,6 +1,7 @@
 #include "cockpit.hpp"
 #include "mesh_renderer.hpp"
 #include "xr64.hpp"
+#include "xr_view.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -87,6 +88,85 @@ int main() {
     targets.clear(); panel(targets,{1.9f,.9f,-12},{1,0,0}); draw.release(gpu);gpu=draw.upload(targets);
     const auto moved=render(rear,cam.eye);
     check(moved[0].count>8 && moved[0].x>flat[0].x+60. && !moved[1].count,"moving traffic and disappearing traffic change the live image");
+    const Camera parked{{-3772.f,68.f,5238.f},{0,0,-1},{0,1,0},{1,0,0},cam.aspect,cam.slope};
+    auto world=[&](Vec3 local) {
+        return parked.eye+parked.right*local.x+parked.up*local.y+parked.forward*local.z;
+    };
+    for(int model=0;model<carCount;++model) {
+        const auto& cabin=cabinForCar(model);
+        const auto rig=cockpitMirrors(parked,model);
+        const std::array<Vec3,3> mounts{
+            world(cabin.local(0,cabin.roof,cabin.header)),
+            world(cabin.local(-cabin.halfWidth,cabin.belt,cabin.scuttle)),
+            world(cabin.local(cabin.halfWidth,cabin.belt,cabin.scuttle))};
+        iron::WorldMesh housing,lenses;
+        appendMirrorGeometry(housing,lenses,rig);
+        check(lenses.size()==18,"every car has three reflection surfaces");
+        for(size_t i=0;i<rig.size();++i) {
+            check(iron::length(rig[i].mount-mounts[i])<.001f,"mirror stem shares a cabin attachment point");
+            check(std::any_of(housing.begin(),housing.end(),[&](const auto& vertex) {
+                return iron::length(vertex.position-mounts[i])<.036f;
+            }),"mirror stem geometry reaches the cabin");
+        }
+    }
+    Game movingCar;
+    movingCar.car.x=92.f; movingCar.car.y=14.f; movingCar.car.z=-56.f;
+    movingCar.car.yaw=.67f; movingCar.car.pitch=.23f; movingCar.car.roll=-.19f;
+    const auto drivingSeat=seatCamera(movingCar);
+    const auto drivingPose=actorModelMatrix({movingCar.car.x,movingCar.car.y,movingCar.car.z},
+                                            movingCar.car.yaw,movingCar.car.pitch,movingCar.car.roll);
+    const auto& cabin=cabinForCar(movingCar.car.modelIndex);
+    const auto origin=avp::point(drivingPose,{cabin.seatX,cabin.seatY+bodyLift(movingCar.car.setup,movingCar.car.tune),cabin.seatZ});
+    check(iron::length(drivingSeat.eye-Vec3{origin[0],origin[1],origin[2]})<.0001f &&
+          std::abs(drivingSeat.right.y)>.05f && std::abs(drivingSeat.forward.y)>.10f,
+          "cab and seat follow chassis pitch and roll");
+    SeatedView tracking;
+    XrPosef head{};
+    head.orientation.w=1.f;
+    tracking.recenter(head);
+    head.position.x=.12f;
+    head.position.y=.045f;
+    const auto leaning=tracking.headCamera(drivingSeat,head);
+    const auto lean=drivingSeat.right*.12f+drivingSeat.up*.045f;
+    check(iron::length(leaning.eye-drivingSeat.eye-lean)<.00015f,
+          "independent tracked lean stays relative to the tilted cabin");
+
+    XrView workshopEye{XR_TYPE_VIEW};
+    workshopEye.pose=head;
+    workshopEye.pose.orientation={0,std::sin(.06f),0,std::cos(.06f)};
+    workshopEye.fov={-.85f,.95f,.77f,-.79f};
+    const Vec3 previewPoint{-.28f,.14f,1.98f};
+    const Vec3 worldPreview=drivingSeat.eye+drivingSeat.right*previewPoint.x+
+                            drivingSeat.up*previewPoint.y+drivingSeat.forward*previewPoint.z;
+    std::array<float,2> previewX{};
+    for(size_t i=0;i<previewX.size();++i) {
+        workshopEye.pose.position.x=head.position.x+(i==0?-.032f:.032f);
+        const auto localView=tracking.projectionForSeat(workshopEye);
+        const auto a=avp::point(localView,{previewPoint.x,previewPoint.y,previewPoint.z});
+        const auto b=avp::point(tracking.projection(drivingSeat,workshopEye),{worldPreview.x,worldPreview.y,worldPreview.z});
+        check(std::equal(a.begin(),a.end(),b.begin(),[](float u,float v){return std::abs(u-v)<.00004f;}),
+              "seat-local garage preview follows the tracked eye like cabin geometry");
+        previewX[i]=a[0]/(localView[3]*previewPoint.x+localView[7]*previewPoint.y+
+                         localView[11]*previewPoint.z+localView[15]);
+    }
+    check(previewX[0]>previewX[1]+.01f,"the service preview retains left/right eye parallax");
+
+    const Camera deckCam{{0,0,0},{1,0,0},{0,1,0},{0,0,1},cam.aspect,cam.slope};
+    iron::WorldMesh moldedDeck;
+    appendInstrumentDeck(moldedDeck,deckCam,cabin);
+    auto sideOf=[](Vec3 a,Vec3 b,Vec3 p) {return (b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x);};
+    for(const auto& pocket:instrumentSockets(cabin)) {
+        const Vec3 center{pocket.x,pocket.y,instrumentDepth(pocket.y)};
+        bool centerCovered=false;
+        for(size_t i=0;i<moldedDeck.size();i+=3) {
+            const auto a=moldedDeck[i].position,b=moldedDeck[i+1].position,c=moldedDeck[i+2].position;
+            auto atFace=[](Vec3 p){return std::abs(p.z-instrumentDepth(p.y))<1e-5f;};
+            if(!atFace(a)||!atFace(b)||!atFace(c)) continue;
+            const float aa=sideOf(a,b,center),bb=sideOf(b,c,center),cc=sideOf(c,a,center);
+            centerCovered|=(aa>1e-6f&&bb>1e-6f&&cc>1e-6f)||(aa<-1e-6f&&bb<-1e-6f&&cc<-1e-6f);
+        }
+        check(!centerCovered,"instrument has a physical opening through the deck");
+    }
     Car car;car.vx=12;car.vz=16;car.rpm=4271.2f;car.gear=3;
     auto values=cockpitReadings(car);
     check(values.speedKmh==72 && values.rpm==4271 && values.gear=="3","physical cluster uses resultant speed, engine RPM and actual gear");

@@ -1,0 +1,50 @@
+{
+  "retro-synths": {
+    "sha256": "0aba9efcd8b2d6b127ac69676e15c7364ba5e2ed0adc811a19aa2da2eb2ed1d7",
+    "gain_db": -5.67
+  },
+  "50-over-the-speed-limit": {
+    "sha256": "c00de3e6294bc7dbd484c26815dfcfe0787cb352e7129a0e84ba14941fcab37f",
+    "gain_db": -7.55
+  },
+  "grunge": {
+    "sha256": "337a07a275cfd054abb1f6cacc0b672485793751ab4629422aa6f43685168141",
+    "gain_db": -7.04
+  },
+  "punk": {
+    "sha256": "c71408dafca5c34ff66c7376ea873ee662bf78052f6e0991384947f3cbb8cf4d",
+    "gain_db": -8.02
+  },
+  "ocean-memory": {
+    "sha256": "6121e8621b6d7894ba413b502092e7a57c74772021a5220f1dee354d7d496276",
+    "gain_db": -2.04
+  },
+  "cold-salt-water": {
+    "sha256": "ba704ac13eb3b5dd62a53b631bc6478eb27313c386b183c3f13ef3c9d94ddf40",
+    "gain_db": -1.9
+  },
+  "1-jazz": {
+    "sha256": "d672ce325341cd0057079ee2fc32518acadff13723203b1c11be9c5ead709fbb",
+    "gain_db": -6.75
+  },
+  "3-jazz": {
+    "sha256": "2a890124ea49fb110ea6f1e1e3593acab51ea2fb7f30ba299d482b2b71eb6f85",
+    "gain_db": -5.23
+  },
+  "city-in-the-rearview": {
+    "sha256": "7bed6ce57a2430b22cc54f005bc0d111aa0bbbf4243b9081db12d0168369b91b",
+    "gain_db": -5.26
+  },
+  "quiet-moonlit-countrysides": {
+    "sha256": "911e9c3c84051278729c9e7ee3fe047bf15754f49c390fc0a06a2fdc986929af",
+    "gain_db": -5.39
+  },
+  "only-human": {
+    "sha256": "d91ab977eecf295d1ae3c332fdebac2361c549a0059e44e27036a42e6a21095f",
+    "gain_db": -4.67
+  },
+  "pantheon": {
+    "sha256": "91f12bcbab2a774933f0beef26fccf92911d5da1c09588558374d31962fd9ee1",
+    "gain_db": -5.1
+  }
+}

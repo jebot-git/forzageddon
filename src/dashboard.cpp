@@ -1,9 +1,11 @@
 #include "region_map.hpp"
 #include "cockpit.hpp"
+#include "radio_region.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <span>
 #include <stdexcept>
 
 namespace fz {
@@ -37,49 +39,144 @@ Dashboard::Dashboard(const std::filesystem::path& dir):normal(load(dir/"instrume
 
 void Dashboard::appendInstruments(iron::WorldMesh& mesh,const Camera& cam,const Game& g) const {
     const auto reading=cockpitReadings(g.car);
-    // A solid, backlit trip computer bolted to the dashboard. Coordinates are
-    // chassis-relative metres, including depth separation for glass and print.
-    auto at=[&](float x,float y,float z){return cam.eye+cam.right*x+cam.up*y+cam.forward*z;};
-    auto box=[&](float x,float y,float w,float h,float z,Vec3 color) {
-        for(auto p:std::array<Point,6>{{{0,0},{w,0},{w,h},{0,0},{w,h},{0,h}}})
-            mesh.push_back({at(x+p.x,y+p.y,z),color});
+    const auto sockets=instrumentSockets(cabinForCar(g.car.modelIndex));
+    constexpr Vec3 bezel{.16f,.18f,.17f},rimWall{.063f,.075f,.076f},dialFace{.023f,.031f,.034f};
+    constexpr Vec3 print{.84f,.86f,.77f},hand{1.f,.31f,.10f},warning{1.f,.28f,.12f};
+    constexpr float sweep=2.26f;
+    auto triangle=[&](Vec3 a,Vec3 b,Vec3 c,Vec3 color) {
+        for(auto p:{a,b,c}) mesh.push_back({p,color});
     };
-    auto text=[&](float x,float y,std::string_view value,float height,Vec3 col) {
-        const float k=height/700.f;
-        for(unsigned char ch:value) {
-            const auto& glyph=display[ch>=32 && ch<127?ch-32:0];
-            for(auto p:glyph.points) mesh.push_back({at(x+p[0]*k,y+p[1]*k,.681f),col});
-            x+=glyph.advance*k+.0005f;
+    auto quad=[&](Vec3 a,Vec3 b,Vec3 c,Vec3 d,Vec3 color) {
+        triangle(a,b,c,color); triangle(a,c,d,color);
+    };
+
+    auto gauge=[&](InstrumentSocket socket,float value,std::string_view unit,std::string_view counter,
+                   std::span<const std::string_view> numbers,float redline=1.f,bool lit=false) {
+        const auto [x,y,radius]=socket;
+        auto at=[&](float dx,float dy,float depth) {
+            return cam.eye+cam.right*(x+dx)+cam.up*(y+dy)+cam.forward*(instrumentDepth(y+dy)+depth);
+        };
+        auto polar=[&](float angle,float r,float depth) {
+            return at(r*std::sin(angle),r*std::cos(angle),depth);
+        };
+        auto legend=[&](float xCenter,float baseline,std::string_view word,float height,Vec3 color) {
+            const float scale=height/700.f,spacing=height*.035f;
+            float width=0;
+            for(unsigned char ch:word)
+                width+=display[ch>=32 && ch<127?ch-32:0].advance*scale+spacing;
+            float tx=xCenter-width*.5f;
+            for(unsigned char ch:word) {
+                const auto& glyph=display[ch>=32 && ch<127?ch-32:0];
+                for(auto p:glyph.points) mesh.push_back({at(tx+p[0]*scale,baseline+p[1]*scale,.011f),color});
+                tx+=glyph.advance*scale+spacing;
+            }
+        };
+        const int steps=socket.segments();
+        for(int i=0;i<steps;++i) {
+            const float a=2*iron::pi*i/steps,b=2*iron::pi*(i+1)/steps;
+            const auto edgeA=polar(a,radius,0),edgeB=polar(b,radius,0);
+            const auto lipA=polar(a,radius*.94f,.004f),lipB=polar(b,radius*.94f,.004f);
+            const auto faceA=polar(a,radius*.90f,.017f),faceB=polar(b,radius*.90f,.017f);
+            quad(edgeA,edgeB,lipB,lipA,i<steps/4?bezel*1.25f:bezel);
+            quad(lipA,lipB,faceB,faceA,rimWall);
+            triangle(at(0,0,.017f),faceA,faceB,dialFace);
+        }
+        const int ticks=2*int(numbers.size()-1);
+        for(int i=0;i<=ticks;++i) {
+            const float a=-sweep+2*sweep*i/ticks;
+            const bool longTick=i%2==0;
+            const float w=longTick?.020f:.014f,inner=longTick?.73f:.79f;
+            const Vec3 tickColor=float(i)/ticks>redline?warning:print;
+            quad(polar(a-w,radius*inner,.014f),polar(a+w,radius*inner,.014f),
+                 polar(a+w,radius*.83f,.014f),polar(a-w,radius*.83f,.014f),tickColor);
+        }
+        for(size_t i=0;i<numbers.size();++i) {
+            const float a=-sweep+2*sweep*i/(numbers.size()-1);
+            legend(.60f*radius*std::sin(a),radius*(.60f*std::cos(a)-.059f),
+                   numbers[i],radius*.155f,print);
+        }
+        legend(0,radius*.18f,unit,radius*.17f,print);
+        if(!counter.empty())
+            legend(0,-radius*.48f,counter,radius*.205f,lit?warning:print);
+        const float angle=-sweep+2*sweep*std::clamp(value,0.f,1.f);
+        const Vec3 needle=lit?warning:hand;
+        triangle(polar(angle-1.6f,radius*.044f,.008f),polar(angle+1.6f,radius*.044f,.008f),
+                 polar(angle,radius*.71f,.008f),needle);
+        // The hub and counterweighted needle stay above the face geometry.
+        for(int i=0;i<10;++i) {
+            const float a=2*iron::pi*i/10,b=2*iron::pi*(i+1)/10;
+            triangle(at(0,0,.004f),polar(a,radius*.10f,.004f),polar(b,radius*.10f,.004f),bezel*1.46f);
         }
     };
-    constexpr Vec3 amber{1,.72f,.28f},silver{.60f,.70f,.68f};
-    box(.267f,-.330f,.295f,.161f,.696f,{.10f,.12f,.12f});
-    box(.273f,-.284f,.282f,.108f,.687f,{.018f,.026f,.027f});
-    text(.282f,-.209f,"KM/H",.014f,silver);
-    text(.282f,-.258f,std::to_string(reading.speedKmh),.039f,amber);
-    text(.390f,-.209f,"GEAR",.014f,silver);
-    text(.394f,-.257f,reading.gear,.039f,amber);
-    text(.465f,-.209f,"RPM",.014f,silver);
-    text(.462f,-.246f,std::to_string(reading.rpm),.020f,amber);
-    text(.463f,-.268f,isManual(g.car.tune)?"MAN":"AUTO",.010f,silver);
-    text(.282f,-.310f,"N2O",.012f,silver);
-    box(.332f,-.309f,.204f,.008f,.687f,{.19f,.22f,.21f});
-    if(g.nitro.charge>0) box(.332f,-.308f,.204f*std::clamp(g.nitro.charge,0.f,1.f),.006f,.683f,
-                              g.nitro.active?Vec3{.23f,.69f,1.f}:amber);
+
+    static constexpr std::array<std::string_view,7> speedTicks{"0","50","100","150","200","250","300"};
+    static constexpr std::array<std::string_view,6> rpmTicks{"0","2","4","6","8","10"};
+    static constexpr std::array<std::string_view,3> boostTicks{"0","1/2","1"};
+    static constexpr std::array<std::string_view,3> clockTicks{"0","30","60"};
+    static constexpr std::array<std::string_view,3> damageTicks{"0","50","100"};
+    constexpr float maxRpm=10000.f;
+    const std::string points=g.racing()?"":std::to_string(g.mayhem.score.total())+" PT";
+    gauge(sockets[0],reading.speedKmh/300.f,"KM/H",points,speedTicks);
+    const std::string gear=g.car.damage.totalled?(g.submerged?"FLOOD":"STOP"):
+                           (isManual(g.car.tune)?"M ":"A ")+reading.gear;
+    gauge(sockets[1],reading.rpm/maxRpm,"RPM X1000",gear,rpmTicks,
+          carSpec(g.car.modelIndex).redlineRpm/maxRpm,g.car.damage.totalled);
+
+    gauge(sockets[2],g.nitro.charge,"N2O",g.nitro.active?"ON":"",boostTicks,1.f,g.nitro.active);
+    if(g.mode==Mode::Roam) {
+        gauge(sockets[3],g.car.damage.integrity,"COND","",damageTicks,1.f,g.car.damage.totalled);
+    } else {
+        const float seconds=g.mode==Mode::Junction?std::max(0.f,Game::junctionDuration-g.elapsed):g.elapsed;
+        const int minutes=int(seconds)/60;
+        const std::string label=minutes>0?std::to_string(minutes)+"M + SEC":"SEC";
+        std::string progress=g.racing()?std::to_string(g.checkpoint)+"/"+std::to_string(g.gates().size()):"";
+        if(g.racing() && g.racePenalty) progress+=" +"+std::to_string(g.racePenalty)+"S";
+        gauge(sockets[3],std::fmod(seconds,60.f)/60.f,label,progress,clockTicks);
+    }
 }
-void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,HudOptions opt) const {
-    Canvas c(mesh,cam);
-    auto label=[&](float x,float baseline,std::string_view text,float height,Vec3 col,bool bold=false,float spacing=.45f) {
+void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,HudOptions opt,const Camera* notificationView) const {
+    Canvas c(mesh,notificationView && !opt.menu && !opt.help && !g.eventPanelOpen()?*notificationView:cam);
+    auto label=[&](float x,float baseline,std::string_view text,float height,Vec3 col,bool bold=false,float spacing=.45f,float depth=.64f) {
         const auto& face=bold?display:normal;
         float scale=height/700.f;
         for (unsigned char ch:text) {
             const auto& glyph=face[ch>=32 && ch<127?ch-32:0];
-            for (auto p:glyph.points) c.vertex({x+p[0]*scale,baseline-p[1]*scale},col,.64f);
+            for (auto p:glyph.points) c.vertex({x+p[0]*scale,baseline-p[1]*scale},col,depth);
             x+=glyph.advance*scale+spacing;
         }
         return x;
     };
     c.stereo=opt.vr;
+    if(opt.menu){
+        const auto& menu=*opt.menu;
+        const float x=menu.left(c.w),w=menu.width(c.w);
+        const float bottom=MainMenu::firstRow+menu.rows()*MainMenu::stride+38;
+        c.box(x,199,w,bottom-199,ink);
+        c.box(x,199,w,5,yellow,.84f);
+        label(x+20,269,"FORZAGEDDON",std::min(40.f,w*.098f),white,true);
+        for(int i=0;i<menu.rows();++i){
+            const auto action=menu.item(i);
+            const float top=MainMenu::firstRow+i*MainMenu::stride;
+            const bool focus=i==menu.selected();
+            c.box(x+16,top,w-32,MainMenu::buttonHeight,focus?yellow:rail,.82f);
+            if(action==MenuAction::Radio) {
+                label(x+29,top+19,g.radioEnabled?"RADIO   /   ON":"RADIO   /   OFF",15.f,focus?ink:white,true);
+                std::string station(radioStationName(radioRegionAt(g.car.x,g.car.z)));
+                if(g.radioEnabled && !menu.radioTitle.empty()){
+                    station+="  /  ";
+                    station+=menu.radioTitle;
+                }
+                label(x+29,top+36,station,std::min(12.f,(w-54)/(station.size()*.78f)),focus?ink:muted);
+                continue;
+            }
+            const char* text=action==MenuAction::Drive?"DRIVE":action==MenuAction::Workshop?"WORKSHOP":
+                action==MenuAction::Quit?"QUIT GAME":menu.trackedWheel?"STEERING   /   TRACKED WHEEL":"STEERING   /   THUMBSTICK";
+            label(x+29,top+29,text,action==MenuAction::Steering?15.f:19.f,focus?ink:white,true);
+        }
+        label(x+20,bottom-15,!menu.saved?"Steering changed for this session":
+              opt.touch?"X / Y   Select      R stick click   Choose":"Arrows / D-pad   Select      Enter / A   Choose",12,muted);
+        return;
+    }
     if (g.eventPanelOpen()) {
         const int id=g.offeredRace()>=0?g.offeredRace():g.activeRaceSite();
         const auto& site=raceSites().at(id);
@@ -91,9 +188,16 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         label(x+20,y+35,g.finished?"EVENT COMPLETE":g.confirmingLeave()?"LEAVE EVENT?":pinLabel(kind),14,accent,true);
         label(x+20,y+78,site.name,std::min(29.f,(width-44)/(site.name.size()*.84f)),white,true);
         std::string detail;
-        if (g.finished) detail=g.racing()?("Finish time  "+timeLabel(g.elapsed)):std::to_string(g.resultScore)+" points";
-        else if (g.confirmingLeave()) detail="Current event progress will be lost.";
+        if (g.finished) {
+            if(g.racing()) {
+                detail="Finish time  "+timeLabel(g.elapsed);
+                if(g.racePenalty) detail+="  /  +"+std::to_string(g.racePenalty)+"s penalty";
+            } else detail=std::to_string(g.resultScore)+" points";
+        } else if (g.confirmingLeave()) detail="Current event progress will be lost.";
         else if (site.mode==Mode::Junction) detail="45 seconds   /   Score attack";
+        else if (site.mode==Mode::Drag) detail="Time a straight sprint";
+        else if (site.mode==Mode::TimeAttack) detail="Timed point-to-point run";
+        else if (site.mode==Mode::Stunt) detail="Land an 8 m jump from the ramp, then finish";
         else {
             const auto& gates=site.regionIndex>=0?regionRoutes()[site.regionIndex].gates:
                               site.mode==Mode::Circuit?asphaltGates():gravelGates();
@@ -108,7 +212,22 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         if (!g.finished) label(x+20,y+214,opt.touch?"X   BACK":"ESC   BACK",11,muted);
         return;
     }
-    if (opt.vr && !opt.help) return;
+    if (opt.vr && !opt.help) {
+        auto notification=[&](std::string_view text,float y,Vec3 color) {
+            if(text.empty()) return;
+            constexpr float height=19.f,spacing=.65f;
+            float width=0;
+            for(unsigned char ch:text)
+                width+=display[ch>=32 && ch<127?ch-32:0].advance*(height/700.f)+spacing;
+            const float x=std::max(c.w*.53f,c.w*.82f-width);
+            label(x+1.6f,y+2.f,text,height,ink,true,spacing,.72f);
+            label(x,y,text,height,color,true,spacing);
+        };
+        if(g.racing() && g.penaltyNoticeTime>0) notification(g.penaltyNotice,192.f,yellow);
+        else if(!g.racing() && g.mayhem.noticeTime>0) notification(g.mayhem.latest,192.f,yellow);
+        if(g.careerNoticeTime>0) notification(g.careerNotice,224.f,white);
+        return;
+    }
     guidance.update({g.car.x,g.car.z},selectedPin(g));
     const std::string gear=std::string(isManual(g.car.tune)?"M ":"A ")+
         (g.car.gear<0?"R":g.car.gear==0?"N":std::to_string(g.car.gear));
@@ -173,10 +292,12 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
                 label(right,y+80+row*30,key,11,orange,true);
                 label(right+97,y+80+row*30,action,12,white);
             };
-            guide(0,opt.touch?"LEFT STICK":"WASD","Steer and drive");
+            guide(0,opt.touch?(opt.virtualWheel?"BOTH GRIPS":"LEFT STICK"):"WASD",
+                  opt.virtualWheel?"Hold and turn as a wheel":"Steer and drive");
             guide(1,opt.touch?"TRIGGERS":"W / S","Throttle / brake");
             guide(2,opt.touch?"A / B":"SPACE / SHIFT","Handbrake / nitro");
-            guide(3,opt.touch?"GRIPS":"Q / E","Shift down / up");
+            guide(3,opt.touch?(opt.virtualWheel?"LEFT STICK Y":"GRIPS"):"Q / E",
+                  opt.virtualWheel?"Shift up / down":"Shift down / up");
             guide(4,opt.touch?"X / Y":"1 / 2 / 3 / F",opt.touch?"Pin event or leave / recover":"Pin event / leave event");
             guide(5,opt.touch?"RIGHT CLICK":"R / ENTER",opt.touch?"Enter nearby site":"Recover / enter nearby site");
             guide(6,opt.touch?"LEFT CLICK":"V / TAB",opt.touch?"Recenter while driving":"Cockpit / score breakdown");
@@ -253,19 +374,31 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         label(left+12,top+126,detail,12,muted);
         label(left+100,top+126,timeLabel(g.mode==Mode::Junction?Game::junctionDuration-g.elapsed:g.elapsed),18,yellow,true);
     }
-    c.box(right-157,top,157,58,ink);
-    c.box(right-157,top,4,58,orange,.85f);
-    label(right-142,top+17,"MAYHEM SCORE",10,muted,false,1.4f);
-    char score[24]; std::snprintf(score,sizeof(score),"%06d",g.mayhem.score.total());
-    label(right-143,top+47,score,24,white,true,1.4f);
-    if (g.mayhem.score.chain>1) {
-        c.box(right-157,top+92,157,24,ink);
-        label(right-145,top+109,"CRASH CHAIN  X"+std::to_string(g.mayhem.score.chain),12,orange,true);
-    }
-    if (g.mayhem.noticeTime>0 && !g.mayhem.latest.empty()) {
-        float width=std::max(157.f,20.f+float(g.mayhem.latest.size())*8);
-        c.box(right-width,top+61,width,28,panel);
-        label(right-width+9,top+80,g.mayhem.latest,13,yellow,true);
+    if(g.racing()) {
+        c.box(right-157,top,157,58,ink);
+        c.box(right-157,top,4,58,orange,.85f);
+        label(right-142,top+17,"TIME PENALTY",10,muted,false,1.4f);
+        label(right-143,top+47,"+"+std::to_string(g.racePenalty)+"S",24,white,true,1.4f);
+        if(g.penaltyNoticeTime>0) {
+            const float width=std::max(157.f,20.f+float(g.penaltyNotice.size())*8);
+            c.box(right-width,top+61,width,28,panel);
+            label(right-width+9,top+80,g.penaltyNotice,13,yellow,true);
+        }
+    } else {
+        c.box(right-157,top,157,58,ink);
+        c.box(right-157,top,4,58,orange,.85f);
+        label(right-142,top+17,"MAYHEM SCORE",10,muted,false,1.4f);
+        char score[24]; std::snprintf(score,sizeof(score),"%06d",g.mayhem.score.total());
+        label(right-143,top+47,score,24,white,true,1.4f);
+        if(g.mayhem.score.chain>1) {
+            c.box(right-157,top+92,157,24,ink);
+            label(right-145,top+109,"CRASH CHAIN  X"+std::to_string(g.mayhem.score.chain),12,orange,true);
+        }
+        if(g.mayhem.noticeTime>0 && !g.mayhem.latest.empty()) {
+            const float width=std::max(157.f,20.f+float(g.mayhem.latest.size())*8);
+            c.box(right-width,top+61,width,28,panel);
+            label(right-width+9,top+80,g.mayhem.latest,13,yellow,true);
+        }
     }
     float speed=std::hypot(g.car.vx,g.car.vz);
     c.box(left,584,190,115,ink);
@@ -298,7 +431,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         label(bx+8,691,"G",13,orange,true);
         label(bx+25,691,"SERVICE PARK",11,white,false,.75f);
     }
-    if (opt.showScores) {
+    if (opt.showScores && !g.racing()) {
         c.layer=.88f;
         float x=right-180,y=top+95;
         c.box(x,y,180,111,ink);

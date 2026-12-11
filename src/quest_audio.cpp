@@ -2,7 +2,7 @@
 #include <cmath>
 
 namespace fz {
-QuestAudio::QuestAudio() {
+QuestAudio::QuestAudio(const std::filesystem::path& assets):synth(assets) {
     AAudioStreamBuilder* builder{};
     if (AAudio_createStreamBuilder(&builder)!=AAUDIO_OK) return;
     AAudioStreamBuilder_setDirection(builder,AAUDIO_DIRECTION_OUTPUT);

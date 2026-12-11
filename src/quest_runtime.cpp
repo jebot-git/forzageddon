@@ -22,6 +22,7 @@
 #include "map_navigation.hpp"
 #include "render.hpp"
 #include "xr_view.hpp"
+#include "virtual_wheel.hpp"
 
 #include <algorithm>
 #include <array>
@@ -53,7 +54,7 @@ Function extension(XrInstance instance,const char* name) {
 
 std::filesystem::path copyAssets(ANativeActivity* activity) {
     const auto root=std::filesystem::path(activity->internalDataPath)/"assets";
-    std::filesystem::create_directories(root/"type");
+    std::filesystem::create_directories(root);
     using Asset=std::unique_ptr<AAsset,decltype(&AAsset_close)>;
     Asset index(AAssetManager_open(activity->assetManager,"runtime-files.txt",AASSET_MODE_BUFFER),AAsset_close);
     if(!index || !AAsset_getBuffer(index.get())) throw std::runtime_error("Missing APK runtime asset list");
@@ -69,6 +70,7 @@ std::filesystem::path copyAssets(ANativeActivity* activity) {
         if(revision==previous && std::filesystem::file_size(dest,ec)==expected && !ec) continue;
         Asset asset(AAssetManager_open(activity->assetManager,item.c_str(),AASSET_MODE_STREAMING),AAsset_close);
         if(!asset) throw std::runtime_error(std::string("Missing APK asset ")+item);
+        std::filesystem::create_directories(dest.parent_path());
         auto temp=dest; temp+=".tmp";
         std::ofstream out(temp,std::ios::binary|std::ios::trunc);
         std::array<char,16384> data{};
@@ -91,7 +93,7 @@ public:
     GLuint framebuffer{};
     std::unique_ptr<fz::WorldRenderer> renderer;
 
-    void open(const XrGraphicsRequirementsOpenGLESKHR& requirements,const iron::WorldMesh& world) {
+    void open(const XrGraphicsRequirementsOpenGLESKHR& requirements,const fz::Scene& scene) {
         display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if(display==EGL_NO_DISPLAY||!eglInitialize(display,nullptr,nullptr)||!eglBindAPI(EGL_OPENGL_ES_API))
             throw std::runtime_error("Cannot initialize EGL");
@@ -111,7 +113,7 @@ public:
         glGetIntegerv(GL_MINOR_VERSION,&minor);
         if(XR_MAKE_VERSION(major,minor,0)<requirements.minApiVersionSupported)
             throw std::runtime_error("OpenGL ES version below the headset runtime minimum");
-        renderer=std::make_unique<fz::WorldRenderer>(world);
+        renderer=std::make_unique<fz::WorldRenderer>(scene);
         glGenFramebuffers(1,&framebuffer);
         glEnable(GL_DEPTH_TEST);
     }
@@ -127,13 +129,14 @@ public:
             eglTerminate(display);
         }
     }
-    void draw(GLuint color,GLuint depth,int width,int height,const avp::Matrix& projection) {
+    void draw(GLuint color,GLuint depth,int width,int height,const avp::Matrix& projection,
+              const avp::Matrix& seatProjection) {
         glBindFramebuffer(GL_FRAMEBUFFER,framebuffer);
         glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,color,0);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depth);
         if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)
             throw std::runtime_error("Incomplete eye framebuffer");
-        renderer->draw(projection,width,height);
+        renderer->draw(projection,width,height,&seatProjection);
         const GLenum unused=GL_DEPTH_ATTACHMENT;
         glInvalidateFramebuffer(GL_FRAMEBUFFER,1,&unused);
         glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,0,0);
@@ -145,12 +148,17 @@ public:
 
 struct Buttons {
     fz::Controls car;
+    std::array<fz::TrackedGrip,2> grips{};
+    float shiftStick{};
     bool cycle{},recover{},menu{},recenter{},restart{};
 };
 class Touch {
     XrActionSet actions{};
     XrAction shiftDown{},shiftUp{},steer{},pedals{},throttle{},brake{},handbrake{},boost{},cycle{},recover{},menu{},recenter{},restart{};
     XrSession session{};
+    std::array<XrAction,2> gripPoses{};
+    std::array<XrSpace,2> gripSpaces{};
+    XrAction shiftStick{};
     bool boolean(XrAction action,bool press) const {
         XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
         info.action=action;
@@ -200,6 +208,9 @@ public:
         bind(menu,button,"menu","Pause and controls","/user/hand/left/input/menu/click");
         bind(recenter,button,"recenter","Recenter seat","/user/hand/left/input/thumbstick/click");
         bind(restart,button,"restart","Restart event","/user/hand/right/input/thumbstick/click");
+        bind(shiftStick,analog,"shift_stick","Gear selector","/user/hand/left/input/thumbstick/y");
+        bind(gripPoses[0],XR_ACTION_TYPE_POSE_INPUT,"left_grip","Left controller grip","/user/hand/left/input/grip/pose");
+        bind(gripPoses[1],XR_ACTION_TYPE_POSE_INPUT,"right_grip","Right controller grip","/user/hand/right/input/grip/pose");
         XrInteractionProfileSuggestedBinding suggest{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
         suggest.interactionProfile=path("/interaction_profiles/oculus/touch_controller");
         suggest.countSuggestedBindings=static_cast<uint32_t>(bindings.size());
@@ -209,8 +220,14 @@ public:
         attach.countActionSets=1;
         attach.actionSets=&actions;
         XR_CALL(xrAttachSessionActionSets(session,&attach));
+        for(size_t hand=0;hand<gripSpaces.size();++hand) {
+            XrActionSpaceCreateInfo space{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+            space.action=gripPoses[hand];
+            space.poseInActionSpace.orientation.w=1.f;
+            XR_CALL(xrCreateActionSpace(session,&space,&gripSpaces[hand]));
+        }
     }
-    Buttons sample() const {
+    Buttons sample(XrSpace base,XrTime time,bool steeringPoses) const {
         XrActiveActionSet active{actions,XR_NULL_PATH};
         XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
         sync.countActiveActionSets=1;
@@ -226,11 +243,35 @@ public:
         b.car.brake=std::max(axis(brake),-alt);
         b.car.shiftDown=boolean(shiftDown,true);
         b.car.shiftUp=boolean(shiftUp,true);
+        b.shiftStick=axis(shiftStick);
+        if(steeringPoses) {
+            b.grips[0].held=boolean(shiftDown,false);
+            b.grips[1].held=boolean(shiftUp,false);
+            constexpr auto tracked=XR_SPACE_LOCATION_POSITION_VALID_BIT|XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+            for(size_t hand=0;hand<gripSpaces.size();++hand) {
+                XrActionStateGetInfo get{XR_TYPE_ACTION_STATE_GET_INFO};
+                get.action=gripPoses[hand];
+                XrActionStatePose state{XR_TYPE_ACTION_STATE_POSE};
+                XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+                if(xrGetActionStatePose(session,&get,&state)!=XR_SUCCESS || !state.isActive ||
+                   xrLocateSpace(gripSpaces[hand],base,time,&location)!=XR_SUCCESS) continue;
+                auto& grip=b.grips[hand];
+                const auto p=location.pose.position;
+                grip.x=p.x; grip.y=p.y; grip.z=p.z;
+                grip.tracked=(location.locationFlags&tracked)==tracked;
+            }
+        }
         b.car.handbrake=boolean(handbrake,false);
         b.car.boost=boolean(boost,false);
         b.cycle=boolean(cycle,true); b.recover=boolean(recover,true); b.menu=boolean(menu,true);
         b.recenter=boolean(recenter,true); b.restart=boolean(restart,true);
         return b;
+    }
+    void closeSpaces() {
+        for(auto& space:gripSpaces) {
+            if(space) xrDestroySpace(space);
+            space=XR_NULL_HANDLE;
+        }
     }
     void close() {
         if(actions) xrDestroyActionSet(actions);
@@ -249,11 +290,14 @@ class Quest {
     android_app* app;
     fz::QuestWheel wheel;
     fz::Game game;
+    fz::MainMenu menu{true,true};
+    const std::filesystem::path assets;
     fz::QuestAudio audio;
     fz::Scene scene;
     Graphics graphics;
     Touch touch;
     fz::SeatedView seat;
+    fz::VirtualWheel virtualWheel;
     XrInstance instance{};
     XrSystemId system{};
     XrSession session{};
@@ -266,7 +310,9 @@ class Quest {
     std::array<Eye,2> eyes{};
 
     void quiet() {
-        wheel.clear();
+        wheel.pause();
+        virtualWheel.reset();
+        virtualWheel.shift(0.f,false);
         touchNeedsNeutral=true;
         audio.update(game,{},false);
         lastTime=0;
@@ -317,7 +363,7 @@ class Quest {
         XrGraphicsRequirementsOpenGLESKHR req{XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_ES_KHR};
         auto requirements=extension<PFN_xrGetOpenGLESGraphicsRequirementsKHR>(instance,"xrGetOpenGLESGraphicsRequirementsKHR");
         XR_CALL(requirements(instance,system,&req));
-        graphics.open(req,scene.environment());
+        graphics.open(req,scene);
         XrGraphicsBindingOpenGLESAndroidKHR binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR};
         binding.display=graphics.display; binding.config=graphics.config; binding.context=graphics.context;
         XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO};
@@ -403,26 +449,59 @@ class Quest {
     }
     void advance(XrTime time) {
         const bool focused=resumed&&windowFocused&&state==XR_SESSION_STATE_FOCUSED;
+        const bool menuFrame=menu.open();
         Buttons input{};
         if(focused) {
-            input=touch.sample();
+            wheel.poll();
+            const bool virtualMode=wheel.virtualWheelEnabled();
+            const bool physicalSteering=wheel.hasPhysicalSteering();
+            input=touch.sample(local,time,virtualMode && !physicalSteering && !help && !menu.open() && !game.eventPanelOpen());
             if(touchNeedsNeutral) {
                 if(input.car.throttle<.12f&&input.car.brake<.12f&&!input.car.handbrake&&!input.car.boost)
                     touchNeedsNeutral=false;
                 input={};
             }
-            wheel.poll();
-            input.car=fz::mergeControls(input.car,wheel.controls());
+            const auto physicalInput=wheel.controls();
             auto buttons=wheel.commands();
             input.cycle|=buttons.cycle;
             input.recover|=buttons.recover;
             input.recenter|=buttons.recenter;
             input.restart|=buttons.restart;
             input.menu|=buttons.guide;
-            if (!game.handleEventPanel(input.restart,input.menu || input.cycle || input.recover)) {
-                if(input.menu) help=!help;
+            if(menu.open()){
+                virtualWheel.reset();
+                virtualWheel.shift(0.f,false);
+                menu.trackedWheel=wheel.virtualWheelEnabled();
+                menu.stick(input.shiftStick);
+                if(input.cycle || buttons.shiftDown)menu.move(-1);
+                if(input.recover || buttons.shiftUp)menu.move(1);
+                if(input.restart){
+                    switch(menu.activate()){
+                    case fz::MenuAction::Drive: help=false; break;
+                    case fz::MenuAction::Workshop: help=true; game.garagePage=fz::Game::GaragePage::Workshop; break;
+                    case fz::MenuAction::Radio: game.toggleRadio(); break;
+                    case fz::MenuAction::Steering:
+                        menu.trackedWheel=!menu.trackedWheel;
+                        menu.saved=wheel.setVirtualWheel(menu.trackedWheel);
+                        break;
+                    case fz::MenuAction::Quit: quit=true; break;
+                    }
+                }
+            } else if (!game.handleEventPanel(input.restart,input.menu || input.cycle || input.recover)) {
+                if(input.menu){ if(help)help=false; else menu.show(); }
+                const bool drivingInput=!help && !menuFrame && !menu.open() && !game.eventPanelOpen();
+                const bool useVirtual=virtualMode && drivingInput && !physicalSteering && seat.ready() &&
+                                      !input.recenter && !recenterRequested;
+                if(virtualMode && drivingInput && physicalSteering) input.car.steer=0.f;
+                const auto [seatRightX,seatRightZ]=seat.seatRightXZ();
+                if(const auto steer=virtualWheel.steer(input.grips,seatRightX,seatRightZ,useVirtual)) input.car.steer=*steer;
+                const int trackedShift=virtualWheel.shift(input.shiftStick,useVirtual);
+                const bool gripPaddles=help || !virtualMode || physicalSteering;
+                if(!gripPaddles) input.car.shiftDown=input.car.shiftUp=false;
+                input.car=fz::mergeControls(input.car,physicalInput);
                 game.garageButtons(help,input.car.handbrake,input.car.boost);
-                game.paddles(help,input.car.shiftDown||buttons.shiftDown,input.car.shiftUp||buttons.shiftUp);
+                game.paddles(help,input.car.shiftDown||buttons.shiftDown||trackedShift<0,
+                                  input.car.shiftUp||buttons.shiftUp||trackedShift>0);
                 input.car.shiftDown=input.car.shiftUp=false;
                 if(input.recenter) {
                     if(help) game.nextGaragePage();
@@ -443,12 +522,12 @@ class Quest {
             }
         }
         constexpr double step=1./120.;
-        if(focused&&!help&&!game.eventPanelOpen()&&lastTime) {
+        if(focused&&!menuFrame&&!menu.open()&&!help&&!game.eventPanelOpen()&&lastTime) {
             remainder+=std::clamp(double(time-lastTime)*1.e-9,0.,.10);
             while(remainder>=step) { game.step(input.car,static_cast<float>(step)); remainder-=step; }
         } else remainder=0;
-        lastTime=focused&&!help&&!game.eventPanelOpen()?time:0;
-        audio.update(game,input.car,focused&&!help&&!game.eventPanelOpen());
+        lastTime=focused&&!menuFrame&&!menu.open()&&!help&&!game.eventPanelOpen()?time:0;
+        audio.update(game,input.car,focused&&!menuFrame&&!menu.open()&&!help&&!game.eventPanelOpen());
     }
     bool project(XrTime time,std::array<XrCompositionLayerProjectionView,2>& layers) {
         XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
@@ -463,18 +542,25 @@ class Quest {
             quiet();
             return false;
         }
-        advance(time);
         if(spaceChange&&time>=spaceChange) {recenterRequested=true;spaceChange=0;}
+        advance(time);
         if(!seat.ready()||recenterRequested) {
             XrSpaceLocation center{XR_TYPE_SPACE_LOCATION};
             XR_CALL(xrLocateSpace(head,local,time,&center));
             constexpr auto tracked=XR_SPACE_LOCATION_ORIENTATION_VALID_BIT|XR_SPACE_LOCATION_POSITION_VALID_BIT;
             if((center.locationFlags&tracked)!=tracked) return false;
             seat.recenter(center.pose);
+            virtualWheel.reset();
             recenterRequested=false;
         }
         auto camera=fz::seatCamera(game);
-        graphics.renderer->update(scene,camera,game,{help,false,true,true});
+        auto headPose=views[0].pose;
+        headPose.position={(views[0].pose.position.x+views[1].pose.position.x)*.5f,
+                           (views[0].pose.position.y+views[1].pose.position.y)*.5f,
+                           (views[0].pose.position.z+views[1].pose.position.z)*.5f};
+        const auto notificationView=seat.headCamera(camera,headPose);
+        if(menu.open())menu.radioTitle=audio.radioTitle(game.car.x,game.car.z);
+        graphics.renderer->update(scene,camera,game,{help,false,true,true,menu.open()?&menu:nullptr,wheel.virtualWheelEnabled()},&notificationView);
         for(size_t i=0;i<eyes.size();i++) {
             const auto& eye=eyes[i];
             uint32_t index{};
@@ -485,7 +571,8 @@ class Quest {
             XR_CALL(xrWaitSwapchainImage(eye.chain,&wait));
             XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
             try {
-                graphics.draw(eye.images.at(index).image,eye.depth,eye.width,eye.height,seat.projection(camera,views[i]));
+                graphics.draw(eye.images.at(index).image,eye.depth,eye.width,eye.height,
+                              seat.projection(camera,views[i]),seat.projectionForSeat(views[i]));
             } catch(...) {
                 xrReleaseSwapchainImage(eye.chain,&release);
                 throw;
@@ -521,7 +608,8 @@ class Quest {
         XR_CALL(xrEndFrame(session,&end));
     }
 public:
-    explicit Quest(android_app* app):app(app),wheel(app->activity),scene(copyAssets(app->activity)) {
+    explicit Quest(android_app* app):app(app),wheel(app->activity),assets(copyAssets(app->activity)),
+        audio(assets),scene(assets) {
         game.useGarageFile(std::filesystem::path(app->activity->internalDataPath)/"garage.cfg");
         app->userData=this;
         app->onAppCmd=[](android_app* a,int32_t cmd){static_cast<Quest*>(a->userData)->command(cmd);};
@@ -536,6 +624,7 @@ public:
             if(eye.depth) glDeleteRenderbuffers(1,&eye.depth);
             if(eye.chain) xrDestroySwapchain(eye.chain);
         }
+        touch.closeSpaces();
         if(head) xrDestroySpace(head);
         if(local) xrDestroySpace(local);
         if(session) xrDestroySession(session);

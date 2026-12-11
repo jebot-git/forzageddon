@@ -28,6 +28,9 @@ int main() {
     quad(road,{-10,0,0},{10,0,0},{10,0,40},{-10,0,40},{.5f,.5f,.5f});
     quad(road,{-5,.01f,4},{5,.01f,4},{5,.01f,5},{-5,.01f,5},{.95f,.95f,.95f});
     quad(obstacle,{-1.1f,0,9},{1.1f,0,9},{1.1f,2,9},{-1.1f,2,9},{.6f,.3f,.2f});
+    // A small rise on one half of the carriageway, viewed under grazing light.
+    quad(road,{-3,0,13},{-.3f,0,13},{-.3f,.16f,15},{-3,.16f,15},{.5f,.5f,.5f});
+    quad(road,{-3,.16f,15},{-.3f,.16f,15},{-.3f,0,16},{-3,0,16},{.5f,.5f,.5f});
     for(int kind=1;kind<=3;++kind) {
         const auto start=road.size();
         const float x=-8.f+kind*3.f;
@@ -74,10 +77,27 @@ int main() {
           "emissive textured world geometry remains bright when headlights are off");
     render(.9f,false,false);
     const auto lit=sample(0,18), shoulder=sample(4,18);
+    check(sample(-1.5f,17)>.78f*sample(1.5f,17),"low ridge leaves readable light on the road behind it");
     check(lit>dark+35 && shoulder>dark+20,"beam lights the receiving surface");
     check(std::abs(int(sample(8,10))-int(outside))<2,"unlit shoulder retains its original material");
     render(.9f,true,false);
     check(sample(0,18)<dark+6 && sample(4,18)>shoulder-4,"foreground wall shadows road while its sides stay lit");
+    WorldMesh localObstacle;
+    quad(localObstacle,{-1.1f,0,0},{1.1f,0,0},{1.1f,2,0},{-1.1f,2,0},{.6f,.3f,.2f});
+    quad(localObstacle,{-1.1f,1,1},{1.1f,1,1},{1.1f,1,3},{-1.1f,1,3},{1,0,0});
+    auto cached=meshRenderer.upload(localObstacle);
+    const auto model=avp::translation(0,0,9);
+    const fz::Headlights::Slice floor{ground.vao,0,ground.count}, instance{cached.vao,0,cached.count,&model};
+    lamps.prepare(frame,std::span(&floor,1),std::span(&instance,1));
+    glViewport(0,0,width,height);
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    lamps.draw(frame,.9f,std::span(&floor,1),std::span(&instance,1));
+    check(sample(0,18)<dark+6 && sample(4,18)>shoulder-4,"cached mesh casts a shadow at its world pose");
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    lamps.draw(frame,0,std::span(&floor,1),std::span(&instance,1));
+    check(sample(0,11)>dark+20 && std::abs(int(sample(0,2))-int(dark))<2,
+          "cached mesh is drawn at its world pose in the color pass");
+    meshRenderer.release(cached);
     render(0,false,true);
     const auto shadowedPaint=sample(0,4.5f),shadowedRoad=sample(0,3.8f);
     check(shadowedPaint<stripe-15 && shadowedPaint>shadowedRoad+9,"contact shadow preserves paint contrast beneath the car");

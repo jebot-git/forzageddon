@@ -3,7 +3,7 @@
 #include <SDL.h>
 
 namespace fz {
-DriveAudio::DriveAudio() {
+DriveAudio::DriveAudio(const std::filesystem::path& assets):synth(assets) {
     initialized = SDL_InitSubSystem(SDL_INIT_AUDIO) == 0;
     if (!initialized) return;
     SDL_AudioSpec format{};
@@ -14,7 +14,6 @@ DriveAudio::DriveAudio() {
     format.callback = callback;
     format.userdata = this;
     device = SDL_OpenAudioDevice(nullptr, 0, &format, nullptr, 0);
-    if (device) SDL_PauseAudioDevice(device, 0);
 }
 
 DriveAudio::~DriveAudio() {
@@ -22,8 +21,13 @@ DriveAudio::~DriveAudio() {
     if (initialized) SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
 
-void DriveAudio::update(const Game& game,const Controls& input,bool driving) {
-    if (device) synth.update(game,input,driving);
+void DriveAudio::update(const Game& game,const Controls& input,bool driving,bool inMenu) {
+    if (!device) return;
+    synth.update(game,input,driving);
+    if (playing==inMenu) {
+        playing=!inMenu;
+        SDL_PauseAudioDevice(device,playing?0:1);
+    }
 }
 
 void SDLCALL DriveAudio::callback(void* self, Uint8* bytes, int length) {

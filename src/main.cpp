@@ -20,17 +20,18 @@ namespace {
 using namespace fz;
 constexpr float tick=1.f/120;
 struct Options {
-    bool offscreen{},desktop{},strictXR{},seat{},demo{},verify{},service{},map{};
+    bool offscreen{},desktop{},strictXR{},seat{},demo{},verify{},service{},map{},modeSelected{};
+    bool startMenu() const { return !(modeSelected || garage>=0 || demo || service || map || seat); }
     int frames{},route{},garage{-1};
     std::filesystem::path screenshot,assets;
     Mode mode=Mode::Roam;
     Environment environment;
 };
 void usage() {
-    std::cout << "forzageddon [--vr | --desktop | --offscreen] [--mode roam|circuit|rally|junction]\n"
+    std::cout << "forzageddon [--vr | --desktop | --offscreen] [--mode roam|circuit|rally|junction|drag|time-attack|stunt]\n"
                  "            [--frames N] [--screenshot FILE.ppm] [--assets DIRECTORY] [--demo] [--service] [--seat-view] [--verify-frame]\n"
                  "            [--route INDEX | --garage INDEX] [--map] [--weather clear|rain|fog|snow] [--hour 0..24]\n"
-                 "OpenXR by default. Touch, USB wheel, WASD or arrows to drive. B opens the region map. G opens the workshop. Escape to quit.\n";
+                 "OpenXR by default. Touch, USB wheel, WASD or arrows to drive. B opens the region map. G opens the workshop. Enter to drive from the main menu. Escape returns to the menu.\n";
 }
 Options parse(int argc,char** argv) {
     Options opts;
@@ -76,10 +77,14 @@ Options parse(int argc,char** argv) {
             if (err!=std::errc{} || ptr!=arg.data()+arg.size() || opts.frames<1)
                 throw std::invalid_argument("--frames needs a positive integer");
         } else if (flag=="--mode") {
+            opts.modeSelected=true;
             auto mode=argument();
             if (mode=="circuit") opts.mode=Mode::Circuit;
             else if (mode=="rally") opts.mode=Mode::Rally;
             else if (mode=="junction") opts.mode=Mode::Junction;
+            else if (mode=="drag") opts.mode=Mode::Drag;
+            else if (mode=="time-attack") opts.mode=Mode::TimeAttack;
+            else if (mode=="stunt") opts.mode=Mode::Stunt;
             else if (mode!="roam") throw std::invalid_argument("Unknown mode "+mode);
         } else throw std::invalid_argument("Unknown option "+flag);
     }
@@ -89,8 +94,8 @@ Options parse(int argc,char** argv) {
         throw std::invalid_argument("Frame capture and scripted demos use --offscreen or --desktop");
     if (opts.garage>=0 && opts.mode!=Mode::Roam)
         throw std::invalid_argument("--garage starts in free drive");
-    if (opts.route && opts.mode!=Mode::Circuit && opts.mode!=Mode::Rally)
-        throw std::invalid_argument("--route requires a circuit or rally");
+    if (opts.route && opts.mode==Mode::Roam)
+        throw std::invalid_argument("--route requires an event mode");
     if (!opts.frames && opts.offscreen) opts.frames=1;
     return opts;
 }
@@ -124,7 +129,7 @@ void capture(int width,int height,const Options& opts) {
 
 int play(const Options& opts) {
     if (!opts.desktop && !opts.offscreen && !opts.demo && !opts.verify && !opts.service && opts.screenshot.empty()) {
-        int result=playOpenXR(assetsPath(opts),opts.mode,opts.strictXR,opts.frames,opts.environment,opts.route,opts.garage,opts.map);
+        int result=playOpenXR(assetsPath(opts),opts.mode,opts.strictXR,opts.frames,opts.environment,opts.route,opts.garage,opts.map,opts.startMenu());
         if (result>=0) return result;
     }
     xr64::Config config;
@@ -139,11 +144,13 @@ int play(const Options& opts) {
     game.start(opts.mode,opts.route);
     if (opts.garage>=0 && !game.travelToGarage(opts.garage)) throw std::invalid_argument("Unknown garage");
     game.environment=opts.environment;
-    Scene scene(assetsPath(opts));
-    WorldRenderer renderer(scene.environment());
+    const auto assets=assetsPath(opts);
+    Scene scene(assets);
+    WorldRenderer renderer(scene);
     std::unique_ptr<DriveAudio> sound;
     std::unique_ptr<Wheel> wheel;
-    if (!opts.offscreen) { sound=std::make_unique<DriveAudio>(); wheel=std::make_unique<Wheel>(); }
+    if (!opts.offscreen) { sound=std::make_unique<DriveAudio>(assets); wheel=std::make_unique<Wheel>(); }
+    MainMenu menu(opts.startMenu());
     HudOptions hud;
     hud.help=opts.service || opts.map;
     if (opts.map) {
@@ -162,10 +169,12 @@ int play(const Options& opts) {
         double delta=opts.offscreen?1./60:std::clamp(std::chrono::duration<double>(now-last).count(),0.,.125);
         last=now;
         Controls controls;
+        bool focused=false;
+        const bool menuFrame=menu.open();
         if (!opts.offscreen) {
             SDL_PumpEvents();
             const Uint8* keys=SDL_GetKeyboardState(nullptr);
-            bool focused=SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS;
+            focused=SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS;
             auto wheelInput=wheel->sample(focused);
             auto commands=wheel->commands();
             auto interact=[&]() {
@@ -174,15 +183,42 @@ int play(const Options& opts) {
                 cameraYaw=game.car.yaw;
             };
             bool quit=false;
+            auto selectMenu=[&]{
+                switch(menu.activate()){
+                case MenuAction::Workshop: hud.help=true; game.garagePage=Game::GaragePage::Workshop; break;
+                case MenuAction::Drive: hud.help=false; break;
+                case MenuAction::Quit: quit=true; break;
+                case MenuAction::Radio: game.toggleRadio(); break;
+                case MenuAction::Steering: break;
+                }
+            };
             SDL_Event event;
             while(SDL_PollEvent(&event)) {
                 if(event.type==SDL_QUIT || (event.type==SDL_WINDOWEVENT && event.window.event==SDL_WINDOWEVENT_CLOSE)) quit=true;
+                if(focused && menu.open() && (event.type==SDL_MOUSEMOTION ||
+                    (event.type==SDL_MOUSEBUTTONDOWN && event.button.button==SDL_BUTTON_LEFT))){
+                    int winW,winH;
+                    SDL_GetWindowSize(window,&winW,&winH);
+                    const bool click=event.type==SDL_MOUSEBUTTONDOWN;
+                    const float scale=720.f/std::max(winH,1);
+                    if(menu.point((click?event.button.x:event.motion.x)*scale,
+                                  (click?event.button.y:event.motion.y)*scale,winW*scale) && click)selectMenu();
+                    continue;
+                }
                 if(!focused || event.type!=SDL_KEYDOWN || event.key.repeat) continue;
                 if(event.key.keysym.sym==SDLK_w && (event.key.keysym.mod&KMOD_CTRL)) quit=true;
                 const auto key=event.key.keysym.scancode;
+                if(menu.open()){
+                    if(key==SDL_SCANCODE_UP || key==SDL_SCANCODE_W)menu.move(-1);
+                    if(key==SDL_SCANCODE_DOWN || key==SDL_SCANCODE_S)menu.move(1);
+                    if(key==SDL_SCANCODE_RETURN || key==SDL_SCANCODE_SPACE)selectMenu();
+                    if(key==SDL_SCANCODE_ESCAPE)quit=true;
+                    continue;
+                }
+                if(menuFrame)continue;
                 if (game.handleEventPanel(key==SDL_SCANCODE_RETURN,key==SDL_SCANCODE_ESCAPE || key==SDL_SCANCODE_F)) continue;
                 switch(event.key.keysym.scancode) {
-                case SDL_SCANCODE_ESCAPE: if (hud.help) hud.help=false; else quit=true; break;
+                case SDL_SCANCODE_ESCAPE: if (hud.help) hud.help=false; else menu.show(); break;
                 case SDL_SCANCODE_H:
                 case SDL_SCANCODE_G: hud.help=!hud.help; break;
                 case SDL_SCANCODE_B:
@@ -217,8 +253,12 @@ int play(const Options& opts) {
                 }
             }
             if (quit) break;
-            if (!game.handleEventPanel(commands.restart,commands.guide || commands.cycle || commands.recover)) {
-                if (commands.guide) hud.help=!hud.help;
+            if(menu.open() && focused){
+                if(commands.cycle || commands.shiftDown || commands.menuUp)menu.move(-1);
+                if(commands.recover || commands.shiftUp || commands.menuDown)menu.move(1);
+                if(commands.restart || commands.menuAccept)selectMenu();
+            } else if (!menuFrame && !game.handleEventPanel(commands.restart,commands.guide || commands.cycle || commands.recover)) {
+                if(commands.guide){ if(hud.help)hud.help=false; else menu.show(); }
                 if (hud.help) {
                     if (commands.recenter) game.nextGaragePage();
                     if (game.garagePage==Game::GaragePage::Map && commands.restart && activateMapDestination(game)) {
@@ -234,8 +274,9 @@ int play(const Options& opts) {
             controls.handbrake=keys[SDL_SCANCODE_SPACE];
             controls.boost=keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
             controls=mergeControls(controls,wheelInput);
-            game.garageButtons(hud.help && focused,controls.handbrake,controls.boost);
-            if (focused) game.paddles(hud.help,commands.shiftDown,commands.shiftUp);
+            if(quit)break;
+            game.garageButtons(!menuFrame && !menu.open() && hud.help && focused,controls.handbrake,controls.boost);
+            if (focused && !menuFrame && !menu.open()) game.paddles(hud.help,commands.shiftDown,commands.shiftUp);
             if (!focused) controls={};
             SDL_GL_GetDrawableSize(window,&width,&height);
         }
@@ -244,7 +285,9 @@ int play(const Options& opts) {
             controls.handbrake=game.worldTime<1.6f;
             controls.steer=game.worldTime>2.65f && game.worldTime<3.12f?.47f:0;
         }
-        if (!hud.help && !game.eventPanelOpen()) {
+        const int crashes=game.mayhem.score.crashes;
+        const bool wasTotalled=game.car.damage.totalled;
+        if (!menuFrame && !menu.open() && !hud.help && !game.eventPanelOpen()) {
             accumulator+=delta;
             while (accumulator+1.e-8>=tick) {
                 game.step(controls,tick);
@@ -252,11 +295,23 @@ int play(const Options& opts) {
                 accumulator-=tick;
             }
         }
-        if (sound) sound->update(game,controls,!hud.help && !game.eventPanelOpen());
+        const bool driving=focused && !menuFrame && !menu.open() && !hud.help && !game.eventPanelOpen();
+        if (wheel) wheel->feedback(game.car,driving,game.mayhem.score.crashes>crashes || (!wasTotalled && game.car.damage.totalled));
+        if (sound) sound->update(game,controls,driving,menu.open());
         const float aspect=float(std::max(width,1))/std::max(height,1);
-        cam=seated?seatCamera(game):chaseCamera(game,cameraYaw,aspect);
+        cam=seated?seatCamera(game):chaseCamera(game,cameraYaw+(menu.open()?2.45f:0.f),aspect);
+        if(menu.open() && !seated){
+            // Frame the parked car alongside the title at desktop aspect ratios.
+            const float angle=std::min(.24f,std::max(0.f,aspect-1.f)*.32f);
+            const auto forward=cam.forward;
+            cam.forward=forward*std::cos(angle)-cam.right*std::sin(angle);
+            cam.right=cam.right*std::cos(angle)+forward*std::sin(angle);
+            cam.slope*=.87f;
+        }
         cam.aspect=aspect;
         hud.vr=seated;
+        if(menu.open() && sound)menu.radioTitle=sound->radioTitle(game.car.x,game.car.z);
+        hud.menu=menu.open()?&menu:nullptr;
         renderer.update(scene,cam,game,hud);
         renderer.draw(cam.projection(),width,height);
         if (opts.verify) {
@@ -273,12 +328,14 @@ int play(const Options& opts) {
         if(window) renderer.draw(cam.projection(),width,height);
         capture(width,height,opts);
     }
-    if (opts.frames || opts.offscreen || opts.demo)
+    if (opts.frames || opts.offscreen || opts.demo) {
         std::cout<<game.eventName()<<" | position "<<game.car.x<<", "<<game.car.z
-                 <<" | speed "<<std::round(3.6f*std::hypot(game.car.vx,game.car.vz))<<" km/h | score "
-                 <<game.mayhem.score.total()<<" (kill "<<game.mayhem.score.killPoints<<", crash "
-                 <<game.mayhem.score.crashPoints<<", burnout "<<game.mayhem.score.burnoutPoints<<", gore "
-                 <<game.mayhem.score.gorePoints<<")\n";
+                 <<" | speed "<<std::round(3.6f*std::hypot(game.car.vx,game.car.vz))<<" km/h";
+        if(game.racing()) std::cout<<" | time "<<game.elapsed<<" s | penalty "<<game.racePenalty<<" s\n";
+        else std::cout<<" | score "<<game.mayhem.score.total()<<" (kill "<<game.mayhem.score.killPoints<<", crash "
+                      <<game.mayhem.score.crashPoints<<", burnout "<<game.mayhem.score.burnoutPoints<<", gore "
+                      <<game.mayhem.score.gorePoints<<")\n";
+    }
     if (opts.verify) {
         const auto& stats=renderer.stats();
         std::cout<<"World stream | "<<stats.cells<<" resident chunks, "<<stats.gpuVertices<<" static vertices, "

@@ -13,10 +13,10 @@ struct StreamStats {
 };
 class WorldRenderer {
 public:
-    explicit WorldRenderer(const iron::WorldMesh& scenery);
+    explicit WorldRenderer(const Scene&);
     ~WorldRenderer();
-    void update(Scene&,const Camera&,const Game&,HudOptions);
-    void draw(const avp::Matrix& projection,int width,int height);
+    void update(Scene&,const Camera&,const Game&,HudOptions,const Camera* notificationView=nullptr);
+    void draw(const avp::Matrix& projection,int width,int height,const avp::Matrix* seatProjection=nullptr);
     const StreamStats& stats() const { return totals; }
 private:
     struct StaticMesh {
@@ -43,11 +43,23 @@ private:
     std::optional<ChunkKey> center;
     iron::Vec3 cameraEye;
     std::vector<DrawRange> movingRanges;
+    std::vector<DrawBounds> nearbyBuildings;
+    struct Candidate {const StaticRange* part; GLuint vao; float distance; Visibility::ProjectedBounds bounds;};
+    std::vector<Candidate> candidates;
+    std::vector<Headlights::Slice> terrainSlices,movingSlices;
+    struct TrafficDraw {
+        DrawRange range;
+        avp::Matrix model;
+    };
+    iron::MeshRenderer::GpuMesh trafficMesh;
+    std::array<DrawRange,trafficVariants> trafficRanges{};
+    std::vector<TrafficDraw> trafficDraws;
     StreamStats totals;
     iron::MeshRenderer renderer;
     Headlights headlights;
     float headlightStrength{};
     iron::MeshRenderer::GpuMesh actors,sky,overlay,mirrorGlass,instruments;
+    std::optional<avp::Matrix> garageProjection;
     std::array<Mirror,3> mirrorRig{};
     GLuint mirrorFramebuffer{},mirrorTexture{},mirrorDepth{};
     int reflectedVertices{};

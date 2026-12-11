@@ -84,3 +84,15 @@ These are level-ground Cinder R4 measurements at 120 Hz, on standard stage tires
 | Asphalt | 31.8 | 43.4 | 71.6 | 86.5 / 73.0 / 42.7 |
 | Gravel | 47.8 | 55.2 | 68.6 | 63.2 / 53.5 / 39.8 |
 | Grass | 59.2 | 83.2 | 83.7 | 45.3 / 20.1 / 17.0 |
+
+### Steering feedback and surface check
+
+Front tire lateral force produces a self-aligning moment using a nominal 65 mm pneumatic trail. The model reduces that trail as the contact patch reaches its combined-grip limit and suppresses torque without ground contact. The Linux force-feedback path scales that moment for supported wheels. The vehicle model retains simplified torque curves, suspension and tire parameters.
+
+The release test applies full braking to the starter car from 100 km/h on level ground and measures distance down to 0.5 m/s. These are simulation results.
+
+| Surface | Dry | Wet | Snow |
+| --- | ---: | ---: | ---: |
+| Asphalt | 31.8 m | 43.4 m | 71.6 m |
+| Gravel | 47.8 m | 55.2 m | 68.6 m |
+| Grass | 59.2 m | 83.2 m | 83.7 m |

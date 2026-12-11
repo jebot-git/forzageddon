@@ -1,8 +1,12 @@
 # Forzageddon
 
-A single-player open-world racing and rally game for desktop and seated OpenXR on Quest 3. Explore 238 km of paved roads and forest tracks in Wales, from Corris village to the Dyfi valleys. The fictional Cinder Vale industrial district connects to the Welsh road network and retains its crash junction, traffic and quarry. The game uses XR64, Gouraud-shaded scenery and native MD3 vehicles.
+A single-player open-world racing and rally game for desktop and seated OpenXR on Quest 3. Explore 267 km of roads and forest tracks across the Dyfi valleys and four linked Welsh rally venues. The fictional Cinder Vale industrial district connects to the Welsh road network and retains its crash junction, traffic and quarry. The game uses XR64, Gouraud-shaded scenery and native MD3 vehicles.
 
-![Dyfi Forest region map with circuits, rally starts and service garages](docs/dyfi-map.png)
+![Welsh rally region map with the Great Orme stage selected](docs/dyfi-map.png)
+
+On a normal launch, choose **Drive** to enter free drive with your saved car, or **Workshop** to change its setup first. On desktop, click a menu item or use the arrow keys and Enter. A gamepad uses D-pad up/down and A. In VR, use X/Y or the left stick to select, then click the right stick. **Steering** switches between thumbstick driving and the tracked wheel. Escape on desktop or the VR Menu button reopens the menu while driving. The **Radio** row shows the local station. Select it to turn the radio on or off. The garage saves this setting for the next drive. Explicit `--mode`, `--garage`, `--map`, `--service`, `--seat-view`, and `--demo` launches go straight to their requested view.
+
+The car radio tunes automatically as you drive. Cinder Vale has power pop, Dyfi has grunge and punk, Great Orme has coastal lo-fi, Mydroilyn has guitar jazz, Nant y Moch has night-driving synth, and Y Diafol has phonk. Each station cycles two full HoliznaCC0 recordings bundled as XR64 MOP1 scores for offline play. Radio volume drops during co-driver calls. Open the main menu to see the station and track or switch the radio off for your profile. The region map shows the station serving a selected destination. [Station playlists and music credits](assets/licenses/regional-radio.md)
 
 ## Play on Linux desktop
 
@@ -22,36 +26,36 @@ adb install -r forzageddon-quest3.apk
 adb shell am start -n io.github.jebotgit.forzageddon/android.app.NativeActivity
 ```
 
-Sit at the wheel before launch. The cockpit anchors to your initial seated pose. You can lean, look around, and recenter without moving the car. Quest runs the simulation and stereo renderer locally. A steering wheel must deliver standard Android joystick axes and button events to the game. Desktop OpenXR also supports wheels through SDL2. Separate pedals, combined pedals, inversion, deadzones, handbrake, boost, and event navigation are configurable. [Wheel setup and calibration](docs/wheels.md)
+Sit at the wheel before launch. The cockpit anchors to your initial seated pose. You can lean, look around, and recenter without moving the car. Quest runs the simulation and stereo renderer locally. A steering wheel must deliver standard Android joystick axes and button events to the game. Linux desktop and PCVR support SDL gamepads with rumble and wheels with compatible force feedback. A rig profile can map separate steering, pedal, H-pattern shifter and analog handbrake devices. [Wheel setup and calibration](docs/wheels.md)
 
 | Action | Quest Touch | Desktop keyboard |
 | --- | --- | --- |
-| Steer | Left stick | A / D or ← / → |
+| Steer | Left stick, or hold both grips and rotate your hands in tracked-wheel mode | A / D or ← / → |
 | Throttle / brake (automatic reverses at a stop) | Right / left trigger, or right stick up / down | W / S or ↑ / ↓ |
 | Handbrake / nitro | A / B | Space / Shift |
-| Pin an event in free drive | X cycles event destinations | N cycles all destinations, 1 circuit, 2 rally, 3 junction |
+| Pin an event in free drive | X cycles event destinations | N cycles discovered events, 1 circuit, 2 rally, 3 junction |
 | Leave an active event | X, then right stick click | F, then Enter |
 | Recover car | Y | R |
 | Enter a nearby event, confirm solo entry, or service at a garage | Right stick click | Enter |
-| Open region map | Menu, then left stick click to the map page | B |
+| Open region map | Menu → Workshop, then left stick click to the map page | B |
 | Pin previous / next destination on the map | A / B or grips | ↑ / ↓ |
 | Pin selected event or travel to selected garage from the map | Right stick click | Enter |
 | Center seat | Left stick click | C in desktop OpenXR |
-| Service park and pause | Menu | G or H |
+| Pause / open workshop | Menu → Workshop | Esc / G or H |
 | In service park, browse cars / stage setup / paint | X / Y / right stick click | 1 or 4 / 2 / 3 |
 | Select part / fit part in service park | A or B / left or right grip | ↑ or ↓ / ← or → |
 | Cycle workshop, career roster, driver guide and region map | Left stick click | Tab |
 | Select automatic / manual | Service park → Shift mode | M or service park → Shift mode |
-| Manual downshift / upshift | Left grip / right grip | Q / E |
+| Manual downshift / upshift | Left grip / right grip, or left stick down / up with tracked steering | Q / E |
 | Advance time / cycle weather while driving | Driver guide | T / Y |
 | Set time / weather with the driver guide open | Left / right grip | Q / E or wheel paddles |
 | Toggle cockpit and chase view | Seated cockpit | V in desktop window |
 
-## Explore Dyfi Forest
+## Explore the Welsh rally region
 
-The playable region spans 8.45 × 9.22 km. Roads, settlement locations, building sites and waterways come from an offline OpenStreetMap extract, with hills sampled from NASA/USGS SRTM elevations. The four regional tarmac circuits and three gravel stages use connected roads at real-world scale. The longest rally runs just over 12 km. Cinder Vale adds Foundry Circuit and Switchback Run. [Map data and provenance](data/region/README.md)
+The 24 events include seven circuits, seven point-to-point rallies, seven burnout score attacks, a drag sprint, a time attack and a ramp trial. All seven rallies follow Welsh competition roads. Three Bulldog Rally sections run in their Dyfi locations. Four more Welsh sections retain their full-scale road geometry, north orientation and local terrain, and are linked to Dyfi by in-game access roads. [Route sources and terrain](data/region/README.md)
 
-Open the region map and select a start or garage. The highlighted approach follows the road network from your car and updates as you drive. The map also shows the selected regional race course. Press **Enter** on a race to pin it, then drive to its roadside sign. Stop within 10 metres and press **Enter** to inspect the event. **Enter** starts the solo run and **Esc** backs out. Circuits, rally stages and Crash Junction all use this entry flow. The results screen returns you to free drive where you finished. Selecting a garage on the map still offers fast travel. Garages repair the car and open the workshop. The race flags and canopies use models from Kenney’s CC0 Racing Kit. [Kenney Racing Kit](https://kenney.nl/assets/racing-kit)
+A new garage profile shows Foundry Circuit, Great Orme 2011 Section, Crash Junction and the service garages. Drive within 55 metres of another event grid in Free Drive to discover it. The game saves discovered events and adds them to the map and waypoint shortcuts. Open the region map and select a known start or garage. The highlighted approach follows the road network from your car and updates as you drive. The map also shows the selected regional race course. Press **Enter** on a race to pin it, then drive to its roadside sign. Stop within 10 metres and press **Enter** to inspect the event. **Enter** starts the solo run and **Esc** backs out. All event types use this entry flow. The results screen returns you to free drive where you finished. Selecting a garage on the map still offers fast travel. Garages repair the car and open the workshop. The race flags and canopies use models from Kenney’s CC0 Racing Kit. [Kenney Racing Kit](https://kenney.nl/assets/racing-kit)
 
 The main roads carry two lanes. Narrow paved lanes and gravel tracks have distinct shoulders, with wheel tracks that follow the bends. Shingle banks mark river edges. Village streets have walking traffic on clear verges.
 
@@ -71,7 +75,7 @@ Career score and race results persist across launches. Earn 500 points for the L
 
 Choose one of four paint colors and a stage setup. Tarmac has slicks and stiff springs. Gravel raises the car and fits block tread and mudflaps. Raid adds taller tires, long-travel suspension, four auxiliary lamps and a skid plate. Each setup changes tire grip, spring travel and gearing. Customize each chassis further in the workshop. Swap the engine, six-speed gearbox, driven axles (AWD, FWD or RWD) and final drive. Tune the tire compound, spring package, brake bias and steering rack. Fit a Club, Sport or Works body kit independently of the mechanical setup. [Gearing and handling specifications](docs/driving-references.md)
 
-Automatic controls use the brake pedal for reverse at a stop. In manual, shift sequentially through reverse, neutral and six forward gears. The throttle powers the selected gear, and the brake pedal slows the car in either direction. The chase HUD shows shift mode, gear and RPM. In the cockpit, read speed, gear and engine RPM on the instrument panel. Two side mirrors and the interior rearview mirror show the road behind you. The transmission protects against over-revving on a downshift. The engine sound follows the selected cylinder count and RPM.
+Automatic controls use the brake pedal for reverse at a stop. In manual, shift sequentially through reverse, neutral and six forward gears. The throttle powers the selected gear, and the brake pedal slows the car in either direction. The chase HUD shows shift mode, gear and RPM. In the cockpit, read speed, gear and engine RPM on the instrument panel. Two side mirrors and the interior rearview mirror show the road behind you. The transmission protects against over-revving on a downshift. The engine mix follows the fitted motor, RPM and throttle. Each grounded tire contributes its own road, gravel or grass sound. In reverse the gearbox whine follows driven-wheel speed. [Recording sources and licenses](assets/licenses/driving-audio.md)
 
 A crash can crush the front, rear, left or right side through three damage stages. Several sides can deform at once. The service park shows each panel’s condition. Ordinary recovery retains dents. Recovering a totalled car replaces the chassis. Starting a new event repairs the car. The workshop saves a separate build for each car across events and launches.
 
@@ -89,9 +93,12 @@ Press **T** to advance to the next time of day and **Y** to change the forecast.
 
 ## Events
 
-- **Foundry Circuit** runs through seven ordered gates on asphalt with moving traffic. A cleaner second run can beat the ghost of your session best.
-- **Switchback Run** follows ten gates through the gravel quarry. Grip, braking distance, weight transfer, and rolling resistance change with the surface. Recovering a car in either timed event adds three seconds.
-- **Crash Junction** gives you 45 seconds to score. Checking a traffic car sends the wreck into other vehicles and breakable cargo. Successive crashes within three seconds increase the multiplier. Two launch ramps let you clear movable barriers and tire stacks or land among traffic. Pedestrian impacts award kill and gore points, scatter tumbling MD3 pieces, and leave blood that tires can carry across the road. Frontal hits can splash the windshield in the seated view. Witnesses scatter from a nearby impact when they can see it. Each pedestrian leaves six pieces from their own model, including their hair and clothing. Lamps and signposts bend on contact and can break loose under a harder strike by the player or a moving wreck.
+- **Foundry Circuit** runs through seven ordered gates on closed asphalt roads. A cleaner second run can beat the ghost of your session best.
+- **Great Orme 2011 Section** follows the tarmac of Marine Drive above the coast. Grip, braking distance, weight transfer, and rolling resistance change with the surface. Recovering a car in a timed event adds three seconds.
+- **Drag** times a standing-start sprint to the finish. **Time attack** times a short course through ordered gates. The **stunt trial** requires a qualifying ramp landing before the finish gate counts.
+- Timed courses close to ordinary road traffic. Spectators and barriers line the active course. Striking a spectator adds five seconds. Course equipment can also incur a time penalty. The finish clock includes penalties, and driving incidents earn no career or event points during a timed run.
+- **Crash Junction** gives you 45 seconds to score. Checking a traffic car sends the wreck into other vehicles and breakable cargo. Successive crashes within three seconds increase the multiplier. Crash Junction starts on the Foundry connector, with oncoming traffic and breakable targets. Pedestrian impacts award kill and gore points, scatter tumbling MD3 pieces, and leave blood that tires can carry across the road. Frontal hits can splash the windshield in the seated view. Witnesses scatter from a nearby impact when they can see it. Each pedestrian leaves six pieces from their own model, including their hair and clothing. Lamps and signposts bend on contact and can break loose under a harder strike by the player or a moving wreck.
+- **Regional score attacks** use the same 45-second clock and track each site's best score separately. Paved sites around the valley give you space for standing burnouts, approaching traffic, and breakable targets.
 - **Free Drive** starts on Foundry Boulevard. Hold throttle and handbrake at low speed to score a standing burnout. Release the handbrake to launch. Tire spin earns nitro.
 
 ![Cockpit instruments and all three mirrors during a run in Cinder Vale](docs/driver-seat.jpg)
@@ -118,21 +125,21 @@ To chain a Burnout, start with a full tank and keep nitro held for one complete 
 
 ## Build
 
-Clone with the XR64 submodule. The prototype pins upstream main at `40e96de32d41eb778de022a31fd569d4bfc5d523`.
+Clone with the pinned XR64 submodule for full-length MOP1 radio playback.
 
 ```sh
 git clone --recurse-submodules https://github.com/jebot-git/forzageddon.git
 cd forzageddon
 ```
 
-**Quest 3.** On Linux, install Python 3, CMake 3.20+, Ninja, JDK 17+, the Android SDK, and an ARM64 Android NDK. The verified build used NDK 29.0.14206865, SDK platform 36, and Build Tools 36.1.0. Set `ANDROID_HOME` and `JAVA_HOME` to your SDK and JDK. The build downloads and verifies the Khronos Android OpenXR loader, packages the native activity, and signs the APK with your local Android debug key.
+**Quest 3.** On Linux, install Python 3, CMake 3.20+, Ninja, JDK 17+, the Android SDK, and an ARM64 Android NDK. The verified build used NDK 29.0.14206865, SDK platform 36, and Build Tools 36.1.0. Set `ANDROID_HOME` and `JAVA_HOME` to your SDK and JDK. The build downloads and verifies libopus and the Khronos Android OpenXR loader, packages the native activity, and signs the APK with your local Android debug key.
 
 ```sh
 python3 tools/build_quest.py
 adb install -r build-quest/forzageddon-quest3.apk
 ```
 
-**Linux OpenXR and desktop.** Install a C++20 compiler, CMake, Ninja, pkg-config, SDL2 development files (2.0.14+ for the virtual-wheel test), OpenGL, EGL, GLX, X11, and the OpenXR loader development package. A running OpenXR runtime supplies the headset. The default executable tries OpenXR and falls back to a desktop window. Use `--vr` to require a headset, or `--desktop` to launch the chase camera directly.
+**Linux OpenXR and desktop.** Install a C++20 compiler, CMake, Ninja, pkg-config, libopus development files, SDL2 development files (2.0.14+ for the virtual-wheel test), OpenGL, EGL, GLX, X11, and the OpenXR loader development package. A running OpenXR runtime supplies the headset. The default executable tries OpenXR and falls back to a desktop window. Use `--vr` to require a headset, or `--desktop` to launch the chase camera directly.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -151,8 +158,10 @@ A deterministic offscreen drive runs through the same simulation and produces an
 
 ## Verification and references
 
-The 22 automated tests cover regional road connectivity, terrain seams, swept chassis contact, shallow and deep river crossings, cliff landings, settlement populations, mirror optics, event entry and results, streaming, driving and career saves. The cockpit was also tested with both eyes of a simulated OpenXR headset at 1120 × 1120 per eye. In the v0.6.0 regional driving check, the stock car completed the seven regional races using steering and pedals. It crossed all 245 ordered checkpoints over 37.84 km. Glyn Forest Traverse crossed 48 physics chunks without a crash or recovery. A separate 1.03 km rendering sweep held 25 resident chunks and installed at most one detail mesh per frame during continuous travel. The region map and a rainy stage were tested in simulated OpenXR at 1120 × 1120 per eye. Frame timing on a physical Quest 3 remains unmeasured.
+The automated tests cover regional radio playback, road connectivity, terrain seams, swept chassis contact, shallow and deep river crossings, cliff landings, settlement populations, mirror optics, event entry and results, streaming, driving and career saves. The cockpit was also tested with both eyes of a simulated OpenXR headset at 1120 × 1120 per eye. In the Welsh rally evaluation, the stock car finished all seven stages using steering and pedals. It crossed 257 gates on 39.73 km of competition roads. A separate 1.03 km rendering sweep held 25 resident chunks and installed at most one detail mesh per frame during continuous travel. The region map and a rainy stage were tested in simulated OpenXR at 1120 × 1120 per eye. Frame timing on a physical Quest 3 remains unmeasured.
 
 The car bodies use CC0 meshes from the supplied OpenGameArt list. Both pedestrian meshes use pixiv’s CC0 VRoid hair samples. The authoring notes document sources, licenses, and the conversion to animated MD3. Gameplay and builds use the baked files in `assets/`. [Car sources and authoring](docs/model-references.md) · [Pedestrian sources and authoring](docs/pedestrian-models.md)
+
+Rally starts with a spoken introduction and route-specific British English turn and distance calls. In the cockpit, the co-driver sits in the passenger seat wearing an open-face rally helmet. [Co-driver model](assets/licenses/rally_dog.md) · [Pace-note voice](assets/licenses/rally_voice.md)
 
 The dashboard uses meshes derived from Barlow Condensed, distributed under the [SIL Open Font License](assets/type/OFL.txt). Implementation notes identify the specific original games, repositories, and behaviors used as references. [Driving references](docs/driving-references.md) · [Crash and pedestrian references](docs/mayhem-references.md) · [XR64 engine](https://github.com/jebot-git/xr-engine)

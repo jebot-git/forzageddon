@@ -2,6 +2,7 @@
 
 #include "driving.hpp"
 #include "mesh.hpp"
+#include "matrix.hpp"
 
 #include <array>
 #include <filesystem>
@@ -24,7 +25,8 @@ const std::vector<Road>& roads();
 float groundHeight(float x, float z);
 // Northbound launch decks with their low end at z. Dimensions are in metres.
 struct Ramp { float x,z,halfWidth,length,rise; };
-const std::array<Ramp,2>& ramps();
+const std::array<Ramp,3>& ramps();
+const Ramp& stuntRamp();
 float driveHeight(float x,float z);
 Surface driveSurface(float x,float z);
 Surface surfaceAt(float x, float z);
@@ -37,10 +39,15 @@ enum class ModelKind { Car, Pedestrian, Crate, Coupe, GibHead, GibTorso, GibArm,
                        Larch, Meridian, Pika, Kestrel, Union, Brass, Parcel, Nomad,
                        Tundra, Solstice, Breakwater, Switchback, Outrider, Vector, GibRightArm, GibRightLeg,
                        SpectatorHead, SpectatorTorso, SpectatorArm, SpectatorRightArm,
-                       SpectatorLeg, SpectatorRightLeg, Count };
+                       SpectatorLeg, SpectatorRightLeg, RallyDog, Count };
 ModelKind modelForCar(int rosterIndex);
 const char* modelAssetName(ModelKind);
 
+float bodyLift(RallySetup, const VehicleTune&);
+inline constexpr float modelHalfTrack=.895f,modelHalfWheelbase=1.30f;
+struct TrafficGroundPose {float y,pitch,roll;};
+TrafficGroundPose trafficGroundPose(float x,float z,float yaw,float (*height)(float,float)=groundHeight);
+avp::Matrix actorModelMatrix(iron::Vec3 origin,float yaw,float pitch,float roll);
 class ActorModels {
 public:
     explicit ActorModels(const std::filesystem::path& assetsDirectory);

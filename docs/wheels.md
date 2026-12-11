@@ -2,6 +2,14 @@
 
 On desktop and in PCVR, connect a wheel that SDL2 exposes as a joystick. Release both pedals and driving buttons once after connecting or returning focus. If a driver reports pedal positions only after the first movement, press and release each pedal. The game checks for new devices and clears wheel input when a device disconnects. Keyboard and XR controls can drive alongside the wheel.
 
+## Tracked steering in VR
+
+In the OpenXR main menu, set **Steering** to **Tracked wheel**. Sit facing the wheel, hold your controllers apart and roughly level as if you were holding its rim, then squeeze both grips. Rotate your hands together to steer. Release either grip to return to thumbstick steering. After recentering or losing controller tracking, release both grips before grabbing again.
+
+The right trigger accelerates and the left trigger brakes. **A** is the handbrake and **B** is boost. In manual mode, tap the left thumbstick up or down to shift while keeping both grips held. With a physical steering axis connected, that axis takes priority. The tracked steering choice stays saved for when you disconnect it.
+
+You can also set `virtual_wheel=1` in `wheel.cfg`. On Linux the menu saves to the profile named by `FZ_WHEEL_CONFIG`, or to `$XDG_CONFIG_HOME/forzageddon/wheel.cfg` (normally `~/.config/forzageddon/wheel.cfg`). The per-user profile overrides any launch-directory profile. On Quest the menu saves to the app’s internal profile. Set `virtual_wheel=0` to select Touch stick steering again.
+
 ## Desktop mapping
 
 The default selects the first SDL wheel, then an unclassified joystick if necessary. Axis 0 steers, axis 1 accelerates and axis 2 brakes. Each pedal defaults to +32767 at rest and −32768 at full travel. Button 0 is the handbrake and button 1 is boost. Brake and throttle remain independent when the hardware provides separate axes.
@@ -69,3 +77,36 @@ Desktop input was exercised through an SDL virtual wheel, including simultaneous
 ## Shift paddles and workshop
 
 Map `shift_down` and `shift_up` to the left and right paddle button indices. SDL defaults to 7 and 8. Android defaults to the L2 and R2 button key codes (104 and 105). In manual mode each press shifts one gear. Selecting reverse requires a nearly stationary car. Neutral disconnects engine torque. In the service park the paddles change the selected part. The handbrake and nitro buttons move between parts, and the recenter button cycles the workshop, roster, guide and region map. On the map, use either paddle to select a waypoint. The restart button pins the selected race or travels to the selected garage. At a race sign, press it to inspect the event and again to start solo.
+
+## Separate devices and force feedback on Linux
+
+Set the optional device names to case-sensitive substrings of the SDL device names. Each role defaults to the steering wheel when its device setting is omitted. Axis and button indices are local to the selected device. Use `trace=1` to see the raw controls for each selected device.
+
+```ini
+device=Steering Wheel
+pedal_device=USB Pedals
+throttle=0
+brake=1
+shifter_device=USB Shifter
+gear_reverse=6
+gear_1=0
+gear_2=1
+gear_3=2
+gear_4=3
+gear_5=4
+gear_6=5
+handbrake_device=USB Handbrake
+handbrake=-1
+handbrake_axis=0
+handbrake_invert=1
+handbrake_half=0
+force_gain=0.35
+force_invert=0
+rumble_gain=0.65
+```
+
+With any `gear_*` key configured, the H-pattern takes over gear selection and releasing the gear selects neutral. Reverse uses the accelerator. The gearbox rejects unsafe direction changes and over-rev shifts. Set the handbrake's axis index for proportional rear braking or use `handbrake` for a button.
+
+Linux wheels exposing SDL constant-force effects receive steering torque from the front contact patches, plus road texture and crash kick. Set `force_gain` or `rumble_gain` between 0 and 1, with 0 disabling that effect. Set `force_invert=1` if the wheel pulls into a turn. Compatible gamepads receive separate low- and high-frequency rumble.
+
+Linux desktop and PCVR discover SDL devices at startup and on hotplug. When multiple gamepads are connected, set `gamepad_device` to a case-sensitive substring of the desired SDL name. Compatible feedback devices receive output on a worker thread. Left stick steers, right trigger accelerates, left trigger brakes, A uses the handbrake, and B boosts. LB and RB shift in manual mode. D-pad Right cycles events, Y recovers, X confirms, Right Stick recenters, and Start opens the guide. Standard SDL controller mappings determine the equivalent buttons on other layouts.

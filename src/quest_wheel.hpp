@@ -15,12 +15,17 @@ public:
     WheelCommands commands() { return navigation.take(); }
     Controls controls() const { return armed ? held : Controls{}; }
     void clear();
+    void pause();
+    bool virtualWheelEnabled() const { return mapping.virtualWheel; }
+    bool setVirtualWheel(bool enabled) { return mapping.setVirtualWheel(enabled,configPath); }
+    bool hasPhysicalSteering() const { return device>=0 && steer.id>=0; }
 
 private:
     struct Axis { int id{-1}; float lo{}, hi{}; };
     bool inspect(int device, bool configure);
     ANativeActivity* activity;
     WheelMapping mapping;
+    std::filesystem::path configPath;
     WheelCommandEdges navigation;
     Axis steer, throttle, brake, combined;
     Controls held;

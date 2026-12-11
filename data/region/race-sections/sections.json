@@ -1,0 +1,34 @@
+[
+  {
+    "file": "great-orme.tsv",
+    "name": "Great Orme 2011 Section",
+    "event": null,
+    "bottom": 690,
+    "side": "west",
+    "radio_region": "GreatOrme"
+  },
+  {
+    "file": "mydroilyn.tsv",
+    "name": "Mydroilyn 2025 Section",
+    "event": 6,
+    "bottom": -6820,
+    "side": "west",
+    "radio_region": "Mydroilyn"
+  },
+  {
+    "file": "nant-y-moch.tsv",
+    "name": "Nant y Moch 2025 Section",
+    "event": 10,
+    "bottom": -6090,
+    "side": "east",
+    "radio_region": "NantYMoch"
+  },
+  {
+    "file": "y-diafol.tsv",
+    "name": "Y Diafol 2025 Section",
+    "event": 11,
+    "bottom": -2790,
+    "side": "west",
+    "radio_region": "YDiafol"
+  }
+]

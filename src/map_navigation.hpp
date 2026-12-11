@@ -4,10 +4,12 @@
 #include <span>
 
 namespace fz {
-enum class PinKind { Circuit, Rally, Junction, Garage };
+enum class PinKind { Circuit, Rally, Junction, Garage, Drag, TimeAttack, Stunt };
 struct MapPin { std::string name; RoadPoint point; PinKind kind; int regionRoute; };
 struct MapSegment { RoadPoint a,b; Surface surface; };
 const std::vector<MapPin>& mapPins();
+bool visiblePin(const Game&,int id);
+std::vector<int> mapDestinations(const Game&);
 bool activateMapDestination(Game&);
 std::string locationName(RoadPoint);
 const MapPin* selectedPin(const Game&);

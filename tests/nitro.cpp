@@ -74,33 +74,37 @@ void tankTransitions() {
 }
 
 void liveEvents() {
-    // Use normal starts, traffic, collisions and unassisted forward driving. Every
-    // credit below comes from world state and player input through Game::step.
-    Game circuit; circuit.start(Mode::Circuit);
+    // Start on Foundry Boulevard and let player input and ordinary traffic
+    // generate each credit through Game::step.
+    Game boulevard;
+    boulevard.car.z=10.f;
+    boulevard.car.y=driveHeight(boulevard.car.x,boulevard.car.z);
     const Controls flatOut{.throttle=1.f,.boost=true};
     bool passed=false, refilled=false, lost=false;
     // Cross traffic spins the car toward the eastern yard. Allow time to clear
     // the breakaway street furniture and reach the solid workshop wall.
     for(int i=0;i<15*120 && !lost;++i) {
-        const int before=circuit.nitro.chain, points=circuit.mayhem.score.burnoutPoints;
-        const int previousWallCrashes=circuit.mayhem.score.wallCrashes;
-        circuit.step(flatOut,tick);
-        if(circuit.nitro.chain>before)
-            require(circuit.mayhem.score.burnoutPoints>=points+100,"Completed nitro chain credits career scoring");
-        passed |= notice(circuit.nitro)=="NEAR MISS";
-        refilled |= circuit.nitro.chain>=1 && circuit.nitro.charge>.97f;
-        lost |= refilled && before>0 && circuit.mayhem.score.wallCrashes>previousWallCrashes &&
-                !circuit.nitro.active && !circuit.nitro.chain;
+        const int before=boulevard.nitro.chain, points=boulevard.mayhem.score.burnoutPoints;
+        const int previousWallCrashes=boulevard.mayhem.score.wallCrashes;
+        boulevard.step(flatOut,tick);
+        if(boulevard.nitro.chain>before)
+            require(boulevard.mayhem.score.burnoutPoints>=points+100,"Completed nitro chain credits career scoring");
+        passed |= notice(boulevard.nitro)=="NEAR MISS";
+        refilled |= boulevard.nitro.chain>=1 && boulevard.nitro.charge>.97f;
+        lost |= refilled && before>0 && boulevard.mayhem.score.wallCrashes>previousWallCrashes &&
+                !boulevard.nitro.active && !boulevard.nitro.chain;
     }
-    require(passed && circuit.mayhem.score.takedowns>0,"populated circuit yields a near miss and traffic takedown");
-    require(refilled && lost,"populated circuit chains a full boost tank, then a wall hit ends it");
-    Game rally; rally.start(Mode::Rally);
+    require(passed && boulevard.mayhem.score.takedowns>0,"Boulevard traffic yields a near miss and traffic takedown");
+    require(refilled && lost,"Boulevard driving chains a full boost tank, then a wall hit ends it");
+    Game stunt; stunt.start(Mode::Stunt);
     bool airtime=false;
-    for(int i=0;i<1200 && rally.jumpDistance<2.f;++i) {
-        rally.step(flatOut,tick);
-        airtime |= rally.car.airborne && notice(rally.nitro)=="AIR TIME";
+    for(int i=0;i<1200 && stunt.jumpDistance<2.f;++i) {
+        stunt.step(flatOut,tick);
+        airtime |= stunt.car.airborne && notice(stunt.nitro)=="AIR TIME";
     }
-    require(airtime && rally.jumpDistance>2.f,"rally crest earns airborne nitro and registers a landing");
+    require(airtime && stunt.jumpDistance>2.f,"timed stunt ramp earns airborne nitro and registers a landing");
+    require(stunt.mayhem.score.total()==0 && stunt.career.points==0,
+            "Timed stunt keeps aerial driving and achievement points separate");
 }
 }
 int main() {

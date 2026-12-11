@@ -1,6 +1,7 @@
 #include "game.hpp"
 #include "materials.hpp"
 #include "road_mesh.hpp"
+#include "regional_buildings.hpp"
 #include <iomanip>
 #include <algorithm>
 #include <array>
@@ -94,7 +95,7 @@ bool verifyGround(const iron::WorldMesh& world) {
     for(auto p:{Probe{.23,38.17,asphalt},Probe{-79.8,-75.1,asphalt},Probe{85.3,110.2,asphalt},
                 Probe{90.3,38.18,asphalt},Probe{95.3,38.18,gravel},
                 Probe{89.3,-77.2,asphalt},Probe{94.1,-82.4,gravel},
-                Probe{7.115,35.9,asphalt},Probe{7.115,26.23,-1},Probe{.24,9.33,-1},
+                Probe{7.115,35.9,asphalt},Probe{7.115,26.23,-1},Probe{.24,9.33,asphalt},Probe{-79.76,-6.67,-1},
                 Probe{158.1,57.4,gravel},Probe{-180.16,30.23,int(Material::Moor)}})
         if(sample(p.x,p.z)!=p.material) {
             std::cerr<<"Incorrect ground finish at "<<p.x<<", "<<p.z<<"\n";
@@ -102,6 +103,42 @@ bool verifyGround(const iron::WorldMesh& world) {
         }
     return true;
 }
+bool verifyFacade(const iron::WorldMesh& mesh,bool xPlane,float plane,float left,float right,float base,float top) {
+    using fz::Material;
+    std::vector<Face> surfaces;
+    double area=0;
+    bool glass=false;
+    for(size_t i=0;i<mesh.size();i+=3) {
+        Face f;
+        f.material=mesh[i].textured==3?int(mesh[i].oneSided):-1;
+        bool onWall=true;
+        for(int k=0;k<3;++k) {
+            const auto v=mesh[i+k].position;
+            const float across=xPlane?v.z:v.x,depth=xPlane?v.x:v.z;
+            f.points[k]={across,v.y};
+            onWall&=std::abs(depth-plane)<.0002f && across>=left-.0002f && across<=right+.0002f
+                    && v.y>=base-.0002f && v.y<=top+.0002f;
+        }
+        if(!onWall) continue;
+        const double signedArea=side(f.points[0],f.points[1],f.points[2]);
+        if(std::abs(signedArea)<.000001) continue;
+        if(signedArea>0) std::swap(f.points[1],f.points[2]);
+        for(const auto& other:surfaces) if(!separated(f,other) && !separated(other,f)) {
+            std::cerr<<"Overlapping facade triangles at "<<plane<<", materials "<<f.material<<" and "<<other.material<<'\n';
+            return false;
+        }
+        area+=std::abs(signedArea)*.5;
+        glass|=f.material==int(Material::Glass) || f.material==int(Material::LitGlass);
+        surfaces.push_back(f);
+    }
+    const double extent=double(right-left)*(top-base);
+    if(!glass || std::abs(area-extent)>.02) {
+        std::cerr<<"Facade does not cover its wall plane with flush windows at "<<plane<<": "<<area<<" / "<<extent<<"\n";
+        return false;
+    }
+    return true;
+}
+
 }
 
 int main() {
@@ -110,6 +147,14 @@ int main() {
     iron::WorldMesh groundMesh;
     paving::appendGround(groundMesh);
     if(!verifyGround(groundMesh)) return 1;
+    const float workshopBase=groundHeight(-21,-38)-.03f;
+    if(!verifyFacade(world,true,-12,-52.5f,-23.5f,workshopBase,workshopBase+6.f-.23f)) return 1;
+    const WorldBox footprint{.minX=3040,.minZ=-5580,.maxX=3052,.maxZ=-5571};
+    const float grade=std::max({regionHeight(footprint.minX,footprint.minZ),regionHeight(footprint.maxX,footprint.minZ),
+                               regionHeight(footprint.maxX,footprint.maxZ),regionHeight(footprint.minX,footprint.maxZ)});
+    iron::WorldMesh house;
+    appendVillageBuilding(house,{footprint,grade-.7f,6.f});
+    if(!verifyFacade(house,true,footprint.maxX,footprint.minZ,footprint.maxZ,grade-.7f,grade+6.f)) return 1;
     std::array<int,int(Material::Count)> use{};
     for(const auto& v:world) {
         if(v.textured!=3) continue;

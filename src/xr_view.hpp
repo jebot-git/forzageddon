@@ -9,6 +9,7 @@ namespace fz {
 class SeatedView {
 public:
     bool ready() const { return calibrated; }
+    std::array<float,2> seatRightXZ() const { return {origin[0],origin[2]}; }
 
     void recenter(const XrPosef& head) {
         const auto m = avp::poseMatrix(head);
@@ -30,8 +31,22 @@ public:
         return avp::multiply(origin,avp::inverseRigid(worldFromSeat));
     }
 
+    Camera headCamera(const Camera& seat, const XrPosef& head) const {
+        const auto worldFromHead=avp::multiply(avp::inverseRigid(stageFromWorld(seat)),avp::poseMatrix(head));
+        return {{worldFromHead[12],worldFromHead[13],worldFromHead[14]},
+                {worldFromHead[0],worldFromHead[1],worldFromHead[2]},
+                {worldFromHead[4],worldFromHead[5],worldFromHead[6]},
+                {-worldFromHead[8],-worldFromHead[9],-worldFromHead[10]},seat.aspect,seat.slope};
+    }
+
     avp::Matrix projection(const Camera& seat, const XrView& eye) const {
         const auto view = avp::multiply(avp::inverseRigid(avp::poseMatrix(eye.pose)),stageFromWorld(seat));
+        return avp::multiply(avp::projection(eye.fov,.06f,1700.f),view);
+    }
+
+    avp::Matrix projectionForSeat(const XrView& eye) const {
+        const auto stageFromSeat=avp::multiply(origin,avp::scaling(1.f,1.f,-1.f));
+        const auto view=avp::multiply(avp::inverseRigid(avp::poseMatrix(eye.pose)),stageFromSeat);
         return avp::multiply(avp::projection(eye.fov,.06f,1700.f),view);
     }
 

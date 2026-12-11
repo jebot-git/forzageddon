@@ -1,9 +1,11 @@
 #include "region.hpp"
+#include "radio_region.hpp"
 #include "materials.hpp"
 #include "region_props.hpp"
 #include "arms.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <iostream>
 #include <map>
 #include <set>
@@ -13,6 +15,19 @@ using namespace fz;
 namespace {
 void require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 float gap(RoadPoint a,RoadPoint b){return std::hypot(b.x-a.x,b.z-a.z);}
+float distanceToSegment(RoadPoint p,RoadPoint a,RoadPoint b) {
+    const float dx=b.x-a.x,dz=b.z-a.z;
+    const float fraction=std::clamp(((p.x-a.x)*dx+(p.z-a.z)*dz)/(dx*dx+dz*dz),0.f,1.f);
+    return gap(p,{a.x+fraction*dx,a.z+fraction*dz});
+}
+bool segmentsCrowd(RoadPoint a,RoadPoint b,RoadPoint c,RoadPoint d,float clearance) {
+    if(std::max(a.x,b.x)+clearance<std::min(c.x,d.x) || std::max(c.x,d.x)+clearance<std::min(a.x,b.x) ||
+       std::max(a.z,b.z)+clearance<std::min(c.z,d.z) || std::max(c.z,d.z)+clearance<std::min(a.z,b.z)) return false;
+    if(std::min({distanceToSegment(a,c,d),distanceToSegment(b,c,d),
+                 distanceToSegment(c,a,b),distanceToSegment(d,a,b)})<clearance) return true;
+    auto turn=[](RoadPoint p,RoadPoint q,RoadPoint r){return (q.x-p.x)*(r.z-p.z)-(q.z-p.z)*(r.x-p.x);};
+    return (turn(a,b,c)>0)!=(turn(a,b,d)>0) && (turn(c,d,a)>0)!=(turn(c,d,b)>0);
+}
 void checkMesh(int cx,int cz){
     size_t groundVertices;const auto mesh=regionGeometry(cx,cz,groundVertices);
     double area=0;
@@ -67,18 +82,42 @@ int main(){
         require(length>230000&&roads.size()>780,"road mileage");
         int circuits=0,rallies=0;
         std::set<std::pair<int,int>> starts;
+        std::set<std::pair<std::pair<float,float>,std::pair<float,float>>> courseSegments;
+        using enum RadioRegion;
+        require(radioRegionAt(0,0)==CinderVale && radioRegionAt(251,251)==CinderVale &&
+                radioRegionAt(252,140)==Dyfi,"tune from Cinder Vale to Dyfi at the district boundary");
+        for(const auto& town:regionSettlements())
+            require(radioRegionAt(town.center.x,town.center.z)==Dyfi,"Dyfi village station");
+        std::set<RadioRegion> rallyStations;
         for(auto& route:regionRoutes()){
-            if(route.circuit)++circuits;else ++rallies;
-            require(route.gates.size()>10&&route.length>2000,"event length");
-            require((gap(route.path.front(),route.path.back())<.2f)==route.circuit,"event closure");
+            const bool circuit=route.kind==RegionEvent::Circuit,rally=route.kind==RegionEvent::Rally;
+            if(circuit) ++circuits;
+            if(rally) {
+                ++rallies;
+                const auto expected=route.name.starts_with("Great Orme")?GreatOrme:
+                                    route.name.starts_with("Mydroilyn")?Mydroilyn:
+                                    route.name.starts_with("Nant y Moch")?NantYMoch:
+                                    route.name.starts_with("Y Diafol")?YDiafol:Dyfi;
+                for(auto p:route.path)
+                    require(radioRegionAt(p.x,p.z)==expected,"rally changes station inside its venue");
+                rallyStations.insert(expected);
+            }
+            const bool shortChallenge=route.kind==RegionEvent::Drag || route.kind==RegionEvent::Stunt;
+            require(route.gates.size()>=(shortChallenge?1u:4u) && route.length>(rally?2000.f:shortChallenge?100.f:450.f),"event length");
+            require((gap(route.path.front(),route.path.back())<.2f)==circuit,"event closure");
             require(starts.emplace(int(route.start.x),int(route.start.z)).second,"duplicate start");
             float dist=0;
             for(size_t i=1;i<route.path.size();++i){
                 auto a=route.path[i-1],b=route.path[i];float len=gap(a,b);dist+=len;
+                const std::pair first{a.x,a.z},last{b.x,b.z};
+                const auto [low,high]=std::minmax(first,last);
+                require(courseSegments.emplace(low,high).second,"shared race-course segment");
                 float ux=(b.x-a.x)/len,uz=(b.z-a.z)/len;
                 for(float step=0;step<len;step+=3){
                     float x=a.x+ux*step,z=a.z+uz*step;
-                    auto slope=[&](float dx,float dz){return std::abs(driveHeight(x+.5f*dx,z+.5f*dz)-driveHeight(x-.5f*dx,z-.5f*dz));};
+                    // The jump deck intentionally rises above its drivable base and has a drop at its lip.
+                    auto height=route.kind==RegionEvent::Stunt?groundHeight:driveHeight;
+                    auto slope=[&](float dx,float dz){return std::abs(height(x+.5f*dx,z+.5f*dz)-height(x-.5f*dx,z-.5f*dz));};
                     require(slope(ux,uz)<.23f,"excessive road-axis grade");
                     require(slope(uz,-ux)<.16f,"excessive road camber");
                 }
@@ -86,12 +125,27 @@ int main(){
             require(std::abs(route.length-dist)<2,"event measured length");
             for(auto g:route.gates)require(surfaceAt(g.x,g.z)!=Surface::Grass,"gate surface");
         }
-        require(circuits==4&&rallies==3,"events");
-        for(const auto& route:regionRoutes())if(route.name=="Corris Town Circuit"){
-            const auto g=route.start;
-            float dx=.78f*std::cos(g.yaw),dz=-.78f*std::sin(g.yaw);
-            float camber=std::abs(driveHeight(g.x+dx,g.z+dz)-driveHeight(g.x-dx,g.z-dz))/1.56f;
-            require(camber<.09f,"Corris grid camber");
+        require(rallyStations.size()==5,"five distinct regional rally stations");
+        require(circuits==6&&rallies==7,"balanced regional road events");
+        auto distanceToRoute=[](RoadPoint p,const RegionRoute& route) {
+            float nearest=std::numeric_limits<float>::max();
+            for(size_t i=1;i<route.path.size();++i)
+                nearest=std::min(nearest,distanceToSegment(p,route.path[i-1],route.path[i]));
+            return nearest;
+        };
+        const auto& routes=regionRoutes();
+        for(size_t i=0;i<routes.size();++i)for(size_t j=0;j<i;++j) {
+            const auto& a=routes[i];
+            const auto& b=routes[j];
+            for(size_t u=1;u<a.path.size();++u)for(size_t v=1;v<b.path.size();++v)
+                if(segmentsCrowd(a.path[u-1],a.path[u],b.path[v-1],b.path[v],100.f))
+                    throw std::runtime_error(a.name+" passes within 100 m of "+b.name);
+        }
+        for(const auto& site:regionScoreSites()) {
+            const RoadPoint grid{site.start.x,site.start.z};
+            for(const auto& route:regionRoutes())
+                require(distanceToRoute(grid,route)>=120,"score attack encroaches on a road course");
+            require(surfaceAt(grid.x,grid.z)==Surface::Asphalt,"score attack paved grid");
         }
         require(regionSettlements().size()==6&&regionGarages().size()==7,"garage coverage");
         for(auto& garage:regionGarages()){
@@ -118,6 +172,33 @@ int main(){
             require(std::hypot(water.flowX,water.flowZ)>.3f,"missing river current");
         }
         require(deepest>2.2f&&shallowest<.25f,"river cross section");
+        // A terrain raster samples the valley below the narrow Nant y Moch
+        // dam. The mapped roadway must stay level above the upstream water.
+        const float reservoir=regionWater(10158.f,-4415.f).surfaceY;
+        const float deck=driveHeight(10339.7f,-4919.1f);
+        require(deck>reservoir+1.f && deck<reservoir+6.f,"dam carriageway above reservoir");
+        for(auto p:{RoadPoint{10417,-4898.34f},RoadPoint{10262.6f,-4940.32f},RoadPoint{10185.5f,-4961.76f}})
+            require(std::abs(driveHeight(p.x,p.z)-deck)<.05f && regionWater(p.x,p.z).depth==0,
+                    "level dry surface across the dam");
+        // Interior samples on the Great Orme coast and Nant y Moch reservoir.
+        for(auto p:{RoadPoint{-1719,1392},RoadPoint{10158,-4415}}){
+            const auto still=regionWater(p.x,p.z);
+            require(still.depth>2.f && still.flowX==0 && still.flowZ==0,"missing mapped standing water");
+            require(std::abs(still.surfaceY-groundHeight(p.x,p.z)-still.depth)<.002f,"standing water bed");
+            for(auto q:{RoadPoint{p.x+50,p.z},RoadPoint{p.x,p.z+50}})
+                require(std::abs(regionWater(q.x,q.z).surfaceY-still.surfaceY)<.02f,"standing water surface slopes");
+            auto mesh=regionGeometry(int(std::floor(p.x/256)),int(std::floor(p.z/256)));
+            require(std::any_of(mesh.begin(),mesh.end(),[](auto v){return v.oneSided==float(Material::Water);}),
+                    "standing water missing from terrain mesh");
+        }
+        auto canopyVertices=[](int cx,int cz){
+            const auto mesh=regionGeometry(cx,cz);
+            return std::count_if(mesh.begin(),mesh.end(),[](auto v){
+                return v.oneSided==float(Material::Needles) || v.oneSided==float(Material::Leaves);
+            });
+        };
+        require(canopyVertices(-14,4)==0,"trees on open Great Orme headland");
+        require(canopyVertices(-4,-11)>0,"tree cover missing on Y Diafol forest road");
         for(const auto& road:roads)for(auto p:road.points)
             require(regionWater(p.x,p.z).depth==0,"wet roadway or bridge");
         // A service canopy must have exterior and under-roof lighting.
@@ -133,6 +214,6 @@ int main(){
         }
         require(outer>=8&&under>=8,"missing canopy normals");
         require(regionGeometry(-40,0).empty(),"out-of-bounds chunk");
-        std::cout<<roads.size()<<" connected roads, "<<length/1000<<" km, "<<circuits<<" paved circuits and "<<rallies<<" forest stages\n";
+        std::cout<<roads.size()<<" connected roads, "<<length/1000<<" km, "<<circuits<<" paved circuits and "<<rallies<<" special stages\n";
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

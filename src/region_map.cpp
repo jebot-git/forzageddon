@@ -7,6 +7,9 @@ Vec3 color(PinKind kind) {
     case PinKind::Rally: return rally;
     case PinKind::Junction: return {.98f,.38f,.46f};
     case PinKind::Garage: return service;
+    case PinKind::Drag: return {.98f,.84f,.36f};
+    case PinKind::TimeAttack: return {.72f,.59f,1.f};
+    case PinKind::Stunt: return {.42f,.89f,.81f};
     }
     return paper;
 }
@@ -57,6 +60,14 @@ void symbol(Canvas& c,Point p,PinKind kind,float size,float d) {
         c.line({p.x-size,p.y-size},{p.x+size,p.y+size},size*.85f,tint,d);
         c.line({p.x-size,p.y+size},{p.x+size,p.y-size},size*.85f,tint,d);
     }
+    else if (kind==PinKind::Drag) {
+        for (float dx:{-.55f,.55f}) c.line({p.x+(dx-.4f)*size,p.y+size},{p.x+(dx+.4f)*size,p.y-size},size*.52f,tint,d);
+    }
+    else if (kind==PinKind::TimeAttack) {
+        c.box(p.x-size,p.y-size,size*2,size*2,tint,d);
+        c.box(p.x-size*.40f,p.y-size*.40f,size*.80f,size*.80f,ink,d-.006f);
+    }
+    else if (kind==PinKind::Stunt) c.tri({p.x-size,p.y+size},{p.x+size,p.y-size},{p.x+size,p.y+size},tint,d);
     else if (kind==PinKind::Rally) c.tri({p.x,p.y-size-1},{p.x-size-1,p.y+size},{p.x+size+1,p.y+size},tint,d);
     else {
         c.tri({p.x,p.y-size-1},{p.x-size-1,p.y},{p.x,p.y+size+1},tint,d);

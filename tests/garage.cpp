@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "main_menu.hpp"
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +17,21 @@ int main() {
     try {
         Game game;
         game.useGarageFile(path);
+        require(game.radioEnabled,"Fresh profile enables the radio");
+        for(bool xr:{false,true}) {
+            MainMenu menu(false,xr);
+            menu.show();
+            menu.move(menu.rows()-2);
+            require(menu.activate()==MenuAction::Radio && menu.open(),"Radio toggle keeps the pause menu open");
+            const float width=800.f;
+            const float radioY=MainMenu::firstRow+(menu.rows()-2)*MainMenu::stride+MainMenu::buttonHeight*.5f;
+            menu.move(-1);
+            require(menu.point(menu.left(width)+32.f,radioY,width) && menu.activate()==MenuAction::Radio,
+                    "Radio row pointer hit matches keyboard and controller selection");
+            menu.move(1);
+            require(menu.activate()==MenuAction::Quit && !menu.open(),"Quit remains the final menu action");
+        }
+        game.toggleRadio();
         game.adjustTune(1);
         game.toggleShifting();
         game.service(false,true,true);
@@ -42,8 +58,36 @@ int main() {
         require(game.tuneRow==1,"Held garage button advances one row");
         game.paddles(true,true,false);
         require(tuneIndex(game.car.tune,TuneItem::Gearbox)==2,"Garage paddle wraps previous option");
+        game.start(Mode::Roam);
+        const auto& sites=raceSites();
+        int hidden=0;
+        while (hidden<int(sites.size()) && game.eventDiscovered(hidden)) ++hidden;
+        require(hidden<int(sites.size()),"Regional course initially undiscovered");
+        game.car.x=sites[hidden].start.x; game.car.z=sites[hidden].start.z;
+        game.car.y=driveHeight(game.car.x,game.car.z);
+        game.step({},1.f/120.f);
+        // Save names written before the regional rallies were reworked.
+        std::ofstream(path,std::ios::app)<<"\"Glyn Forest Traverse\"\n\"Corris Slate Climb\"\n\"North Moor Rally\"\n\"Glyn East Rally\"\n";
         Game loaded;
         loaded.useGarageFile(path);
+        require(!loaded.radioEnabled,"Radio stays off across race changes and reloads");
+        Game another;
+        another.useGarageFile(path);
+        another.useGarageFile(std::filesystem::path(pattern)/"another-player.cfg");
+        require(another.radioEnabled,"A new profile has its own radio preference");
+        loaded.toggleRadio();
+        Game enabled; enabled.useGarageFile(path);
+        require(enabled.radioEnabled,"Turning the radio back on persists");
+        require(loaded.eventDiscovered(hidden),"Exploration survives garage reload");
+        int migrated=0;
+        for (size_t i=0;i<sites.size();++i) {
+            if (sites[i].mode==Mode::Rally && (sites[i].routeIndex==2 || sites[i].routeIndex==3 ||
+                                               sites[i].routeIndex==5 || sites[i].routeIndex==6)) {
+                require(loaded.eventDiscovered(int(i)),"Pre-rework rally discovery carries to its replacement");
+                ++migrated;
+            }
+        }
+        require(migrated==4,"All four hidden replacement rally slots exist");
         require(loaded.body==ModelKind::Coupe && tuneIndex(loaded.car.tune,TuneItem::Gearbox)==2,"Restore last body and its parts");
         loaded.browseCar(-1);
         require(loaded.body==ModelKind::Car && loaded.paint==1 && loaded.bodyKit==2 && isManual(loaded.car.tune) &&
@@ -61,6 +105,7 @@ int main() {
         std::ofstream(path,std::ios::app)<<"SHARED_GIBS 1\n";
         Game upgraded;
         upgraded.useGarageFile(path);
+        require(upgraded.radioEnabled,"Legacy garage defaults to radio on");
         require(upgraded.car.modelIndex==2 && upgraded.career.circuits==1,"Upgrade retains chassis and career");
         upgraded.start(Mode::Roam);
         upgraded.mayhem={};

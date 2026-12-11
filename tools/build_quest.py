@@ -67,14 +67,15 @@ def main():
     run(bt/"aapt2","compile","--dir",ROOT/"android/res","-o",resources)
     unsigned = build/"unsigned.apk"
     run(bt/"aapt2", "link", "-o", unsigned, "-I", platform/"android.jar", "--manifest",
-        ROOT/"android/AndroidManifest.xml", "-A", ROOT/"assets", resources)
+        ROOT/"android/AndroidManifest.xml", "-0", "mop", "-A", ROOT/"assets", resources)
     with zipfile.ZipFile(unsigned,"a") as apk:
         # Native XR64 opens real files. Cache the extracted models on the headset
         # and refresh them when a new build changes their contents.
         apk.write(ROOT/"data/region/ODbL-1.0.txt", "assets/licenses/ODbL-1.0.txt", zipfile.ZIP_DEFLATED)
         apk.write(ROOT/"src/region_data.inc", "assets/map-source/region_data.inc", zipfile.ZIP_DEFLATED)
         asset_root=ROOT/"assets"
-        game_files=sorted([*asset_root.glob("*.md3"),*(asset_root/"type").glob("*.fzm")])
+        game_files=sorted([*asset_root.glob("*.md3"),*(asset_root/"type").glob("*.fzm"),
+                           *(asset_root/"audio").glob("*.pcm"),*(asset_root/"radio").glob("*.mop")])
         listing=[]
         revision=hashlib.sha256()
         for asset in game_files:
