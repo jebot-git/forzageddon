@@ -679,9 +679,28 @@ void Mayhem::resetVehicleEffects() {
 }
 
 bool Mayhem::wall(Car& car, float oldX, float oldZ, float minX, float minZ, float maxX, float maxZ) {
+    return wall(car,oldX,car.y,oldZ,{minX,minZ,maxX,maxZ});
+}
+
+bool Mayhem::wall(Car& car,float oldX,float oldY,float oldZ,const WorldBox& box) {
     const auto player=body(car,oldX,oldZ,playerMass);
-    const Contact h=sweepWall(player,{minX,minZ,maxX,maxZ});
+    const Contact h=sweepWall(player,box);
     if (!h.hit()) return false;
+    if(std::isfinite(box.topY)) {
+        // Once the centre is over the roof, suspension and the swept skid
+        // plate handle vertical support. A drop must never push a car all
+        // the way to an exterior wall. Likewise let an overhanging car leave.
+        if(h.fraction==0.f && (box.contains(oldX,oldZ) ||
+           ((car.x-oldX)*h.nx+(car.z-oldZ)*h.nz>=0.f && h.penetration>0.f))) return false;
+        const auto center=player.center(h.fraction);
+        const float x=std::clamp(center.x,box.minX,box.maxX),z=std::clamp(center.z,box.minZ,box.maxZ);
+        const V2 offset{x-center.x,z-center.z};
+        const float bottom=std::lerp(oldY,car.y,h.fraction)+
+            std::sin(car.pitch)*dot(offset,player.front)+std::sin(car.roll)*dot(offset,player.right);
+        // The chassis origin follows the wheel contact plane. Allow its bump
+        // travel above a supporting face while the wheel springs compress.
+        if(bottom+.28f>=box.heightAt(x,z)) return false;
+    }
     float impact = -(car.vx*h.nx + car.vz*h.nz);
     resolve(car, h, oldX,oldZ, 0,0);
     if (impact>=4.f)
@@ -848,6 +867,8 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
             if (!h.hit()) continue;
             float closing=-(a.vx*h.nx+a.vz*h.nz);
             auto center=moving.center(h.fraction);
+            if(ground && std::isfinite(w.topY) && ground(center.x,center.z)>w.heightAt(center.x,center.z)+.02f)
+                continue;
             a.x=center.x+h.nx*(h.penetration+.015f);
             a.z=center.z+h.nz*(h.penetration+.015f);
             if (closing<=0) continue;

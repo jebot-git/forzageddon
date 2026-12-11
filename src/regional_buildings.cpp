@@ -84,12 +84,23 @@ void appendFacade(WorldMesh& mesh,Vec3 start,Vec3 end,float top,Material mat,Vec
     for(const auto& r:wall)
         emit(r,mat,tint,.002f,.002f-start.y*repeatV,repeatU,repeatV);
 }
+WorldBox villageRoof(const RegionBuilding& house) {
+    auto b=house.footprint;
+    const float top=std::max({regionHeight(b.minX,b.minZ),regionHeight(b.maxX,b.minZ),
+                              regionHeight(b.maxX,b.maxZ),regionHeight(b.minX,b.maxZ)})+house.wallHeight;
+    const float half=std::min(b.maxX-b.minX,b.maxZ-b.minZ)*.5f;
+    const float rise=std::min(half*.64f,4.2f);
+    b.topY=top+rise;
+    b.roofSlope=(rise+.1f)/(half+.18f);
+    return b;
+}
 void appendVillageBuilding(WorldMesh& mesh,const RegionBuilding& house) {
     const auto box=house.footprint;
     const float x=box.minX,X=box.maxX,z=box.minZ,Z=box.maxZ,cx=(X+x)*.5f,cz=(Z+z)*.5f;
     const float width=X-x,depth=Z-z;
-    float grade=std::max({regionHeight(x,z),regionHeight(X,z),regionHeight(X,Z),regionHeight(x,Z)});
-    float y=house.baseY,top=grade+house.wallHeight;
+    const auto roofProfile=villageRoof(house);
+    float top=roofProfile.topY-std::min(std::min(width,depth)*.32f,4.2f);
+    float y=house.baseY,grade=top-house.wallHeight;
     unsigned seed=unsigned(std::lround((cx+9000)*13))^unsigned(std::lround((cz+9000)*7));
     constexpr unsigned walls[]={0xc1baab,0xe2d6c1,0xb5b0a7,0xb49b88,0xe6decb,0xcac7b7};
     constexpr unsigned frames[]={0x6a8b7e,0x75889b,0x9d6450,0x70747c};
@@ -123,7 +134,7 @@ void appendVillageBuilding(WorldMesh& mesh,const RegionBuilding& house) {
     // The ridge follows the long axis, a common slate-roof profile in the valley.
     const bool longX=width>=depth;
     const float longHalf=std::max(width,depth)*.5f,shortHalf=std::min(width,depth)*.5f;
-    const float peak=top+std::min(shortHalf*.64f,4.2f);
+    const float peak=roofProfile.topY;
     auto roofAt=[&](float along,float across,float h) {
         return longX?Vec3{cx+along,h,cz+across}:Vec3{cx+across,h,cz+along};
     };

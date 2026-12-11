@@ -17,10 +17,11 @@ constexpr std::array strips{
     Strip{7404.4526f,-6203.7378f,-2.121275f,Surface::Grass}
 };
 struct Stop {float metres{},grip{},rolling{};};
-Stop brake(int model,RallySetup setup,int tires,const Strip& strip,RoadCondition weather) {
+Stop brake(int model,RallySetup setup,int tires,int differential,const Strip& strip,RoadCondition weather) {
     Car car;
     car.modelIndex=model; car.setup=setup;
     setTuneIndex(car.tune,TuneItem::Tires,tires);
+    setTuneIndex(car.tune,TuneItem::Differential,differential);
     car.x=strip.x; car.z=strip.z; car.y=driveHeight(car.x,car.z); car.yaw=strip.yaw;
     car.vx=std::sin(car.yaw)*(70.f/3.6f); car.vz=std::cos(car.yaw)*(70.f/3.6f);
     Stop result;
@@ -39,7 +40,10 @@ Stop brake(int model,RallySetup setup,int tires,const Strip& strip,RoadCondition
             return result;
         }
     }
-    throw std::runtime_error("Failed to stop within 10 seconds");
+    throw std::runtime_error("Failed to stop within 10 seconds: "+std::string(carSpec(model).name)+
+        ", setup "+std::to_string(int(setup))+", tires "+std::to_string(tires)+", surface "+std::to_string(int(strip.surface))+
+        ", differential "+std::to_string(differential)+", wetness "+std::to_string(weather.wetness)+", snow "+std::to_string(weather.snowCover)+
+        ", final speed "+std::to_string(std::hypot(car.vx,car.vz))+" m/s");
 }
 // Cross the stage edge into the Foundry yard. Front and rear axles should
 // independently pick up the loose shoulder and regain sealed grip on concrete.
@@ -70,21 +74,23 @@ int main(int argc,char** argv) {
     int stops=0;
     try {
         for(auto weather:{RoadCondition{},RoadCondition{1,0},RoadCondition{0,1}}) crossYard(weather);
-        for(int model=0;model<carCount;++model)
-            for(int setup=0;setup<(matrix?3:1);++setup)
-                for(int tires=0;tires<(matrix?3:1);++tires)
-                    for(const auto& strip:strips) {
-                        auto stop=[&](RoadCondition condition){++stops;return brake(model,RallySetup(setup),tires,strip,condition);};
-                        const auto dry=stop({}),wet=stop({1,0}),snow=stop({0,1});
-                        if(!(wet.grip<dry.grip && snow.grip<dry.grip &&
-                             wet.rolling>dry.rolling && snow.rolling>dry.rolling &&
-                             wet.metres>dry.metres && snow.metres>dry.metres))
-                            throw std::runtime_error("Weather grip, drag or stopping distance failed for car "+std::to_string(model)+
-                                ", setup "+std::to_string(setup)+", tires "+std::to_string(tires)+", surface "+std::to_string(int(strip.surface)));
-                        if(!model && !setup && !tires)
-                            std::cout << "Surface " << int(strip.surface) << ", stock 70 km/h stop (m), dry/wet/snow: "
-                                      << dry.metres << " / " << wet.metres << " / " << snow.metres << '\n';
-                    }
+        for(int diff=0;diff<(matrix?3:1);++diff) {
+            for(int model=0;model<carCount;++model)
+                for(int setup=0;setup<(matrix?3:1);++setup)
+                    for(int tires=0;tires<(matrix?3:1);++tires)
+                        for(const auto& strip:strips) {
+                            auto stop=[&](RoadCondition condition){++stops;return brake(model,RallySetup(setup),tires,diff,strip,condition);};
+                            const auto dry=stop({}),wet=stop({1,0}),snow=stop({0,1});
+                            if(!(wet.grip<dry.grip && snow.grip<dry.grip &&
+                                 wet.rolling>dry.rolling && snow.rolling>dry.rolling &&
+                                 wet.metres>dry.metres && snow.metres>dry.metres))
+                                throw std::runtime_error("Weather grip, drag or stopping distance failed for car "+std::to_string(model)+
+                                    ", setup "+std::to_string(setup)+", tires "+std::to_string(tires)+", differential "+std::to_string(diff)+", surface "+std::to_string(int(strip.surface)));
+                            if(!model && !setup && !tires && !diff)
+                                std::cout << "Surface " << int(strip.surface) << ", stock 70 km/h stop (m), dry/wet/snow: "
+                                          << dry.metres << " / " << wet.metres << " / " << snow.metres << '\n';
+                        }
+        }
         std::cout << stops << " four-wheel stops on mapped surfaces\n";
     } catch (const std::exception& e) {std::cerr << e.what() << '\n';return 1;}
 }

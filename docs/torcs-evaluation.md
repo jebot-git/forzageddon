@@ -1,8 +1,10 @@
 # TORCS vehicle dynamics and Forzageddon
 
-**Use TORCS as a reference and an offline comparison rig. Keep Forzageddon’s terrain, impacts and XR64 runtime.** The most promising experiment is a change to the tire force curve. In a matched flat-road wheel test, TORCS developed 46% more lateral force at 3° slip and about 2% less at 25°. A second opportunity is giving individual cars their own wheelbase, track and differential. These changes could distinguish a hillclimb hatch from a long van while preserving jumps, standing burnouts and collision scoring.
+This report records the handling baseline before the TORCS-inspired changes. In a matched flat-road wheel test, TORCS developed 46% more lateral force at 3° slip and about 2% less at 25°. The game now ships a revised tire curve, Ackermann steering and selectable axle differentials. The current measurements cover turn-in, split-grip launches, corner radius and slide recovery. [Current handling](driving-references.md#cornering-and-split-grip-launches) · [Chassis comparison](chassis-comparison.md)
 
 I inspected the official **TORCS 1.3.10** source archive, released October 1, 2026. Its SHA-256 was `a1d41035fe62a7e8db0191f13615e7ca68945449f8bf6a2161d17aff2ffe8a2b`. The Forzageddon baseline was `0df0b886122f3f6160eddec333423d458818df9f`. The measurements below used the two standalone probes in this repository. [TORCS release](https://torcs.sourceforge.net/download/) · [Exact source archive](https://sourceforge.net/projects/torcs/files/all-in-one/1.3.10/torcs-1.3.10.tar.bz2/download) · [Forzageddon baseline](https://github.com/jebot-git/forzageddon/tree/0df0b886122f3f6160eddec333423d458818df9f)
+
+A follow-up compares steering, anti-roll bars and downforce in both TORCS and OpenRally, including a Forzageddon A/B driving trial. [Chassis comparison](chassis-comparison.md)
 
 ## What the simulations do
 

@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const Martini = require('@mapbox/martini');
 const tiles = fs.readFileSync(process.argv[2], 'utf8').trim().split('\n').map(JSON.parse);
 const sampler = new Martini(65);
+const condition = require('./martini-conditioned.cjs');
+const conditioned = process.argv[3] === '--conditioned';
 
 function interpolate(mesh, heights, side, ox, oz) {
     const result = new Float64Array(side * side).fill(NaN);
@@ -25,14 +27,18 @@ function interpolate(mesh, heights, side, ox, oz) {
     return result;
 }
 for(const tolerance of [0,.25,1,4]) {
-    const errors=[],raster=new Map();let triangles=0,seams=0,seamMax=0,nodeMax=0,worst=0,worstAt=[];
+    const errors=[],holdout=[],raster=new Map();let triangles=0,seams=0,seamMax=0,nodeMax=0,worst=0,worstAt=[];
     for(const t of tiles) {
-        const mesh=sampler.createTile(Float32Array.from(t.heights)).getMesh(tolerance);
+        const mesh=conditioned ? condition(sampler,t,tolerance,interpolate) :
+            sampler.createTile(Float32Array.from(t.heights)).getMesh(tolerance);
         triangles+=mesh.triangles.length/3;
         const nodes=interpolate(mesh,t.heights,65,0,0);
         nodes.forEach((v,i)=>{nodeMax=Math.max(nodeMax,Math.abs(v-t.heights[i]));});
         raster.set(t.x+','+t.z,nodes);
         const values=interpolate(mesh,t.heights,64,.375,.625);
+        if(t.holdout){
+            interpolate(mesh,t.heights,64,.8125,.1875).forEach((v,i)=>holdout.push(Math.abs(v-t.holdout[i])));
+        }
         values.forEach((v,i)=>{
             const err=Math.abs(v-t.reference[i]);errors.push(err);
             if(err>worst){worst=err;worstAt=[t.x*256+4*(i%64+.375),t.z*256+4*(Math.floor(i/64)+.625)];}
@@ -47,6 +53,8 @@ for(const tolerance of [0,.25,1,4]) {
         }
     }
     errors.sort((a,b)=>a-b);
-    console.log(JSON.stringify({tiles:tiles.length,probes:errors.length,tolerance,triangles,seams,seamMax,nodeMax,worstAt,
+    holdout.sort((a,b)=>a-b);
+    console.log(JSON.stringify({conditioned,holdoutCount:holdout.length,
+        holdoutP95:holdout[Math.floor(holdout.length*.95)],holdoutMax:holdout.at(-1),tiles:tiles.length,probes:errors.length,tolerance,triangles,seams,seamMax,nodeMax,worstAt,
         p95:errors[Math.floor(errors.length*.95)],max:errors.at(-1)}));
 }

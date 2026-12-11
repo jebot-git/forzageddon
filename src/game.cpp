@@ -794,6 +794,60 @@ void Game::refreshWalls() {
     localWalls.erase(std::unique(localWalls.begin(),localWalls.end(),[&](const WorldBox& a,const WorldBox& b){
         return key(a)==key(b);
     }),localWalls.end());
+    elevatedWalls.clear();
+    for(size_t i=0;i<localWalls.size();++i)
+        if(std::isfinite(localWalls[i].topY)) elevatedWalls.push_back(i);
+}
+
+void Game::driveWithWalls(const Controls& input,float dt) {
+    refreshWalls();
+    nearbyRoofs.clear();
+    const float span=std::min(dt,.25f);
+    const float x=car.x,z=car.z,endX=x+car.vx*span,endZ=z+car.vz*span;
+    for(const size_t index:elevatedWalls) {
+        const auto& b=localWalls[index];
+        if(b.maxX>=std::min(x,endX)-4 && b.minX<=std::max(x,endX)+4 &&
+           b.maxZ>=std::min(z,endZ)-4 && b.minZ<=std::max(z,endZ)+4) nearbyRoofs.push_back(b);
+    }
+    const bool nearRamp=std::any_of(ramps().begin(),ramps().end(),[&](const Ramp& r) {
+        return r.x+r.halfWidth>=std::min(x,endX)-4 && r.x-r.halfWidth<=std::max(x,endX)+4 &&
+               r.z+r.length>=std::min(z,endZ)-4 && r.z<=std::max(z,endZ)+4;
+    });
+    if(nearbyRoofs.empty() && !nearRamp) {
+        drive(car,input,driveHeight,driveSurface,dt,environment.road,groundHeight);
+        return;
+    }
+    // A bumper may enter an eave's vertical range after clearing its outer
+    // edge but before a wheel reaches the roof. Resolve sides on the same
+    // clock as the suspension, including for a low-frame-rate caller.
+    const int steps=std::max(1,int(std::ceil(span*120.f)));
+    TerrainImpact hardest{};
+    float landing=0;
+    for(int i=0;i<steps;++i) {
+        const float ox=car.x,oy=car.y,oz=car.z;
+        drive(car,input,driveHeight,driveSurface,span/steps,environment.road,groundHeight,nearbyRoofs);
+        // The elevated back and side of a launch deck stop a car approaching from below.
+        // Once the car climbs the deck, its wheels may leave any edge.
+        if(nearRamp) for (const auto& r:ramps()) {
+            if (std::abs(ox-r.x)>r.halfWidth+3 || oz<r.z-2 || oz>r.z+r.length+3) continue;
+            const float h=std::clamp((oz-r.z)/r.length,0.f,1.f)*r.rise;
+            if (car.y-groundHeight(ox,oz)+.48f>=h) continue;
+            const float side=r.halfWidth;
+            if (oz>r.z+r.length)
+                mayhem.wall(car,ox,oz,r.x-side,r.z+r.length-.08f,r.x+side,r.z+r.length);
+            else if (std::abs(ox-r.x)>side) {
+                const float edge=r.x+std::copysign(side,ox-r.x);
+                mayhem.wall(car,ox,oz,edge-.04f,r.z,edge+.04f,r.z+r.length);
+            }
+        }
+        for(const auto& b:nearbyRoofs)
+            if(b.maxX>=std::min(ox,car.x)-3 && b.minX<=std::max(ox,car.x)+3 &&
+               b.maxZ>=std::min(oz,car.z)-3 && b.minZ<=std::max(oz,car.z)+3)
+                mayhem.wall(car,ox,oy,oz,b);
+        landing=std::max(landing,car.landingSpeed);
+        if(car.terrainImpact.speed>hardest.speed) hardest=car.terrainImpact;
+    }
+    car.landingSpeed=landing;car.terrainImpact=hardest;
 }
 
 void Game::updateWater(float oldX,float oldY,float oldZ,float fallSpeed,float dt) {
@@ -844,27 +898,12 @@ void Game::step(Controls input, float dt) {
     input.boost=nitro.engage(input.boost && input.throttle>.05f && car.gear>0 && !input.handbrake && input.handbrakePressure<.05f,dt);
     mayhem.playerMass=vehicleMass(car.setup,car.modelIndex);
     environment.update(dt);
-    drive(car,input,driveHeight,driveSurface,dt,environment.road,groundHeight);
-    // The elevated back and side of a launch deck stop a car approaching from below.
-    // Once the car climbs the deck, its wheels may leave any edge.
-    for (const auto& r:ramps()) {
-        if (std::abs(x-r.x)>r.halfWidth+3 || z<r.z-2 || z>r.z+r.length+3) continue;
-        const float h=std::clamp((z-r.z)/r.length,0.f,1.f)*r.rise;
-        if (car.y-groundHeight(x,z)+.48f>=h) continue;
-        const float side=r.halfWidth;
-        if (z>r.z+r.length)
-            mayhem.wall(car,x,z,r.x-side,r.z+r.length-.08f,r.x+side,r.z+r.length);
-        else if (std::abs(x-r.x)>side) {
-            const float edge=r.x+std::copysign(side,x-r.x);
-            mayhem.wall(car,x,z,edge-.04f,r.z,edge+.04f,r.z+r.length);
-        }
-    }
-    refreshWalls();
+    driveWithWalls(input,dt);
     const float minX=std::min(x,car.x)-3.f,maxX=std::max(x,car.x)+3.f;
     const float minZ=std::min(z,car.z)-3.f,maxZ=std::max(z,car.z)+3.f;
     for (const auto& b:localWalls)
-        if (b.maxX>=minX && b.minX<=maxX && b.maxZ>=minZ && b.minZ<=maxZ)
-            mayhem.wall(car,x,z,b.minX,b.minZ,b.maxX,b.maxZ);
+        if (!std::isfinite(b.topY) && b.maxX>=minX && b.minX<=maxX && b.maxZ>=minZ && b.minZ<=maxZ)
+            mayhem.wall(car,x,y,z,b);
     const auto& bounds=regionBounds();
     constexpr float pad=100.f;
     if (minX<bounds.minX) mayhem.wall(car,x,z,bounds.minX-pad,bounds.minZ-pad,bounds.minX,bounds.maxZ+pad);

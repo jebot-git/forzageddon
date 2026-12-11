@@ -60,6 +60,12 @@ void checkMesh(int cx,int cz){
 }
 int main(){
     try{
+        // At both outer flanks the old short SRTM crop extended a single
+        // sampled height across kilometres. Check relief between source posts.
+        require(std::abs(regionHeight(-4608,-4032)-regionHeight(-5056,-4032)-145.f)<.3f,
+                "western SRTM hillside missing");
+        require(std::abs(regionHeight(11136,1920)-regionHeight(10496,1920)-132.25f)<.3f,
+                "eastern SRTM hillside missing");
         const auto& roads=regionRoads();
         std::map<std::pair<int,int>,size_t> ids;std::vector<size_t> parents;
         auto node=[&](RoadPoint p){

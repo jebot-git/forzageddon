@@ -22,19 +22,27 @@ The audit sampled the 828 regional road polylines at intervals of at most 2 m. A
 
 ## Driving results
 
-The braking matrix crossed 16 cars, three stage setups, three tire options, three mapped surfaces and dry, saturated and snow-covered conditions. All 1,296 runs stopped within ten seconds. Wet and snow-covered stops each took more distance than dry stops on the same strip and setup. The distances below are for the stock Cinder R4, from 70 km/h to below 0.5 m/s. Each surface uses its own mapped straight, so these numbers include its local grade.
+The braking matrix crossed 16 cars, three stage setups, three tire options, three axle differentials, three mapped surfaces and dry, saturated and snow-covered conditions. All 3,888 runs stopped within ten seconds. An early run exposed the Vector PX engaging automatic reverse during a sideways slide on saturated grass. Direction changes now wait until total horizontal speed reaches 0.25 m/s or less. Wet and snow-covered stops each took more distance than dry stops on the same strip and setup. The distances below are for the stock Cinder R4, from 70 km/h to below 0.5 m/s. Each surface uses its own mapped straight, so these numbers include its local grade.
 
 | Surface | Dry | Saturated | Snow-covered |
 |---|---:|---:|---:|
 | Asphalt | 15.53 m | 20.92 m | 35.06 m |
 | Gravel | 23.65 m | 27.33 m | 34.08 m |
-| Grass | 30.11 m | 42.85 m | 43.11 m |
+| Grass | 30.11 m | 42.83 m | 43.10 m |
 
 The collision audit ran 208 short trajectories across 15 regional routes with 30 Hz and 120 Hz inputs. The driving solver substeps to 120 Hz. Of these samples, 111 started on a grade or bank. The audit also ran nine powered ramp launches, 32 hillside drops up to 138.7 m, 60 high-speed obstacle strikes and passes, six bidirectional bridge/dam traversals, and three deep-water entries and recoveries. Five longer drives using steering and pedals completed 105 gates without a crash.
 
-## Remaining collision limitation
+## Rooftops, parapets and ramp faces
 
-Static blockers have horizontal footprints and no vertical extent. At the cottage near (3557, −2184), a trajectory beginning 12 m above the roof still triggered a side impact. In a separate vertical drop the car reached Y = 4.05 m beneath a 16.22 m roof. At the bridge near (3380, −3533), the barrier registered a hit 7.05 m above the nominal rail top. These measurements are printed by the observation probe below, so implementing height-aware collisions can change the results. A complete fix needs vertical bounds, a sweep that orders side and top contacts by time, and driveable roof or deck support where intended.
+Foundry workshops support the car on their flat tar roofs. Village houses use the two inclined slate faces visible in the mesh. The bridge barriers follow short sections of the stone or timber parapet. Collision uses the car’s height and orientation when its footprint reaches a wall. Around these structures and the three launch ramps, side contacts run on the same 120 Hz clock as the suspension, including for a caller using a 250 ms frame.
+
+The audit compared 96 rendered slate triangles on 24 village buildings and the two flat roof triangles on a Foundry workshop with their physical surfaces. It exercised vertical arrivals at 5, 40 and 85 m/s downward, a descending entry across an eave, driving off the workshop onto the street, and exits from both faces of a pitched roof. In the 40 m/s drop, the workshop’s top was at Y = 8.08 m and the chassis origin reached 7.93 m under suspension compression. The village ridge was at 15.31 m and the central skid plate supported the chassis origin at 15.12 m. A car dropped centrally onto the ridge can high-center with the tires unloaded.
+
+The same suite drove into and flew over both sides of a paved bridge and a gravel bridge, dropped the chassis directly onto each narrow parapet, and tested the side and back of all three ramps at four caller frame rates. Each bridge also supports driving along the deck in both directions. The original probes that struck an invisible side 12 m above a cottage and 7 m above a bridge rail now clear both structures. An independent frame-rate sweep covered 540 descending workshop entries, 3,780 grazing approaches and 90 ramp ground strikes and overflights at 120, 30, 15, 8 and 4 Hz. In 45 pavement passes beside the workshop, adding roof collision produced zero measured horizontal or vertical displacement relative to the control.
+
+Roof support extends to the wall footprint. Roof overhangs of up to 23 cm, individual chimneys, vents and raised skylights are visual details. Rail sections approximate a sloping cap in roughly one-metre intervals and omit the extra 7 cm of post height. The car uses four wheel probes and a central skid plate, so a body corner alone cannot balance on the edge of a narrow cap. Bridge decks use a road heightfield and have no drivable underside.
+
+Tree trunks, tent and sign supports, isolated bank rocks and the industrial tank and conveyor supports retain horizontal blockers. Patrol vehicles, loose wrecks and roadside props follow the terrain horizontally. The player’s height is checked against those actors and loose actors check terrain height against finite walls, but they have no independent ballistic motion or roof driving. Pedestrian sight lines and blast occlusion also use horizontal footprints.
 
 ## Reproduce
 
@@ -45,7 +53,7 @@ ctest --test-dir build --output-on-failure
 ./build/forza_test_map_surface_audit --all-chunks
 ./build/forza_test_surface_physics --matrix
 ./build/forza_test_collision_audit
-./build/forza_test_collision_audit --known-limits
+./build/forza_test_collision_audit --heights
 ```
 
 The audit ran on desktop CPU. The four collision, surface and streaming suites also passed with undefined-behavior sanitization. These checks cover consistency and simulation behavior. They do not measure Quest frame time, wheel force-feedback feel, or fidelity to real vehicle telemetry.

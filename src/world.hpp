@@ -1,6 +1,7 @@
 #pragma once
 
 #include "driving.hpp"
+#include "static_contact.hpp"
 #include "mesh.hpp"
 #include "matrix.hpp"
 
@@ -15,7 +16,6 @@ struct Gib;
 class Mayhem;
 void populateRoadside(Mayhem&);
 void appendRoadside(iron::WorldMesh&,const Actor&);
-struct WorldBox { float minX, minZ, maxX, maxZ; };
 struct Gate { float x, z, yaw; };
 
 struct RoadPoint { float x,z; };

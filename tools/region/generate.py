@@ -274,8 +274,10 @@ def build():
     col,row,nx,nz=struct.unpack_from('>4H',raw);samples=struct.unpack_from('>'+str(nx*nz)+'h',raw,8)
     def elevation(x,z):
         u=(LON+(x+ORIGIN[0])/MX+4)*1200-col;v=(53-LAT-(z+ORIGIN[1])/MZ)*1200-row
-        a=min(nx-2,max(0,int(u)));b=min(nz-2,max(0,int(v)))
-        u=min(1,max(0,u-a));v=min(1,max(0,v-b))
+        if not (0 <= u <= nx-1 and 0 <= v <= nz-1):
+            raise ValueError(f"SRTM crop misses world point ({x}, {z})")
+        a=min(nx-2,int(u));b=min(nz-2,int(v))
+        u-=a;v-=b
         e=[samples[(b+dz)*nx+a+dx] for dz,dx in ((0,0),(0,1),(1,0),(1,1))]
         if min(e)<-100: raise ValueError('Elevation void in the drivable extract')
         return (1-v)*((1-u)*e[0]+u*e[1])+v*((1-u)*e[2]+u*e[3])

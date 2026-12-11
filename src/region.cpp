@@ -611,11 +611,12 @@ struct Region {
                 float shift=side*(road.halfWidth+.68f);
                 RoadPoint p{a.x+shift*dz,a.z-shift*dx},q{b.x+shift*dz,b.z-shift*dx};
                 // Short connected solid sections follow the geometry even on a diagonal.
+                const float ya=regionHeight(p.x,p.z),yb=regionHeight(q.x,q.z);
                 int count=int(std::ceil(len));
                 for(int n=0;n<count;++n){
                     float t=(n+.5f)/count,x=lerp(p.x,q.x,t),z=lerp(p.z,q.z,t);
                     float hx=.16f+std::abs(dx)*len/(2*count),hz=.16f+std::abs(dz)*len/(2*count);
-                    solid({x-hx,z-hz,x+hx,z+hz});
+                    solid({x-hx,z-hz,x+hx,z+hz,lerp(ya,yb,t)+.81f});
                 }
                 chunks[{chunkAt(.5f*(p.x+q.x)),chunkAt(.5f*(p.z+q.z))}].bridgeEdges.push_back({p,q,road.surface==Surface::Gravel});
             }
@@ -800,8 +801,9 @@ struct Region {
             if(!clear(b))continue;
             float y=grades().height(p.x,p.z);
             for(float x:{b.minX,b.maxX})for(float z:{b.minZ,b.maxZ})y=std::min(y,grades().height(x,z));
-            chunks[{chunkAt(p.x),chunkAt(p.z)}].buildings.push_back({b,y-.15f,raw.height*.1f});
-            solid(b);
+            const RegionBuilding house{b,y-.15f,raw.height*.1f};
+            chunks[{chunkAt(p.x),chunkAt(p.z)}].buildings.push_back(house);
+            solid(villageRoof(house));
         }
         for(auto p:mapPlaces){
             settlements.push_back({p.name,decode(p.point)});

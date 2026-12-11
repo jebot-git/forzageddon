@@ -2,7 +2,7 @@
 
 Every car has four independently sampled contact patches, a 2.64 m wheelbase, a 1.56 m track and a configurable drivetrain. The Cinder R4 has all-wheel drive. Each model starts with its own factory drivetrain. Each simulation step measures the road height and material beneath each wheel. A damped spring and a progressive bump stop determine its normal load. Unequal loads pitch and roll the chassis. When every tire loses support over a crest, the car follows its launch velocity under gravity until it contacts the ground again.
 
-Each tire has rotational inertia. Engine and brake torque change its rim speed. The difference between rim speed and road speed produces longitudinal force, and steering changes the angle between a front tire and its velocity. Each wheel shares a load-dependent friction limit between those two forces. This permits split-surface braking, power-on understeer and rear breakaway under handbrake. The gearbox cuts torque briefly during shifts. At a standstill, throttle plus handbrake holds the car for a burnout on the driven axle. Boost increases engine torque within the tire grip limit.
+Each tire has rotational inertia. Engine and brake torque change its rim speed. The difference between rim speed and road speed produces longitudinal force, and steering changes the angle between a front tire and its velocity. Each wheel shares a load-dependent friction limit between those two forces. This permits split-surface braking, power-on understeer and rear breakaway under handbrake. The front tires now follow separate Ackermann angles about the turning centre selected by the rack. Both the physics and the visible MD3 wheels use those angles. The gearbox cuts torque briefly during shifts. At a standstill, throttle plus handbrake holds the car for a burnout on the driven axle. Boost increases engine torque within the tire grip limit.
 
 The following stage baselines describe the Cinder R4. Applying Raid adds 160 kg to the selected vehicle.
 
@@ -29,12 +29,13 @@ The first engine option restores the selected model’s factory motor. Its torqu
 | Wide | 3.62 | 2.16 | 1.50 | 1.13 | 0.87 | 0.67 | 3.72 | 160 ms |
 
 - **Axles.** AWD splits engine force 47% front and 53% rear. The handbrake opens the centre coupling and sends torque to the front axle. FWD powers only the front wheels. A stationary RWD burnout holds the front brakes and spins the rear tires. Moving handbrake turns lock the rear axle.
+- **Axle differential.** Stage LSD is the default. Open is available immediately, and completing a rally unlocks Tight LSD. The clutch can transfer up to 20% (Stage) or 34% (Tight) of the axle’s absolute input torque between the wheels. Each transfer subtracts the same angular impulse from the faster shaft that it adds to the slower one. The clutch opens with zero input torque. Legacy garages retain their fitted parts and start with Stage LSD.
 - **Final drive.** Short gears multiply the stage final drive by 1.15. Tall gears multiply it by 0.86. Short gearing raises the engine speed and wheel torque at the same road speed.
 - **Brakes.** The balanced system sends 58% forward. The front-biased package sends 69% forward with stronger calipers. Rear bias sends 49% forward and allows earlier rear lockup.
 - **Suspension and steering.** Soft springs add 28% static sag and 22% bump travel. Firm springs reduce sag by 22% and bump travel by 16%. A quick rack turns faster and reaches more lock. A touring rack slows inputs and limits lock.
 - **Tires.** Stage tires follow the setup table. Tarmac slicks add 13% dry asphalt grip. Loose-surface tires add 16% gravel grip and 21% grass grip. Each specialized compound gives up grip away from its intended surface.
 
-Automatic mode uses the brake pedal for reverse after the car slows. Throttle requests forward drive again after reversing. In manual mode, each shift command selects one detent in the sequence R, N, 1 through 6. The throttle powers the selected gear, including reverse. The brake pedal always operates the service brakes in manual mode. Lifting off the throttle introduces engine braking through the selected gear. Neutral disconnects the engine and allows it to rev freely. The gearbox blocks direction changes while rolling against the selected gear above 1 m/s and rejects downshifts that would over-rev the engine. Nitro multiplies engine torque before gear reduction, so neutral, tire grip and the rev limiter still apply.
+Automatic mode uses the brake pedal for reverse after the car slows. Throttle requests forward drive again after reversing. Automatic direction changes require total horizontal speed below 0.25 m/s, including sideways motion on a cambered or slippery road. In manual mode, each shift command selects one detent in the sequence R, N, 1 through 6. The throttle powers the selected gear, including reverse. The brake pedal always operates the service brakes in manual mode. Lifting off the throttle introduces engine braking through the selected gear. Neutral disconnects the engine and allows it to rev freely. The gearbox blocks direction changes while rolling against the selected gear above 1 m/s and rejects downshifts that would over-rev the engine. Nitro multiplies engine torque before gear reduction, so neutral, tire grip and the rev limiter still apply.
 
 ## Reference implementations
 
@@ -47,6 +48,12 @@ The 4x4 Evolution Build 57 reconstruction distinguishes held controls from one-s
 ## Measured behavior
 
 At 120 Hz, on level asphalt with the undamaged Tarmac setup and boost off, the Cinder R4 reached 100 km/h from rest in 3.75 seconds. A full brake application from 100 km/h brought it below 0.5 m/s in 31.8 m. A 24 m/s approach to the 12 m test ramp with a 28% grade produced 1.54 seconds airborne and a 5.11 m apex above the landing surface. These figures describe the simulation. The parameters have not been calibrated against real-car telemetry. [Driving regression tests](../tests/driving.cpp)
+
+### Cornering and split-grip launches
+
+With the stock Cinder R4 at 20 m/s in neutral on flat asphalt, each front tire carried 2,943 N. The measured lateral force divided by wheel load was 0.507 at 1° of slip, 0.994 at 3°, 1.223 at 15° and 1.203 at 25°. The rounded response gives more force at turn-in and a gradual falloff in a slide. Longitudinal braking and cornering still share one grip limit. The earlier linear tire produced 0.681 at 3° and 1.240 at both 15° and 25°. The corresponding TORCS comparison at 3° measured 0.995. [Wheel comparison rig](torcs-evaluation.md)
+
+A separate Cinder launch put the left wheels on saturated asphalt and the right wheels on saturated grass. After half a second at full throttle with the wheel straight, forward speed reached 1.97 m/s with an open differential, 2.63 m/s with Stage LSD and 2.64 m/s with Tight LSD. The front rim-speed difference fell from 32.92 m/s (open) to 3.62 m/s (stage) and 0.92 m/s (tight). Yaw also increased from 0.030 rad to 0.112 rad with the stage unit as the grippier side accelerated the car. These measurements include the starter car's AWD torque split. The regression exercises all three drive layouts and checks free-wheel angular momentum in forward and reverse. [Driving regressions](../tests/driving.cpp)
 
 ### Factory roster
 

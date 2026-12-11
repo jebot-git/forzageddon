@@ -135,18 +135,20 @@ void Game::useGarageFile(const std::filesystem::path& path) {
     radioEnabled=true;
     std::ifstream file(path);
     std::string type; int selected;
-    if (!(file>>type>>selected) || (type!="FZ1" && type!="FZ2")) return;
+    if (!(file>>type>>selected) || (type!="FZ1" && type!="FZ2" && type!="FZ3")) return;
     const int slots=type=="FZ1"?2:carCount;
     if (selected<0 || selected>=slots) return;
     Career savedCareer;
-    if (type=="FZ2" && !savedCareer.read(file)) return;
+    if (type!="FZ1" && !savedCareer.read(file)) return;
+    const int tuneCount=type=="FZ3"?int(TuneItem::Count):int(TuneItem::Differential);
     auto loaded=builds;
     for (int slot=0;slot<slots;++slot) {
         auto& build=loaded[slot];
         int base,color,kit;
         if (!(file>>base>>color>>kit) || base<0 || base>2 || color<0 || color>3 || kit<0 || kit>2) return;
         build.setup=static_cast<RallySetup>(base); build.paint=color; build.kit=savedCareer.kitUnlocked(kit)?kit:0;
-        for (int i=0;i<int(TuneItem::Count);++i) {
+        build.tune={};
+        for (int i=0;i<tuneCount;++i) {
             int value;
             if (!(file>>value)) return;
             auto item=static_cast<TuneItem>(i);
@@ -201,7 +203,7 @@ void Game::saveGarage() {
     if (garagePath.empty()) return;
     auto temp=garagePath; temp+="."+std::to_string(getpid())+".tmp";
     std::ofstream out(temp,std::ios::trunc);
-    out<<"FZ2 "<<car.modelIndex<<'\n';
+    out<<"FZ3 "<<car.modelIndex<<'\n';
     career.write(out);
     for (const auto& build:builds) {
         out<<int(build.setup)<<' '<<build.paint<<' '<<build.kit;

@@ -105,6 +105,18 @@ void rampsAndFalls() {
             ++jumps;
         }
     }
+    int rampSides=0;
+    for(const auto& r:ramps()) for(int steps:{1,4,15,30}) for(int face:{-1,0,1}) {
+        const float x=face?r.x+face*(r.halfWidth+6.f):r.x;
+        const float z=face?r.z+r.length*.78f:r.z+r.length+6.f;
+        const float yaw=face?-face*pi*.5f:pi;
+        Game run;run.car=approach({x,z},yaw,28.f);
+        for(int i=0;i<60;i+=steps) run.step({},std::min(steps,60-i)*tick);
+        const float separation=face?face*(run.car.x-r.x)-r.halfWidth:run.car.z-r.z-r.length;
+        require(run.mayhem.score.wallCrashes==1 && separation>1.3f,
+                "Low car entered a launch deck through a side or back at timestep "+std::to_string(steps));
+        ++rampSides;
+    }
     // Offset from the stage grids onto the actual hillside. Probe vertical and
     // oblique drops independently of the event's traffic, checkpoints, and UI.
     for(const auto& course:regionRoutes()) {
@@ -128,7 +140,7 @@ void rampsAndFalls() {
     }
     require(landings>=20,"Insufficient hillside coverage");
     require(largestDrop>75.f,"Expected a coastal cliff fall");
-    std::cout<<jumps<<" physical ramp launches, "<<landings<<" mapped hillside drops (deepest "<<largestDrop<<" m)\n";
+    std::cout<<jumps<<" physical ramp launches, "<<rampSides<<" solid ramp faces, "<<landings<<" mapped hillside drops (deepest "<<largestDrop<<" m)\n";
 }
 
 // A small static post, yawed chassis and a long segment distinguish a swept
@@ -215,44 +227,206 @@ bool driveAtWall(WorldBox b,float height) {
     return g.mayhem.score.wallCrashes>0;
 }
 
-void knownLimits() {
-    const auto house=villageHouse();
-    iron::WorldMesh mesh;appendVillageBuilding(mesh,house);
-    float roof=mesh.front().position.y;
-    for(const auto& v:mesh)roof=std::max(roof,v.position.y);
-    const auto b=house.footprint;
-    std::cout<<"Observation only: cottage at "<<b.minX<<", "<<b.minZ
-             <<" highest rendered point "<<roof<<" m. Starting 12 m above that point: "
-             <<(driveAtWall(b,roof+12)?"side collision":"clear")<<".\n";
-    Game drop;
-    drop.car.x=.5f*(b.minX+b.maxX);drop.car.z=.5f*(b.minZ+b.maxZ);
-    drop.car.y=roof+12.f;drop.car.verticalSpeed=-5.f;
-    float low=drop.car.y;
-    for(int i=0;i<4*120;++i) {
-        drop.step({},tick);
-        low=std::min(low,drop.car.y);
-    }
-    std::cout<<"Observation only: vertical drop over cottage centre reached "<<low
-             <<" m, "<<roof-low<<" m below its highest rendered point.\n";
-    // The stone/rail top in bridgeParapet() is 0.81 m above its deck.
-    const RoadPoint a{3384.3f,-3556.4f},end{3375.1f,-3510.2f};
-    const float length=distance(a,end),dx=(end.x-a.x)/length,dz=(end.z-a.z)/length;
-    const RoadPoint mid{.5f*(a.x+end.x),.5f*(a.z+end.z)};
-    Game g;g.car=approach(mid,std::atan2(dz,-dx),22);g.car.y+=8.f;
-    float start=g.car.y;
-    for(int i=0;i<75&&!g.mayhem.score.wallCrashes;++i)g.step({},tick);
-    std::cout<<"Observation only: paved bridge at "<<mid.x<<", "<<mid.z<<"; started 8 m above the road, "
-             <<(g.mayhem.score.wallCrashes?"hit barrier":"no barrier hit")<<" at "
-             <<g.car.y-(start-8.f+.81f)<<" m above nominal rail top.\n";
+WorldBox workshopRoof() {
+    for(const auto& b:colliders()) if(b.contains(-56,-38)) return b;
+    throw std::runtime_error("Foundry workshop fixture missing");
 }
+
+void roofGeometry() {
+    int houses=0,faces=0;
+    for(const auto& town:regionSettlements()) {
+        const int cx=int(std::floor(town.center.x/256)),cz=int(std::floor(town.center.z/256));
+        for(const auto& house:regionBuildings(cx,cz)) {
+            const auto& b=house.footprint;
+            const auto& walls=regionColliders(int(std::floor((b.minX+b.maxX)/512)),int(std::floor((b.minZ+b.maxZ)/512)));
+            const auto match=std::find_if(walls.begin(),walls.end(),[&](const auto& w) {
+                return b.minX==w.minX && b.minZ==w.minZ && b.maxX==w.maxX && b.maxZ==w.maxZ;
+            });
+            require(match!=walls.end(),"Missing village collider");
+            iron::WorldMesh mesh;appendVillageBuilding(mesh,house);
+            int count=0;
+            for(size_t i=0;i<mesh.size();i+=3) {
+                if(mesh[i].oneSided!=float(Material::Slate)) continue;
+                const auto p=(mesh[i].position+mesh[i+1].position+mesh[i+2].position)*(1.f/3);
+                require(std::abs(match->heightAt(p.x,p.z)-p.y)<.007f,"Physical roof departs from slate triangle");
+                ++count;
+            }
+            require(count==4,"Expected both pitched roof faces");faces+=count;++houses;
+        }
+    }
+    require(houses>=10,"Insufficient village coverage");
+    const auto b=workshopRoof();
+    int tarFaces=0;
+    const auto foundry=staticWorld();
+    for(size_t i=0;i<foundry.size();i+=3) {
+        const auto& a=foundry[i];auto c=foundry[i+1].position,d=foundry[i+2].position;
+        if(a.oneSided!=float(Material::Tar) || a.position.y!=c.y || c.y!=d.y) continue;
+        const auto p=(a.position+c+d)*(1.f/3);
+        if(b.contains(p.x,p.z)) {require(std::abs(p.y-b.topY)<.005f,"Workshop has a floating roof");++tarFaces;}
+    }
+    require(tarFaces==2,"Expected both horizontal workshop triangles");
+    std::cout<<houses<<" regional roofs, "<<faces<<" slate triangles and 2 workshop roof triangles match their contact surfaces\n";
+}
+
+void sweptWallHeight() {
+    // At 100 m/s the car crosses the entire box in a single coarse step.
+    // Rising and descending passes have opposite vertical order at entry/exit.
+    const WorldBox b{-1,-8,1,8,7.f};
+    constexpr float oldX=-12,newX=12;
+    const float entry=(b.minX-1.94f-oldX)/(newX-oldX);
+    for(const float dY:{-17.f,-3.f,0.f,3.f,17.f}) for(const float clearance:{-.6f,.6f}) {
+        Car c;c.x=newX;c.yaw=pi/2;c.vx=100;
+        float startY=b.topY+clearance-entry*dY;c.y=startY+dY;
+        Mayhem m;
+        require(m.wall(c,oldX,startY,0,b)==(clearance<0),"Incorrect contact order during lofted side crossing");
+        if(clearance<0)require(c.x<b.minX && c.vx<0 && m.score.wallCrashes==1,"High speed tunneled through wall");
+        else require(c.x==newX && c.vx==100 && !m.score.wallCrashes,"High flight struck a wall");
+    }
+    std::cout<<"10 rising, level and falling high-speed side crossings ordered by entry time\n";
+}
+
+void roofDrops(bool report) {
+    const auto house=villageHouse();
+    for(const auto b:{workshopRoof(),villageRoof(house)}) {
+        const float x=(b.minX+b.maxX)*.5f,z=(b.minZ+b.maxZ)*.5f;
+        const bool pitched=b.roofSlope>0;
+        require(driveAtWall(b,groundHeight(b.minX-2.5f,z)),"Building side failed to stop a ground-level car");
+        require(!driveAtWall(b,b.topY+12.f),"Car hit a building above its roof");
+        for(const float downward:{-5.f,-40.f,-85.f}) {
+            Game g; g.car.x=x;g.car.z=z;g.car.y=b.topY+7.f;g.car.verticalSpeed=downward;
+            float lowest=g.car.y,impact=0;
+            for(int i=0;i<3*120;++i) {
+                g.step({},tick);validState(g.car,"roof drop");
+                lowest=std::min(lowest,g.car.y);impact=std::max(impact,g.car.landingSpeed);
+                require(std::hypot(g.car.x-x,g.car.z-z)<.15f,"Vertical landing ejected the car sideways");
+            }
+            require(lowest>b.topY-.25f && g.car.y<=b.topY+.1f && impact>6.f,"Vertical fall missed rooftop");
+            require(g.mayhem.score.wallCrashes==0,"Pure vertical landing scored a side collision");
+            if(report && downward==-40.f)std::cout<<(pitched?"Village ridge":"Workshop roof")<<" Y "<<b.topY
+                <<" m, lowest chassis origin "<<lowest<<" m, landing "<<impact<<" m/s\n";
+        }
+    }
+
+    // Fall onto the flat workshop roof, settle on all four tires, accelerate
+    // south over its edge, and wait for an independent landing on the street.
+    const auto b=workshopRoof();
+    Game g;g.car.x=(b.minX+b.maxX)*.5f;g.car.z=(b.minZ+b.maxZ)*.5f;g.car.y=b.topY+3.f;g.car.yaw=pi;
+    for(int i=0;i<200;++i)g.step({},tick);
+    require(std::all_of(g.car.wheels.begin(),g.car.wheels.end(),[](auto& w){return w.grounded && w.normalLoad>500;}),
+            "Workshop does not support four loaded tires");
+    bool flew=false,landed=false;
+    for(int i=0;i<1000 && !landed;++i) {
+        g.step({.throttle=1.f},tick);
+        if(g.car.z<b.minZ-2.f) {
+            flew|=g.car.airborne && g.car.y>groundHeight(g.car.x,g.car.z)+3.f;
+            landed=flew && !g.car.airborne && g.car.y<groundHeight(g.car.x,g.car.z)+.4f;
+        }
+        require(!g.mayhem.score.wallCrashes,"Workshop side caught the departing car");
+    }
+    require(landed,"Car failed to drive off workshop roof and land on the road");
+
+    // Cross the eave with horizontal velocity while descending. The wheels
+    // and skid plate must reach the top before the chassis meets the facade.
+    Game edge;edge.car.x=b.minX-6.f;edge.car.z=(b.minZ+b.maxZ)*.5f;edge.car.y=b.topY+3.f;
+    edge.car.vx=22.f;edge.car.yaw=pi/2;edge.car.verticalSpeed=-9.f;
+    float peakLanding=0;
+    for(int i=0;i<66;++i) {
+        edge.step({},tick);peakLanding=std::max(peakLanding,edge.car.landingSpeed);
+        require(edge.car.y>b.topY-.23f && !edge.mayhem.score.wallCrashes,"Descending entrant clipped the eave or facade");
+    }
+    require(b.contains(edge.car.x,edge.car.z) && peakLanding>7.f,"Descending edge entry never landed");
+    const auto slate=villageRoof(house);
+    const bool acrossZ=slate.maxX-slate.minX>=slate.maxZ-slate.minZ;
+    for(float side:{-1.f,1.f}) {
+        const float dx=acrossZ?0.f:side,dz=acrossZ?side:0.f;
+        const float cx=(slate.minX+slate.maxX)*.5f,cz=(slate.minZ+slate.maxZ)*.5f;
+        Game run;auto& c=run.car;
+        c.x=cx+dx*2.f;c.z=cz+dz*2.f;c.yaw=std::atan2(dx,dz);
+        c.y=slate.heightAt(c.x,c.z)+1.2f;c.pitch=-std::atan(slate.roofSlope);
+        c.verticalSpeed=-5.f;c.vx=dx*2.f;c.vz=dz*2.f;
+        bool touched=false,departed=false,street=false;
+        for(int i=0;i<700 && !street;++i) {
+            run.step({.throttle=.5f},tick);
+            if(slate.contains(c.x,c.z)) {
+                if(!c.airborne && c.landingSpeed>1.f)touched=true;
+                require(c.y>slate.heightAt(c.x,c.z)-.5f,"Car crossed slate face");
+            } else {
+                departed|=touched && c.airborne && c.y>groundHeight(c.x,c.z)+2.f;
+                street=departed && !c.airborne && c.y<groundHeight(c.x,c.z)+.45f;
+            }
+        }
+        require(street,"Car failed to land on, descend and leave a pitched roof face");
+    }
+    // A grazing bumper briefly clears this edge; it descends below the
+    // facade top before either leading tire reaches the roof.
+    for(const int ticks:{1,4,8,15,30}) {
+        Game grazing;Car& c=grazing.car;
+        constexpr float speed=14.f,vy=-15.f;
+        const float arrive=(6.f-1.32f)/speed;
+        c.x=b.minX-6.f;c.z=(b.minZ+b.maxZ)*.5f;c.yaw=pi/2;
+        c.y=b.topY-1.f-vy*arrive+.5f*9.81f*arrive*arrive;
+        c.vx=speed;c.verticalSpeed=vy;c.airborne=true;
+        for(int frame=0;frame<60;frame+=ticks) grazing.step({},std::min(60-frame,ticks)*tick);
+        require(c.x<b.minX && grazing.mayhem.score.wallCrashes==1,"Grazing eave tunneled at timestep "+std::to_string(ticks));
+    }
+    std::cout<<"6 vertical roof drops, 3 roof-to-road descents and a descending eave entry\n";
+}
+
+void bridgeRailHeight() {
+    int passes=0;
+    for(const auto span:std::array<std::array<RoadPoint,2>,2>{{
+            {{{3384.3f,-3556.4f},{3375.1f,-3510.2f}}},{{{5819.5f,542.5f},{5796.1f,551.5f}}}}}) {
+        const auto a=span[0],end=span[1];
+        const float len=distance(a,end),dx=(end.z-a.z)/len,dz=(a.x-end.x)/len;
+        const RoadPoint mid{.5f*(a.x+end.x),.5f*(a.z+end.z)};
+        const WorldBox* cap=nullptr;float closest=100.f;
+        const auto& walls=regionColliders(int(std::floor(mid.x/256)),int(std::floor(mid.z/256)));
+        for(const auto& w:walls) {
+            const float ox=(w.maxX+w.minX)*.5f-mid.x,oz=(w.maxZ+w.minZ)*.5f-mid.z;
+            const float d=std::hypot(ox,oz);
+            if(std::isfinite(w.topY) && w.maxX-w.minX<1.6f && w.maxZ-w.minZ<1.6f &&
+               d<closest) {closest=d;cap=&w;}
+        }
+        require(cap && closest<10.f,"Mapped bridge cap missing");
+        Game drop;
+        drop.car.x=(cap->maxX+cap->minX)*.5f;drop.car.z=(cap->maxZ+cap->minZ)*.5f;
+        drop.car.y=cap->topY+2.f;drop.car.verticalSpeed=-12.f;
+        drop.car.yaw=std::atan2(-dz,dx);
+        float lowest=drop.car.y,impact=0;
+        for(int i=0;i<75;++i) {
+            drop.step({},tick);lowest=std::min(lowest,drop.car.y);impact=std::max(impact,drop.car.landingSpeed);
+        }
+        require(lowest>cap->topY-.29f && drop.car.y<=cap->topY+.1f && impact>8.f &&
+                std::hypot(drop.car.x-(cap->minX+cap->maxX)*.5f,drop.car.z-(cap->minZ+cap->maxZ)*.5f)<.2f &&
+                !drop.mayhem.score.wallCrashes,
+                "Falling chassis failed to land on the narrow parapet");
+        for(float sign:{-1.f,1.f})for(float up:{0.f,8.f}) {
+            Game g;g.car=approach(mid,std::atan2(sign*dx,sign*dz),28.f);
+            g.car.y+=up;
+            float travel=0;
+            for(int i=0;i<75 && !g.mayhem.score.wallCrashes && travel<12.f;++i) {
+                g.step({},tick);
+                travel=sign*((g.car.x-mid.x)*dx+(g.car.z-mid.z)*dz);
+            }
+            if(up==0)require(g.mayhem.score.wallCrashes==1 && travel<9.f,"Ground car crossed a bridge parapet");
+            else require(!g.mayhem.score.wallCrashes && travel>=12.f,"Bridge parapet stopped a clear flight");
+            ++passes;
+        }
+    }
+    std::cout<<passes<<" lateral bridge-rail impacts/clearances and 2 drops onto parapets\n";
+}
+
+void heights(bool report) {
+    roofGeometry();sweptWallHeight();roofDrops(report);bridgeRailHeight();
+}
+
 }
 
 int main(int argc,char** argv) {
     try {
-        if(argc==2 && std::string_view(argv[1])=="--known-limits") { knownLimits();return 0; }
-        if(argc!=1)throw std::runtime_error("Usage: forza_test_collision_audit [--known-limits]");
+        if(argc==2 && (std::string_view(argv[1])=="--heights" || std::string_view(argv[1])=="--known-limits")) { heights(true);return 0; }
+        if(argc!=1)throw std::runtime_error("Usage: forza_test_collision_audit [--heights]");
         roadMatrix();rampsAndFalls();sweptPosts();bridgePasses();wetAndDryLandings();
-        const auto b=villageHouse().footprint;
-        require(driveAtWall(b,groundHeight(b.minX-2.5f,(b.minZ+b.maxZ)*.5f)),"Mapped house did not stop a ground-level car");
+        heights(false);
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

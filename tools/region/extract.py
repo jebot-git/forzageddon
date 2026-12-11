@@ -43,7 +43,9 @@ def osm_extract(xml):
 
 
 def elevation_extract(archive):
-    col, row, width, height = 100, 342, 195, 152
+    # Full playable rectangle including the Welsh venue approaches. Keep both
+    # neighbours needed for bilinear interpolation at the extreme map edges.
+    col, row, width, height = 35, 370, 298, 102
     with zipfile.ZipFile(archive) as source:
         payload = source.read('N52W004.hgt')
     if len(payload) != 1201*1201*2:

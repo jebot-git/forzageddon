@@ -64,3 +64,6 @@ cubic_delta.sort()
 print('GDAL',bind('GDALVersionInfo',S,S)(b'RELEASE_NAME').decode())
 print('nodes',len(dem),'base crop clamped',clamped,'outside all venue bounds',unpatched,'worst bilinear versus packed metres',worst)
 print('cubic vs bilinear inside crop n',len(cubic_delta),'p95',cubic_delta[int(len(cubic_delta)*.95)],'max',cubic_delta[-1])
+
+if clamped or worst > .125001:
+    raise SystemExit('Compiled elevation exceeds source coverage or storage precision.')

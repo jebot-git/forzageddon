@@ -102,6 +102,7 @@ public:
     Actor& addTraffic(std::span<const RoadPoint> road,size_t loopStart,float laneOffset,float speed);
     void step(Car& car, float previousX, float previousZ, float dt,
               GroundSampler ground=nullptr, std::span<const WorldBox> walls={});
+    bool wall(Car&,float previousX,float previousY,float previousZ,const WorldBox&);
     bool wall(Car& car, float previousX, float previousZ,
               float minX, float minZ, float maxX, float maxZ);
     void terrainCrash(Car&,float normalSpeed,float normalX,float normalZ);

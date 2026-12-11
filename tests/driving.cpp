@@ -38,6 +38,67 @@ int main() {
         if (!passed) { std::cerr << message << '\n'; ++failures; }
     };
     const Controls gas{.throttle = 1.f};
+    for (float centre : {-.55f,-.2f,.2f,.55f}) {
+        const auto angles=frontSteeringAngles(centre);
+        const float radius=2.64f/std::tan(centre);
+        check(std::abs(2.64f/std::tan(angles[0])-.78f-radius)<.001f &&
+              std::abs(2.64f/std::tan(angles[1])+.78f-radius)<.001f,
+              "both wheel axes meet at the rack's turning centre");
+    }
+    const auto straightAngles=frontSteeringAngles(0.f);
+    check(straightAngles[0]==0.f && straightAngles[1]==0.f,"zero steering gives zero wheel angles");
+
+    auto corneringForce=[](float degrees,RoadCondition weather) {
+        Car car;
+        onTrack(car,{},120);
+        car.vz=20.f;
+        car.vx=car.vz*std::tan(degrees*.017453293f);
+        for (auto& wheel:car.wheels) wheel.rimSpeed=car.vz;
+        drive(car,{.selectedGear=0},level,tarmac,tick,weather);
+        return car.wheels[0].lateralForce/car.wheels[0].normalLoad;
+    };
+    const float turnIn=-corneringForce(3.f,{}), peak=-corneringForce(15.f,{}), slide=-corneringForce(25.f,{});
+    check(turnIn>.95f && turnIn<1.04f && peak>1.20f && slide<peak-.01f && slide>peak*.95f,
+          "neutral tire develops early cornering force and progressively loses grip beyond its peak");
+    check(std::abs(corneringForce(-3.f,{})-turnIn)<.001f &&
+          -corneringForce(3.f,{1.f,0.f})<turnIn*.75f,"lateral response mirrors across turns and follows wet grip");
+
+    for (int layout=0;layout<3;++layout) {
+        std::array<Car,3> launches;
+        for (int diff=0;diff<3;++diff) {
+            auto& car=launches[diff];
+            setTuneIndex(car.tune,TuneItem::Drive,layout);
+            setTuneIndex(car.tune,TuneItem::Differential,diff);
+            for (int step=0;step<60;++step) drive(car,gas,level,splitGrip,tick,{1.f,0.f});
+        }
+        const int axle=layout==2?2:0;
+        auto wheelDifference=[axle](const Car& c){return std::abs(c.wheels[axle].rimSpeed-c.wheels[axle+1].rimSpeed);};
+        check(launches[0].vz>launches[1].vz+.15f && wheelDifference(launches[0])<wheelDifference(launches[1]) &&
+              wheelDifference(launches[2])<wheelDifference(launches[0]),
+              "power on split-grip asphalt and grass distinguishes open, stage and tight axle differentials");
+    }
+    Car lifted;
+    setTuneIndex(lifted.tune,TuneItem::Drive,1);
+    Car liftedOpen=lifted;
+    setTuneIndex(liftedOpen.tune,TuneItem::Differential,1);
+    onTrack(lifted,gas,29,ditch); onTrack(liftedOpen,gas,29,ditch);
+    check(!lifted.wheels[0].grounded && lifted.wheels[1].grounded && lifted.vz>liftedOpen.vz+.25f,
+          "stage differential can launch on the remaining grounded driven tire");
+    for (float sign : {-1.f,1.f}) {
+        Car stage{.y=9.f,.initialized=true,.gear=sign<0?-1:1};
+        setTuneIndex(stage.tune,TuneItem::Drive,1);
+        setTuneIndex(stage.tune,TuneItem::Shifting,1);
+        for (size_t i=0;i<4;++i) stage.wheels[i].rimSpeed=sign*(i%2?1.f:3.f);
+        Car open=stage;
+        setTuneIndex(open.tune,TuneItem::Differential,1);
+        onTrack(stage,gas,1); onTrack(open,gas,1);
+        const float left=stage.wheels[0].rimSpeed-open.wheels[0].rimSpeed;
+        const float right=stage.wheels[1].rimSpeed-open.wheels[1].rimSpeed;
+        check(left*sign<-.01f && std::abs(left+right)<.0001f &&
+              stage.wheels[2].rimSpeed==open.wheels[2].rimSpeed && stage.wheels[3].rimSpeed==open.wheels[3].rimSpeed,
+              "airborne axle coupling conserves wheel momentum and leaves the undriven axle free in both directions");
+    }
+
     Car asphalt, gravel, grass, boosted;
     run(asphalt, gas, 360);
     run(gravel, gas, 360, Surface::Gravel);
@@ -266,6 +327,12 @@ int main() {
     onTrack(locked,{.handbrake=true},20);
     check(unbraked.wheels[2].rimSpeed>analog.wheels[2].rimSpeed &&
           analog.wheels[2].rimSpeed>locked.wheels[2].rimSpeed,"analog handbrake applies proportional rear brake");
+    Car broadside{.vx=3.f};
+    onTrack(broadside,{.brake=1.f},1);
+    check(broadside.gear==1,"braking during a sideways slide cannot select automatic reverse");
+    Car reverseSlide{.vx=3.f,.gear=-1};
+    onTrack(reverseSlide,{.throttle=1.f},1);
+    check(reverseSlide.gear==-1,"a sideways slide in reverse must settle before automatic forward drive");
     Car reverseAuto; onTrack(reverseAuto,{.brake=1.f},160);
     check(reverseAuto.gear==-1 && reverseAuto.vz<-2.f, "automatic reverse selects reverse gear");
     onTrack(reverseAuto,gas,300);

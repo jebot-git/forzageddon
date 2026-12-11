@@ -390,6 +390,8 @@ constexpr Building buildings[]={
     {-26,147,32,23,14,0x989d9a},{-75,156,30,33,9.5f,0xcb967c},
     {47,145,35,29,9,0xb8917a},{-38,-111,27,27,8,0xa1aaaa}
 };
+constexpr float workshopRoofThickness=.34f;
+float workshopRoofBase(const Building& b) {return groundHeight(b.x,b.z)+b.h-.26f;}
 void workshop(WorldMesh& m,Building b) {
     Vec3 c=rgb(b.color),navy=rgb(0x3e555d),sill=rgb(0xc6b5a2);
     float x=b.x,z=b.z,w=b.w,d=b.d,h=b.h,y=groundHeight(x,z)-.03f;
@@ -397,7 +399,7 @@ void workshop(WorldMesh& m,Building b) {
     const auto wallMat=masonry?Material::Brick:Material::Siding;
     const float repeat=1.f/(masonry?2.45f:2.9f);
     const float left=x-w*.5f,right=x+w*.5f,front=z-d*.5f,back=z+d*.5f;
-    const float top=y+h-.23f;
+    const float top=workshopRoofBase(b);
     const auto bandMaterial=masonry?Material::Concrete:Material::Steel;
     const Vec3 band=masonry?rgb(0xc3aa94):rgb(0x758986);
     auto facade=[&](Vec3 start,Vec3 end,float length,std::vector<FacadePanel> panels) {
@@ -435,7 +437,7 @@ void workshop(WorldMesh& m,Building b) {
         facade({face,y,startZ},{face,y,side>0?back:front},d,std::move(panels));
     }
     const auto roof=m.size();
-    box(m,x,top,z,w+.45f,.34f,d+.45f,navy);
+    box(m,x,top,z,w+.45f,workshopRoofThickness,d+.45f,navy);
     tile(m,roof,Material::Tar,3.8f);
     const auto vent=m.size();
     box(m,x+w*.18f,y+h+.10f,z-d*.24f,3.8f,1.7f,3.f,rgb(0x9ca8a3));
@@ -794,7 +796,10 @@ const std::vector<WorldBox>& colliders() {
         auto add=[&](float x,float z,float rx,float rz) {
             boxes.push_back({x-rx,z-rz,x+rx,z+rz});
         };
-        for(const auto& b:buildings) add(b.x,b.z,b.w/2,b.d/2);
+        for(const auto& b:buildings) {
+            add(b.x,b.z,b.w/2,b.d/2);
+            boxes.back().topY=workshopRoofBase(b)+workshopRoofThickness;
+        }
         for(float x:{16.f,28.f}) add(x,158,4.5f,4.5f);
         for(float sx:{-3.1f,3.1f}) for(float sz:{-3.1f,3.1f}) add(40+sx,100+sz,.23f,.23f);
         for(float x:{153.f,164.f,175.f,186.f}) for(float z:{-93.f,-89.f}) add(x,z,.17f,.17f);
@@ -965,7 +970,9 @@ void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,flo
         cosSpin[i]=std::cos(wheelAngles[i]);
         sinSpin[i]=std::sin(wheelAngles[i]);
     }
-    const float ct=std::cos(wheelSteer), st=std::sin(wheelSteer);
+    const auto frontAngles=frontSteeringAngles(wheelSteer);
+    const std::array cosSteer{std::cos(frontAngles[0]),std::cos(frontAngles[1])};
+    const std::array sinSteer{std::sin(frontAngles[0]),std::sin(frontAngles[1])};
     const std::array<int,4> levels{damage.front,damage.rear,damage.left,damage.right};
     std::array<size_t,4> samples{};
     size_t count=0;
@@ -986,7 +993,10 @@ void ActorModels::appendCar(WorldMesh& out,ModelKind body,Vec3 pos,float yaw,flo
                     float z=ss*hub.y+cs*hub.z;
                     hub.y=cs*hub.y-ss*hub.z;
                     hub.z=z;
-                    if(axle.z>0) hub={ct*hub.x+st*z,hub.y,-st*hub.x+ct*z};
+                    if(corner<2) {
+                        const float ct=cosSteer[corner],st=sinSteer[corner];
+                        hub={ct*hub.x+st*z,hub.y,-st*hub.x+ct*z};
+                    }
                     p=axle+hub;
                 }
             }

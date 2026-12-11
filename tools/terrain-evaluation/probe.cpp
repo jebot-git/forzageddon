@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <iostream>
 #include <set>
+#include <string_view>
 #include <vector>
 
 using namespace fz;
@@ -32,11 +33,30 @@ void writeTile(std::ostream& out,int cx,int cz){
         }
     };
     emit(65,0,0);out<<"],\"reference\":[";
-    emit(64,.375f,.625f);out<<"]}\n";
+    emit(64,.375f,.625f);out<<"],\"centers\":[";
+    emit(64,.5f,.5f);out<<"],\"holdout\":[";
+    emit(64,.8125f,.1875f);out<<"]}\n";
 }
 }
 int main(int argc,char** argv){
-    if(argc!=2){std::cerr<<"usage: probe tiles.jsonl\n";return 2;}
+    if(argc==2&&std::string_view(argv[1])=="--route-profiles"){
+        std::cout<<std::setprecision(9);
+        for(const auto& route:regionRoutes()){
+            float station=0;
+            for(size_t i=1;i<route.path.size();++i){
+                auto a=route.path[i-1],b=route.path[i];
+                float len=std::hypot(b.x-a.x,b.z-a.z);
+                for(float s=0;s<len;s+=4.f){
+                    float x=std::lerp(a.x,b.x,s/len),z=std::lerp(a.z,b.z,s/len);
+                    std::cout<<route.name<<'\t'<<station+s<<'\t'<<x<<'\t'<<z<<'\t'<<regionHeight(x,z)<<'\n';
+                }
+                station+=len;
+            }
+        }
+        return 0;
+    }
+    bool tilesOnly=argc==3&&std::string_view(argv[2])=="--tiles-only";
+    if(argc!=2&&!tilesOnly){std::cerr<<"usage: probe tiles.jsonl [--tiles-only] | --route-profiles\n";return 2;}
     std::ofstream out(argv[1]);out<<std::setprecision(9);
     std::set<std::pair<int,int>> sample;
     auto group=[&](float x,float z){
@@ -45,6 +65,10 @@ int main(int argc,char** argv){
     };
     for(auto& r:regionRoutes())if(r.kind==RegionEvent::Rally)group(r.start.x,r.start.z);
     group(10339,-4919);group(5169,5);group(252,140);
+    if(tilesOnly){
+        for(auto [x,z]:sample)writeTile(out,x,z);
+        return out?0:1;
+    }
     auto bounds=regionBounds();
     Difference center,edges,overview;size_t chunks=0,triangles=0,areaErrors=0;
     double worstArea=0;

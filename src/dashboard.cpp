@@ -324,7 +324,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         } else {
             label(right,y+43,"WORKSHOP",25,white,true);
             for (int i=0;i<Game::optionCount;++i) {
-                const float top=y+57+i*25;
+                const float top=y+55+i*24;
                 const bool selected=i==g.tuneRow;
                 if (selected) {
                     c.box(right-4,top,settingsWidth,23,panel,.82f);

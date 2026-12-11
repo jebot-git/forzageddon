@@ -4,15 +4,17 @@
 #include "environment.hpp"
 #include "roster.hpp"
 #include <array>
+#include <span>
 #include <cstddef>
 #include <cstdint>
 
 namespace fz {
+struct WorldBox;
 enum class Surface { Asphalt, Gravel, Grass };
 enum class RallySetup { Tarmac, Gravel, Raid };
 float vehicleMass(RallySetup,int modelIndex=0); // Kilograms.
 
-enum class TuneItem { Engine, Gearbox, Drive, FinalDrive, Tires, Suspension, Brakes, Steering, Shifting, Count };
+enum class TuneItem { Engine, Gearbox, Drive, FinalDrive, Tires, Suspension, Brakes, Steering, Shifting, Differential, Count };
 struct VehicleTune {
     bool operator==(const VehicleTune&) const = default;
     std::array<std::uint8_t,static_cast<std::size_t>(TuneItem::Count)> choices{};
@@ -26,6 +28,7 @@ int tuneIndex(const VehicleTune&,TuneItem);
 void setTuneIndex(VehicleTune&,TuneItem,int);
 void cycleTune(VehicleTune&,TuneItem,int delta=1);
 bool isManual(const VehicleTune&);
+std::array<float,2> frontSteeringAngles(float centreAngle); // Left and right wheel angles, radians.
 
 struct WheelContact {
     float normalLoad{}, compression{}, slip{}; // Newtons, metres, and normalised combined slip.
@@ -72,6 +75,6 @@ struct Controls {
 using HeightSampler = float (*)(float x, float z);
 using SurfaceSampler = Surface (*)(float x, float z);
 void drive(Car&, const Controls&, HeightSampler, SurfaceSampler, float dt, RoadCondition road={},
-           HeightSampler solidTerrain=nullptr);
+           HeightSampler solidTerrain=nullptr,std::span<const WorldBox> roofs={});
 void drive(Car&, const Controls&, Surface uniformSurface, float centreHeight, float dt, RoadCondition road={});
 } // namespace fz

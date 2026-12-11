@@ -135,7 +135,8 @@ private:
     std::array<int,size_t(Mode::Count)> preferredRoute{};
     std::vector<Record> records;
     std::optional<std::pair<int,int>> physicsCell;
-    std::vector<WorldBox> localWalls;
+    std::vector<WorldBox> localWalls,nearbyRoofs;
+    std::vector<size_t> elevatedWalls;
     std::vector<Actor> courseProps;
     std::map<std::pair<int,int>,std::vector<size_t>> courseChunks;
     std::optional<std::pair<int,int>> courseCell;
@@ -144,6 +145,7 @@ private:
     void refreshRaceCourse();
     void addRacePenalty(int seconds,const char* reason);
     void refreshWalls();
+    void driveWithWalls(const Controls&,float dt);
     float splashCooldown{};
     void updateWater(float oldX,float oldY,float oldZ,float fallSpeed,float dt);
     SiteAction nearbySite(int& index) const;

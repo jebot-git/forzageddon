@@ -1,4 +1,5 @@
 #include "driving.hpp"
+#include "static_contact.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -19,7 +20,8 @@ constexpr std::array<TuneMenu,static_cast<size_t>(TuneItem::Count)> choices{{
     {"SUSPENSION", {"STAGE SPRINGS", "SOFT / LONG TRAVEL", "FIRM / SHORT TRAVEL"}},
     {"BRAKES", {"BALANCED 58:42", "FRONT BIAS 69:31", "REAR BIAS 49:51"}},
     {"STEERING", {"STANDARD RACK", "QUICK RACK", "TOURING RACK"}},
-    {"SHIFT MODE", {"AUTOMATIC", "MANUAL", nullptr}}
+    {"SHIFT MODE", {"AUTOMATIC", "MANUAL", nullptr}},
+    {"AXLE DIFF", {"STAGE LSD", "OPEN", "TIGHT LSD"}}
 }};
 constexpr bool valid(TuneItem item) { return static_cast<size_t>(item)<choices.size(); }
 int optionCount(TuneItem item) { return choices[static_cast<size_t>(item)].values[2] ? 3 : 2; }
@@ -101,7 +103,7 @@ ContactMaterial contactMaterial(Surface surface,float baseGrip,RoadCondition roa
 
 // Keep direction changes gated to walking speed and reject damaging over-rev downshifts.
 void selectGear(Car& car,const Controls& input,const Gearbox& box,const EngineSpec& engine,
-                float shaftRpm,float forward,float dt) {
+                float shaftRpm,float forward,float speed,float dt) {
     car.shiftTime=std::max(0.f,car.shiftTime-dt);
     const bool up=input.shiftUp && !car.shiftUpHeld, down=input.shiftDown && !car.shiftDownHeld;
     car.shiftUpHeld=input.shiftUp; car.shiftDownHeld=input.shiftDown;
@@ -116,8 +118,8 @@ void selectGear(Car& car,const Controls& input,const Gearbox& box,const EngineSp
                            shaftRpm*box.ratios[next-1]>engine.redline;
         if(wrongDirection || overrev) next=direct ? 0 : car.gear;
     } else if(car.gear<=0) {
-        if(car.gear==0 || (input.throttle>.05f && forward>=-.25f)) next=1;
-    } else if(input.brake>.05f && input.throttle<.05f && forward<=.25f) {
+        if(car.gear==0 || (input.throttle>.05f && speed<=.25f)) next=1;
+    } else if(input.brake>.05f && input.throttle<.05f && speed<=.25f) {
         next=-1;
     } else if(!car.airborne && car.shiftTime==0.f) {
         const float rpm=shaftRpm*box.ratios[car.gear-1];
@@ -150,6 +152,23 @@ float engineForce(Car& car,const Setup& setup,const Gearbox& box,const EngineSpe
     return (power-drag)*.90f/tireRadius*(car.shiftTime>.045f?.21f:1.f);
 }
 
+struct Decks {
+    HeightSampler base{};
+    std::span<const WorldBox> roofs{};
+    explicit operator bool() const { return base!=nullptr; }
+    const WorldBox* roofAt(float x,float z) const {
+        const WorldBox* best=nullptr;
+        for(const auto& box:roofs)
+            if(box.contains(x,z) && (!best || box.heightAt(x,z)>best->heightAt(x,z))) best=&box;
+        return best;
+    }
+    float operator()(float x,float z) const {
+        const float deck=base(x,z);
+        const auto* roof=roofAt(x,z);
+        return roof?std::max(deck,roof->heightAt(x,z)):deck;
+    }
+};
+
 struct ChassisPose { float x,y,z,yaw,pitch,roll; };
 struct Probe { float x,y,z; };
 Probe probe(const ChassisPose& pose,float side,float fore,float clearance) {
@@ -162,7 +181,7 @@ Probe probe(const ChassisPose& pose,float side,float fore,float clearance) {
 // chassis motion. Vertical travel cannot skip the heightfield even when the
 // body crosses the entire suspension travel in a single substep.
 template<class Height>
-void sweepTerrain(Car& car,const ChassisPose& start,float travel,const Height& solid,HeightSampler deck) {
+void sweepTerrain(Car& car,const ChassisPose& start,float travel,const Height& solid,const Decks& deck) {
     const ChassisPose end{car.x,car.y,car.z,car.yaw,car.pitch,car.roll};
     float earliest=2.f,contactX=0,contactZ=0,lift=0;
     bool hitDeck=false;
@@ -172,6 +191,8 @@ void sweepTerrain(Car& car,const ChassisPose& start,float travel,const Height& s
         const Probe a=probe(start,offset.first,offset.second,allowance),b=probe(end,offset.first,offset.second,allowance);
         const float dx=b.x-a.x,dz=b.z-a.z,dy=b.y-a.y;
         const int steps=std::max(1,int(std::ceil(std::hypot(dx,dz)/.4f)));
+        const WorldBox* previousRoof=deck.roofAt(a.x,a.z);
+        const bool onRoof=previousRoof && a.y>=previousRoof->heightAt(a.x,a.z)-.09f;
         float previous=0;
         for (int k=1;k<=steps;++k) {
             float t=float(k)/steps;
@@ -179,6 +200,8 @@ void sweepTerrain(Car& car,const ChassisPose& start,float travel,const Height& s
                 const float x=a.x+dx*f,z=a.z+dz*f;
                 // Solid ground has no underside. A separate launch deck only
                 // catches a descending wheel that was high enough to land on top.
+                if (onRoof && previousRoof->contains(x,z))
+                    return previousRoof->heightAt(x,z);
                 if (deck && dy<0) {
                     const float top=deck(x,z);
                     if (a.y>=top-.005f) return top;
@@ -201,7 +224,10 @@ void sweepTerrain(Car& car,const ChassisPose& start,float travel,const Height& s
         }
     }
     if (earliest>1.f) return;
-    const auto height=[&](float x,float z){return hitDeck?deck(x,z):solid(x,z);};
+    // Near a roof edge the normal comes from that same face. A sample just
+    // outside the footprint belongs to the lower street, several metres down.
+    const WorldBox* roof=hitDeck?deck.roofAt(contactX,contactZ):nullptr;
+    const auto height=[&](float x,float z){return roof?roof->heightAt(x,z):(hitDeck?deck(x,z):solid(x,z));};
     constexpr float spacing=.14f;
     float nx=(height(contactX-spacing,contactZ)-height(contactX+spacing,contactZ))/(2*spacing);
     float nz=(height(contactX,contactZ-spacing)-height(contactX,contactZ+spacing))/(2*spacing);
@@ -225,7 +251,7 @@ void sweepTerrain(Car& car,const ChassisPose& start,float travel,const Height& s
 }
 
 template<class Sample,class Height>
-void tick(Car& car, const Controls& input, const Sample& sample,const Height& solid,HeightSampler deck,float dt,RoadCondition road) {
+void tick(Car& car, const Controls& input, const Sample& sample,const Height& solid,const Decks& deck,float dt,RoadCondition road) {
     const ChassisPose start{car.x,car.y,car.z,car.yaw,car.pitch,car.roll};
     const bool wasAirborne=car.airborne;
     bool belowWheel=false;
@@ -243,7 +269,7 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
     car.steeringAngle = approach(car.steeringAngle, steerTarget, rackRate[rack] * dt);
     const auto& box=gearboxes[tuneIndex(car.tune,TuneItem::Gearbox)];
     const auto motor=fittedEngine(car.tune,spec);
-    selectGear(car,input,box,motor,std::abs(forward)*9.5493f/tireRadius*setup.finalDrive,forward,dt);
+    selectGear(car,input,box,motor,std::abs(forward)*9.5493f/tireRadius*setup.finalDrive,forward,speed,dt);
     const bool autoReverse=!isManual(car.tune) && input.selectedGear==Controls::Sequential && car.gear==-1;
     const float accelerator=autoReverse ? (gas>.05f ? 0.f : brake) : gas;
     const float braking=autoReverse ? gas : brake;
@@ -252,9 +278,24 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
     const DriveLayout layout=driveLayout(car.tune,car.modelIndex);
     const bool rearBurnout=layout==DriveLayout::RWD && standingHold && accelerator>.05f && car.gear!=0;
     const float frontWeight=layout==DriveLayout::RWD ? 0.f : (layout==DriveLayout::FWD ? 1.f : std::lerp(.47f,1.f,handbrake));
+    const auto frontAngles=frontSteeringAngles(car.steeringAngle);
     const float rpmWeight=frontWeight==.47f ? .5f : frontWeight;
     float engine=engineForce(car,setup,box,motor,accelerator,input.boost,rpmWeight,dt);
     if(car.gear==-1) engine=std::max(-6600.f,engine)*std::clamp((9.f+forward)/2.f,0.f,1.f);
+    // A power-sensitive clutch transfers equal and opposite impulses within each
+    // driven axle. Limit the impulse to equal rim speeds, even across a gear change.
+    constexpr float inverseRimMass = tireRadius*tireRadius / 1.50f;
+    constexpr float lockFraction[]{.20f,0.f,.34f};
+    const float coupling=lockFraction[tuneIndex(car.tune,TuneItem::Differential)];
+    for (size_t axle : {0u,2u}) {
+        auto& left=car.wheels[axle].rimSpeed;
+        auto& right=car.wheels[axle+1].rimSpeed;
+        const float axleShare=axle==0 ? frontWeight : 1.f-frontWeight;
+        const float limit=std::abs(engine)*axleShare*coupling*inverseRimMass*dt;
+        const float transfer=std::clamp((left-right)*.5f,-limit,limit);
+        left-=transfer;
+        right+=transfer;
+    }
     const int brakeTune=tuneIndex(car.tune,TuneItem::Brakes);
     constexpr float brakeBias[]{.58f,.69f,.49f}, brakePower[]{17.f,19.f,16.f};
     const int tires=tuneIndex(car.tune,TuneItem::Tires);
@@ -297,14 +338,13 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
         }
         upForce += load; rollTorque += x*load; pitchTorque += z*load;
 
-        const float steer = front ? car.steeringAngle : 0.f;
+        const float steer = front ? frontAngles[i] : 0.f;
         const float sn = std::sin(steer), cs = std::cos(steer);
         const float patchForward = forward - car.yawRate*x, patchSide = side + car.yawRate*z;
         const float along = patchForward*cs + patchSide*sn, across = patchSide*cs - patchForward*sn;
         if (!car.initialized) wheel.rimSpeed = along;
         // Integrate rim angular inertia in linear units r*omega. The implicit longitudinal
         // slip solve remains stable at launch, where a slip-ratio denominator approaches zero.
-        constexpr float inverseRimMass = tireRadius*tireRadius / 1.50f;
         // A RWD standing burnout holds the front brakes. Sliding handbrake turns
         // lock the rear axle, and the AWD coupling routes engine torque forward.
         const float axleBrake=(rearBurnout ? front : !front) ? handbrake : 0.f;
@@ -315,13 +355,20 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
         float freeRim = approach(wheel.rimSpeed + drive*inverseRimMass*dt, 0.f, brakeForce*inverseRimMass*dt);
         const float stiffness = 11.f * load / std::max(3.5f, std::abs(along));
         float tireLong = stiffness * (freeRim - along) / (1.f + stiffness*inverseRimMass*dt);
-        float tireSide = -load * (front ? 13.f : std::lerp(13.f,1.5f,axleBrake)) * std::atan2(across, std::max(3.5f, std::abs(along)));
         wheel.surface=patch.surface;
         const auto material=contactMaterial(patch.surface,setup.friction[static_cast<size_t>(patch.surface)],road,tires,std::abs(along));
         wheel.gripCoefficient=material.grip;
         wheel.rollingResistance=material.rolling;
         const float loadFactor = std::clamp(1.09f - .09f * load / staticLoad, .72f, 1.09f);
         const float grip = material.grip * load * loadFactor * (1.f - .022f * (right ? car.damage.right : car.damage.left));
+        const float slipAngle=std::atan2(across,std::max(3.5f,std::abs(along)));
+        // A rounded cornering curve builds force near straight ahead, then sheds
+        // a little grip after its peak. The rear handbrake softens its response.
+        const float stiffnessAngle=.039f;
+        const float lateralSlip=slipAngle*(front ? 1.f : std::lerp(1.f,.115f,axleBrake));
+        const float slide=std::clamp((std::abs(slipAngle)-.19f)/.65f,0.f,1.f);
+        const float slideGrip=1.f-.08f*slide*slide*(3.f-2.f*slide);
+        float tireSide=-grip*slideGrip*lateralSlip/std::sqrt(stiffnessAngle*stiffnessAngle+lateralSlip*lateralSlip);
         const float requested = std::hypot(tireLong, tireSide);
         const float scale = requested > grip && requested > 0.f ? grip/requested : 1.f;
         tireLong *= scale; tireSide *= scale;
@@ -378,14 +425,14 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
     car.rollRate = std::clamp((car.rollRate + rollTorque/(setup.mass*.74f)*dt) / (1.f+1.8f*dt), -2.f,2.f);
     car.pitch = std::clamp(car.pitch + car.pitchRate*dt,-.83f,.83f);
     car.roll = std::clamp(car.roll + car.rollRate*dt,-.8f,.8f);
-    if (wasAirborne || car.airborne || belowWheel || car.x!=start.x || car.z!=start.z)
+    if (wasAirborne || car.airborne || belowWheel || car.x!=start.x || car.z!=start.z || !deck.roofs.empty())
         sweepTerrain(car,start,setup.bumpTravel,solid,deck);
     car.wheelspin += (driveSlip - car.wheelspin) * (1.f-std::exp(-8.f*dt));
 }
 
 // Physics callers normally use 120 Hz. Bound each spring step for slower fixed clocks.
 template<class Sample,class Height>
-void advance(Car& car, const Controls& controls,const Sample& sample,const Height& solid,HeightSampler deck,float dt,RoadCondition road) {
+void advance(Car& car, const Controls& controls,const Sample& sample,const Height& solid,const Decks& deck,float dt,RoadCondition road) {
     car.terrainImpact={};
     if (dt <= 0.f || !std::isfinite(dt)) return;
     const int steps = std::max(1, static_cast<int>(std::ceil(std::min(dt, .25f)*120.f)));
@@ -394,6 +441,14 @@ void advance(Car& car, const Controls& controls,const Sample& sample,const Heigh
     for (int i=0; i<steps; ++i) { tick(car, controls, sample,solid,deck,step,road); landing = std::max(landing,car.landingSpeed); }
     car.landingSpeed = landing;
 }
+}
+
+std::array<float,2> frontSteeringAngles(float centreAngle) {
+    if (centreAngle==0.f) return {};
+    // Both front wheel axes intersect the rear axle at the centre rack's turning radius.
+    const float sn=std::sin(centreAngle),cs=std::cos(centreAngle);
+    const float offset=halfTrack/(2.f*halfBase)*sn;
+    return {std::atan2(sn,cs+offset),std::atan2(sn,cs-offset)};
 }
 
 const char* tuneName(TuneItem item) { return valid(item) ? choices[static_cast<size_t>(item)].name : ""; }
@@ -440,8 +495,20 @@ float vehicleMass(RallySetup setup,int modelIndex) {
     return carSpec(modelIndex).massKg + (setupFor(setup).mass-tarmac.mass);
 }
 
-void drive(Car& car, const Controls& controls, HeightSampler height, SurfaceSampler surface, float dt, RoadCondition road,HeightSampler solidTerrain) {
-    advance(car, controls, [&](float x,float z) { return Patch{height(x,z),surface(x,z)}; },solidTerrain?solidTerrain:height,solidTerrain && solidTerrain!=height?height:nullptr,dt,road);
+void drive(Car& car, const Controls& controls, HeightSampler height, SurfaceSampler surface, float dt, RoadCondition road,
+           HeightSampler solidTerrain,std::span<const WorldBox> roofs) {
+    const Decks decks{(!roofs.empty() || (solidTerrain && solidTerrain!=height))?height:nullptr,roofs};
+    advance(car,controls,[&](float x,float z) {
+        const auto* roof=decks.roofAt(x,z);
+        const float base=height(x,z);
+        if(roof) {
+            const float top=roof->heightAt(x,z),dx=x-car.x,dz=z-car.z;
+            const float sn=std::sin(car.yaw),cs=std::cos(car.yaw);
+            const float mount=car.y+std::sin(car.pitch)*(sn*dx+cs*dz)+std::sin(car.roll)*(cs*dx-sn*dz);
+            if(top>base && mount+.32f>=top) return Patch{top,Surface::Asphalt};
+        }
+        return Patch{base,surface(x,z)};
+    },solidTerrain?solidTerrain:height,decks,dt,road);
 }
 
 void drive(Car& car, const Controls& controls, Surface uniform, float height, float dt, RoadCondition road) {
@@ -450,7 +517,7 @@ void drive(Car& car, const Controls& controls, Surface uniform, float height, fl
     const float slope = speed > .5f && car.lastTravel > .004f ? std::clamp((height-car.previousHeight)/car.lastTravel,-.7f,.7f) : 0.f;
     const float x0=car.x, z0=car.z, dx=car.vx/std::max(speed,.5f), dz=car.vz/std::max(speed,.5f);
     const auto floor=[&](float x,float z){return height+slope*((x-x0)*dx+(z-z0)*dz);};
-    advance(car,controls,[&](float x,float z){return Patch{floor(x,z),uniform};},floor,nullptr,dt,road);
+    advance(car,controls,[&](float x,float z){return Patch{floor(x,z),uniform};},floor,{},dt,road);
     car.previousHeight=height; car.lastTravel=std::hypot(car.x-x0,car.z-z0);
 }
 } // namespace fz

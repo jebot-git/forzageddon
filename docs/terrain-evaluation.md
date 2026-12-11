@@ -1,6 +1,7 @@
 # Welsh region terrain evaluation
 
-Keep the road-aware terrain mesh for driving. It can represent the camber, verges, dry crossings and separate water depth that a rally car needs. Two repairs bring the detailed ground and the temporary streaming meshes into agreement at Great Orme. GDAL adds a useful independent check to the offline height import. A trial of Mapbox MARTINI produced much smaller meshes, with errors too large for vehicle contact on this coast.
+The playable region now has measured source elevation over its entire footprint. The game uses its road-aware mesh for camber, verges, dry crossings and separate water depth. An offline MARTINI trial found a way to join simplified tiles without gaps and reduced a 9.69 m coastal error to 0.15 m. The existing game mesh provides tighter contact accuracy.
+
 
 ## Where the terrain separated
 
@@ -18,22 +19,30 @@ Cells now refine wherever the coastal mask changes between land and sea. An isol
 
 The CPU-only streaming benchmark constructed the complete 25-placeholder window and its distant ring in **4.3–9.5 ms** across three representative positions on the development machine, averaging 15 repetitions per position with terrain data initialized. These meshes contained 5,110–9,572 triangles per full window. On a normal one-tile crossing, 20 of the 25 tiles stay resident. These timings do not include GPU uploads, headset rendering or cold application startup.
 
-## Offline tool trials
+## Extending elevation coverage
 
-**GDAL 3.12.2.** The independent GDAL raster sampler read the bundled 195 × 152 signed-16 SRTM crop at pixel-centred coordinates. After applying the project's four existing venue transforms and blend weights, the maximum difference from the compiled DEM at **all 37,845 output nodes was 0.125 m**, exactly the expected rounding bound for quarter-metre storage. The test reuses the game's venue placement, so it checks elevation resampling and quantization, not georeferencing. Inside the base crop, cubic and bilinear interpolation differed by 2.91 m at the 95th percentile and by up to 8.41 m across 24,795 nodes. Changing interpolators alone cannot establish which surface is closer to the real ground. [GDAL raster interpolation API](https://gdal.org/en/stable/api/raster_c_api.html) · [Regional source files and placement](../data/region/README.md)
+The old 195 × 152 crop omitted the eastern and western ends of the expanded map. Bilinear sampling clamped 13,050 of 37,845 output nodes to its boundary. Of these, 6,098 also fell outside the four transplanted stage rasters. On some hillsides the same elevation repeated for kilometres. The new 298 × 102 crop starts at column 35 and row 370 of the same checksum-verified NASA/USGS SRTM3 tile. It supplies four source neighbors for **all 37,845 output nodes**, adding 1,187 compressed bytes. The generator now rejects an undersized source. The four measured stage patches still blend into Dyfi at their authored locations. [Source elevation, attribution and rebuild](../data/region/README.md) · [USGS SRTM archive](https://www.usgs.gov/centers/eros/science/usgs-eros-archive-digital-elevation-shuttle-radar-topography-mission-srtm)
 
-**Source coverage.** 13,050 output nodes extend beyond the base SRTM crop and clamp to its edge. Four transplanted stage rasters cover some of that area, but **6,098 nodes (16.1%) fall outside all five footprints**. Treat these heights as authored connective terrain. For greater geographical fidelity, expand the source crop and review transitions before raising mesh density. The original measurements, transformed venues and authored links have different meanings. [Source elevation and data provenance](../data/region/README.md) · [USGS SRTM archive](https://www.usgs.gov/centers/eros/science/usgs-eros-archive-digital-elevation-shuttle-radar-topography-mission-srtm)
+Relative to revision `90d0616`, 7,910 output heights changed. Among those changed points, the absolute difference has a median of 74.25 m, a 95th percentile of 328.25 m and a maximum of 490.5 m. The western flank at z = −4,032 m now rises 145 m between x = −5,056 and −4,608 m. An eastern transect at z = 1,920 m rises 132.25 m between x = 10,496 and 11,136 m. Both previously had zero relief. Tests exercise these transects through the game's contact surface.
 
-**Mapbox MARTINI 0.2.0.** The upstream ISC-licensed implementation generated right-triangulated irregular networks from forty 65 × 65 tile grids. The sample covers 2 × 2 neighborhoods at the seven rally starts, Nant y Moch, Aberllefenni and the Foundry exit. Each candidate mesh was rasterized and compared against the actual game surface at 163,840 subcell points, offset 1.5 m and 2.5 m in the two axes. The seam test checks both independently tessellated sides of forty shared boundaries. A uniform 4 m grid on these forty tiles would use 327,680 triangles. All counts in this comparison exclude roads as separate material regions, props and water geometry. [Mapbox MARTINI source](https://github.com/mapbox/martini)
+All generated route, road, building, landcover and water tables outside the DEM are byte-identical to the previous revision. Across 14,798 probes along the sixteen regional event paths, sampled every 4 m from each polyline vertex, the maximum change in driven height was **10.4 mm**, on the Mydroilyn section. Five probes changed by more than 1 mm. Across 57,000 road-centre probes the 95th percentile absolute grade stayed at 14.11% and the steepest sampled grade stayed at 20.27%. The full revised-map audit covered 5,774,941 triangles and 137,228 road-centre probes. It found zero surface, tyre, water, triangle coverage or edge failures. The largest measured ground/contact error was 0.794 mm, and the largest edge error was 0.826 mm.
 
-| Requested tolerance | Triangles | Subcell error, p95 | Subcell error, max | Gap at neighboring tile edges, max |
+**GDAL 3.12.2.** An independent GDAL bilinear sampler read the bundled signed-16 SRTM crop at pixel-centred coordinates. After applying the game's four venue transforms and blend weights, the largest difference from the compiled DEM was 0.125 m, the expected rounding bound for quarter-metre storage. The test reuses the game's venue placement, so geographic placement accuracy needs other evidence. Across the new full footprint, cubic and bilinear interpolation differed by 2.88 m at the 95th percentile and by up to 8.41 m. Denser mesh sampling cannot recover measurements absent from the source terrain. [GDAL raster interpolation API](https://gdal.org/en/stable/api/raster_c_api.html)
+
+## Constraining MARTINI terrain meshes
+
+Mapbox MARTINI 0.2.0 generated right-triangulated irregular networks from forty 65 × 65 grids on the new terrain. The sample covers 2 × 2 neighborhoods at the seven rally starts, Nant y Moch, Aberllefenni and the Foundry exit. Independent tile simplification left gaps, and one finest-level triangle crossed the actual Great Orme cliff crease near (−830.5, 654.5). At zero tolerance the unmodified candidate preserved all supplied 4 m source nodes within one micrometre but differed by 9.69 m inside a cell. [Mapbox MARTINI source](https://github.com/mapbox/martini)
+
+The adapted candidate pins every boundary node to the actual edge and propagates the required splits through MARTINI's midpoint hierarchy. An independent native sample at each 4 m square centre guides the diagonal choice of fully refined squares. If a candidate misses a node or centre beyond the requested threshold, another pass refines its neighborhood. The two evaluation sweeps use **different locations from any refinement inputs**. They sample 163,840 points each, at offsets (1.5, 2.5) m and (3.25, 0.75) m. The seam test checks both sides of forty shared tile boundaries. The full uniform reference grid would use 327,680 triangles. All these counts describe height geometry alone. [Offline adaptation](../tools/terrain-evaluation/martini-conditioned.cjs)
+
+| Requested tolerance | Stock / adapted triangles | Stock / adapted p95, first sweep | Stock / adapted worst, both sweeps | Stock / adapted worst tile seam |
 |---:|---:|---:|---:|---:|
-| 0 m | 122,120 | 0.019 m | 9.690 m | <0.001 m |
-| 0.25 m | 32,577 | 0.112 m | 9.690 m | 0.250 m |
-| 1 m | 13,340 | 0.559 m | 9.690 m | 1.188 m |
-| 4 m | 3,397 | 2.379 m | 9.690 m | 4.000 m |
+| 0 m | 122,118 / 148,188 | 0.019 / <0.001 m | 9.690 / 0.150 m | <0.001 / 0 m |
+| 0.25 m | 32,575 / 66,278 | 0.112 / 0.074 m | 9.690 / 0.272 m | 0.250 / 0 m |
+| 1 m | 13,341 / 48,550 | 0.558 / 0.316 m | 9.690 / 1.000 m | 1.188 / 0 m |
+| 4 m | 3,406 / 40,036 | 2.379 / 0.906 m | 9.690 / 3.786 m | 4.000 / 0 m |
 
-The largest subcell discrepancy occurred at (−830.5, 654.5) on Great Orme. At zero tolerance, the candidate preserved every supplied grid node to within 0.000001 m while still cutting across the game's within-cell profile. A far-terrain experiment could use this simplifier with prescribed shared edges. A vehicle-contact replacement would also need to preserve the original triangle planes, road and water boundaries and independently test subcell contact.
+Pinning borders raises the triangle count significantly at high tolerances. The tightest adapted case still missed a subcell point near the Foundry approach by 0.150 m. It is an offline candidate for distant render-only terrain. Gameplay contact and road material boundaries continue to use the original shared planes. No device performance measurements were taken for this candidate.
 
 **Other open-source approaches.** GRASS GIS `r.hydrodem` can remove artificial depressions in a source DEM. Its role here would be offline catchment authoring followed by a comparison against mapped water. Global depression filling could remove deliberate hollows around quarries and reservoirs. Terrain3D supplies terrain LOD, collision and editing for Godot 4. Adopting its runtime would entail integrating Godot terrain, rendering and physics into the XR64 application and reauthoring graded roads and water interfaces. Neither tool was benchmarked in this trial. [GRASS `r.hydrodem`](https://grass.osgeo.org/grass-stable/manuals/addons/r.hydrodem.html) · [Terrain3D](https://github.com/TokisanGames/Terrain3D) · [Terrain3D collision guidance](https://terrain3d.readthedocs.io/en/stable/docs/tips.html)
 
@@ -51,7 +60,9 @@ for test in probe fallback; do
 done
 "$b/probe" "$b/tiles.jsonl"
 "$b/fallback"
+"$b/probe" --route-profiles > "$b/route-profiles.tsv"
 python3 tools/terrain-evaluation/dem.py
 npm install --prefix "$b/candidates" --ignore-scripts --no-audit --no-fund @mapbox/martini@0.2.0
 NODE_PATH="$b/candidates/node_modules" node tools/terrain-evaluation/martini.cjs "$b/tiles.jsonl"
+NODE_PATH="$b/candidates/node_modules" node tools/terrain-evaluation/martini.cjs "$b/tiles.jsonl" --conditioned
 ```
