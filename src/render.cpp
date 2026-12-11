@@ -565,7 +565,7 @@ void cabinSeats(iron::WorldMesh& mesh,const ActorModels& models,const Camera& ca
 }
 
 }
-Scene::Scene(const std::filesystem::path& assets):models(assets),fleet(assets,models),hud(assets/"type") {
+Scene::Scene(const std::filesystem::path& assets):models(assets),fleet(assets),hud(assets/"type") {
     vertices.reserve(48000);
 }
 void Scene::appendBonnet(const Game& g) {

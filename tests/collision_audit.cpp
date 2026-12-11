@@ -1,6 +1,8 @@
 #include "game.hpp"
 #include "region.hpp"
 #include "regional_buildings.hpp"
+#include "traffic.hpp"
+#include "vehicle_contact.hpp"
 
 #include <algorithm>
 #include <array>
@@ -167,6 +169,57 @@ void sweptPosts() {
         }
     }
     std::cout<<"60 swept high-speed player/wreck pass and strike scenarios\n";
+}
+
+void wreckHeightClearance() {
+    // Two parallel ledges bring horizontal silhouettes into contact. Both axles
+    // stay on their own ledge. The flat and gently banked controls must still hit.
+    const GroundSampler split=[](float x,float) {return x<0.f?0.f:5.f;};
+    const GroundSampler bank=[](float x,float z) {return .12f*x+.16f*z;};
+    for(auto ground:{split,bank,GroundSampler(nullptr)}) for(float side:{-1.f,1.f})
+        for(auto kind:{ActorKind::Traffic,ActorKind::Breakable}) {
+            Mayhem world;
+            auto& mover=world.add(ActorKind::Traffic,side*.80f,-6.f,side*.80f,-6.f,0.f);
+            mover.loose=true;
+            mover.vz=16.f;
+            const float targetX=-side*(kind==ActorKind::Traffic?.80f:.45f);
+            world.add(kind,targetX,0.f,targetX,0.f,0.f);
+            Car player;
+            player.x=80.f;
+            for(int i=0;i<78;++i) world.step(player,player.x,player.z,tick,ground);
+            const auto& target=world.actors[1];
+            require((target.loose || !target.active)==(ground!=split),
+                    "Wreck contact disagrees with visible elevation");
+            if(ground==split) require(world.score.crashes==0,"Separated wreck started a crash chain");
+        }
+    std::cout<<"12 loose-wreck contacts and clearances across flat, banked and split-height roads\n";
+}
+
+void crushedWreckPasses() {
+    for(int variant:{0,8,12}) for(int end:{-1,1}) for(float gap:{-.08f,.025f}) {
+        Mayhem world;
+        auto& mover=world.add(ActorKind::Traffic,-4,0,-4,0,0);
+        const auto& spec=trafficSpec(variant);
+        mover.trafficVariant=variant;
+        mover.halfWidth=spec.width*.5f;
+        mover.halfLength=spec.length*.5f;
+        mover.height=spec.height;
+        mover.loose=true;
+        mover.vx=20.f;
+        (end>0?mover.damage.front:mover.damage.rear)=3;
+        TrafficContour storage;
+        auto hull=trafficContactOutline(variant,mover.damage,storage);
+        float reach=0;
+        for(auto point:hull) reach=std::max(reach,end*point.z);
+        const float edge=end*(reach+gap);
+        const WorldBox wall{-.9f,std::min(edge,edge+end*.15f),.9f,std::max(edge,edge+end*.15f)};
+        Car player;
+        player.x=80;
+        for(int i=0;i<60;++i) world.step(player,player.x,player.z,tick,nullptr,{&wall,1});
+        require((world.score.wallCrashes || world.score.crashes)==(gap<0),
+                "Traffic wreck wall contact disagrees with crushed bumper");
+    }
+    std::cout<<"12 front and rear crushed-bumper wall strikes and grazing passes\n";
 }
 
 void bridgePasses() {
@@ -435,7 +488,8 @@ int main(int argc,char** argv) {
     try {
         if(argc==2 && (std::string_view(argv[1])=="--heights" || std::string_view(argv[1])=="--known-limits")) { heights(true);return 0; }
         if(argc!=1)throw std::runtime_error("Usage: forza_test_collision_audit [--heights]");
-        roadMatrix();rampsAndFalls();sweptPosts();bridgePasses();wetAndDryLandings();
+        roadMatrix();rampsAndFalls();sweptPosts();wreckHeightClearance();crushedWreckPasses();
+        bridgePasses();wetAndDryLandings();
         heights(false);
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

@@ -42,7 +42,7 @@ The same suite drove into and flew over both sides of a paved bridge and a grave
 
 Roof support extends to the wall footprint. Roof overhangs of up to 23 cm, individual chimneys, vents and raised skylights are visual details. Rail sections approximate a sloping cap in roughly one-metre intervals and omit the extra 7 cm of post height. The car uses four wheel probes and a central skid plate, so a body corner alone cannot balance on the edge of a narrow cap. Bridge decks use a road heightfield and have no drivable underside.
 
-Tree trunks, tent and sign supports, isolated bank rocks and the industrial tank and conveyor supports retain horizontal blockers. Patrol vehicles, loose wrecks and roadside props follow the terrain horizontally. The player’s height is checked against those actors and loose actors check terrain height against finite walls, but they have no independent ballistic motion or roof driving. Pedestrian sight lines and blast occlusion also use horizontal footprints.
+Tree trunks, tent and sign supports, isolated bank rocks and the industrial tank and conveyor supports retain horizontal blockers. Patrol vehicles, loose wrecks and roadside props follow the terrain horizontally. Player contacts use the actors’ elevation. Loose wrecks also compare vertical extents at the time their paths meet. The collision audit drives wrecks past cars and crates on adjacent ledges 5 m apart and into the same targets on flat and banked roads. Loose actors follow the ground and check its height against finite walls. Pedestrian sight lines and blast occlusion also use horizontal footprints.
 
 ## Reproduce
 

@@ -15,12 +15,14 @@ Nearby pedestrians can see an approaching car, flinch and sprint out of its path
 
 ## Conversion
 
-The converter uses the source meshes, skin weights and skeletons. It poses the arms, spine, legs and feet, filters hidden geometry, then reduces each garment, hair and face material. The two walking poses, planted idle, raised-arm flinch and four-phase sprint share one set of triangle indices. Feet meet the ground at each authored pose. The game advances the gait according to distance traveled.
+The converter poses the source skeleton and reduces each material using a combination of the spread-arm bind pose and an articulated pose. Each reduced vertex follows a triangle from its own connected edge-collapse neighborhood. Shared high-strain folds receive an additional skin sample on their common edge. This keeps shoe, sleeve and skirt vertices with the limb that moves them. The converter welds identical motion trajectories and removes coincident and collapsed faces on the MD3 coordinate grid.
+
+The two walking poses, planted idle, raised-arm flinch and four-phase sprint share one set of triangle indices. Feet meet the ground at each authored pose. The game advances the gait according to distance traveled. Both bodies and every detached piece have referenced vertices, distinct nondegenerate faces and normalized shading normals in every authored frame. Across the two bodies, the largest increase in edge length from idle fell from 35.1 cm to 7.8 cm. The original bakes had 80 edges that stretched by more than 10 cm.
 
 | File in `assets/` | Triangles per frame | MD3 frames |
 | --- | --- | --- |
-| `marshal.md3` | 1,912 from 24,858 | 8 |
-| `spectator.md3` | 1,912 from 27,068 | 8 |
+| `marshal.md3` | 1,807 from 24,858 | 8 |
+| `spectator.md3` | 1,796 from 27,068 | 8 |
 
 Eight outfits combine jacket, coat and trouser colors with twill, plaid or stripes. Six hair colors and five complexions give each body 240 appearances. The spawn position selects the appearance consistently across restarts. Hair, scalp and skin retain the model’s vertex shading. Eyes, lips and brows keep their own colors. Garment texture coordinates are baked in the neutral body pose and stay attached as the character moves. The six pieces from an impact keep the victim’s coloring, fabric coordinates, hairstyle and individual left and right limbs.
 
@@ -37,7 +39,13 @@ A pedestrian who can see an approaching car on a collision course may flinch, th
 | Left leg | `gib_leg.md3` | `spectator_gib_leg.md3` |
 | Right leg | `gib_right_leg.md3` | `spectator_gib_right_leg.md3` |
 
-Skin weights assign the mesh to anatomical regions in the neutral pose. The converter closes the exposed garment seams with maroon triangles, centers each piece and records its original center and half-extents in `src/pedestrian_shapes.inc`. The simulation uses the selected geometry’s dimensions for spawn positions, rotation and ground contact.
+Skin weights assign triangles to the six pieces. The jacket hem and skirt stay attached to the torso. Each connected cut follows its actual boundary edges and receives a cap, including the thigh openings under the skirt. The converter centers each piece and records its original center and half-extents in `src/pedestrian_shapes.inc`. The simulation uses those dimensions for spawn positions, rotation and ground contact.
+
+## Pedestrian contact
+
+The baker takes the triangle indices and eight quantized pose positions directly from the render mesh for `src/pedestrian_contact.inc`. Physics interpolates the same pose frames as the renderer, including the transition from the final sprint frame to the first. Once a moving car or loose object is close enough and has at least 4 m/s of relative horizontal speed, the simulation tests its swept footprint and height against the posed triangles. The vehicle follows the player's pitch and roll, or the road attitude of a traffic wreck. Swept bounds reject groups of up to 24 pedestrian triangles before the precise test. Empty space beside bent legs and under raised arms can be passed without a hit.
+
+An independent test clips both MD3s to a narrow rectangular probe, comparing contact times and clearances across all eight poses, three intermediate poses and different headings. All 494 contacts and 1,508 clearances agreed with the simulation. The same test exercises high- and low-speed crossings through the live scoring code.
 
 ## Rebuild
 
@@ -45,7 +53,7 @@ From the repository root, run the converter with its pinned Python dependencies,
 
 ```sh
 uv run --python 3.12 tools/pedestrians/bake.py
-./build/forza_test_models assets
+ctest --test-dir build -R '^forza_(models|pedestrian_contact)$' --output-on-failure
 ```
 
-The converter caches the two raw VRMs in `~/.cache/forzageddon/pedestrians/` and verifies their SHA-256 hashes and embedded metadata before conversion. For offline baking, prepopulate this directory or pass `--cache DIRECTORY` containing the two files named above. Use `--output DIRECTORY --profiles FILE` to bake a comparison set and its physics profile. The game loads the checked-in MD3s directly.
+The converter caches the two raw VRMs in `~/.cache/forzageddon/pedestrians/` and verifies their SHA-256 hashes and embedded metadata before conversion. For offline baking, prepopulate this directory or pass `--cache DIRECTORY` containing the two files named above. Use `--output DIRECTORY --profiles FILE --contact-mesh FILE` to bake a comparison set and its physics profile. The game loads the checked-in MD3s directly.

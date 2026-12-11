@@ -53,7 +53,7 @@ void verifyTrafficTotalLoss() {
     Game g;
     g.car.z=10.f;
     g.car.y=driveHeight(g.car.x,g.car.z);
-    // On Foundry Boulevard, ease left into the oncoming lane and hold boost.
+    // Follow the centre of the oncoming lane through a point 18 metres ahead.
     // Traffic, car mass, damage, gear selection and velocities all arise in play.
     const auto incoming=std::find_if(g.mayhem.actors.begin(),g.mayhem.actors.end(),[](const Actor& a) {
         return a.kind==ActorKind::Traffic && std::abs(a.x)<5.f && a.vz< -5.f;
@@ -63,7 +63,9 @@ void verifyTrafficTotalLoss() {
     for (int i=0;i<600 && !incoming->damage.totalled;++i) {
         const float vz=g.car.vz,trafficVz=incoming->vz;
         const float relative=std::hypot(g.car.vx-incoming->vx,vz-trafficVz);
-        g.step({.throttle=1.f,.steer=i<90?-.08f:0.f,.boost=true},tick);
+        const float desiredYaw=std::atan2(incoming->x-g.car.x,18.f);
+        const float steer=std::clamp(1.3f*std::remainder(desiredYaw-g.car.yaw,2*iron::pi),-.4f,.4f);
+        g.step({.throttle=1.f,.steer=steer,.boost=true},tick);
         if (incoming->damage.totalled)
             headOn=vz>15.f && trafficVz< -5.f && relative<40.f &&
                 std::hypot(incoming->x-g.car.x,incoming->z-g.car.z)<5.f;

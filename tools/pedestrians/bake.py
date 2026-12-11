@@ -312,7 +312,10 @@ def parts(avatar, style):
                             if w:
                                 votes[rig_region[k]] += w
                     regions.append(max(votes, key=votes.get))
-            groups[mat].append((points[:, faces], regions))
+            # Keep the unposed T-pose alongside the animated samples. It separates
+            # limbs that touch in the standing and walking poses.
+            bind = avatar.accessor(attributes["POSITION"]) * [-1, 1, -1]
+            groups[mat].append((np.concatenate((points, bind[None]))[:, faces], regions))
     return groups, source_count
 
 
@@ -331,44 +334,88 @@ def simplify(groups):
     for mat, blocks in groups.items():
         source = np.concatenate([corners for corners, _ in blocks], axis=1)
         regions = np.concatenate([r for _, r in blocks])
-        centers = source[2].mean(axis=1)
-        corners = source.reshape(len(POSES), -1, 3)
+        corners = source.reshape(len(POSES) + 1, -1, 3)
+        motion = np.moveaxis(corners, 0, 1).reshape(corners.shape[1], -1)
         _, indices, faces = np.unique(
-            np.round(corners[2], 6), axis=0, return_index=True, return_inverse=True
+            np.round(motion, 6), axis=0, return_index=True, return_inverse=True
         )
         frames = corners[:, indices]
-        faces = faces.reshape(-1, 3).astype(np.int32)
-        target = min(
-            len(faces), max(12, int(TRIANGLE_BUDGET * sizes[mat] / sum(sizes.values())))
+        source_faces = faces.reshape(-1, 3).astype(np.int32)
+        target = min(len(source_faces), max(12, int(TRIANGLE_BUDGET * sizes[mat] / sum(sizes.values()))))
+        pose = 3 if "Tops" in mat else 4
+        bind = (.52*frames[-1] + .48*frames[pose]).astype(np.float32)
+        _, _, collapses = fast_simplification.simplify(
+            bind.copy(), source_faces, target_count=target, agg=5, return_collapses=True
         )
-        reduced, faces = fast_simplification.simplify(
-            frames[2].copy(), faces, target_count=target, agg=5
-        )
+        reduced, faces, mapping = fast_simplification.replay_simplification(bind, source_faces, collapses)
         if not len(faces):
             continue
 
-        def nearest(samples, points, count):
-            # Chunk the query to bound memory when processing thousands of strands.
-            for start in range(0, len(samples), 64):
-                ds = ((samples[start : start + 64, None] - points[None]) ** 2).sum(
-                    axis=2
-                )
-                ix = np.argpartition(ds, count - 1, axis=1)[:, :count]
-                yield ix, np.take_along_axis(ds, ix, axis=1)
+        # Transfer each reduced vertex from the closest point on an original
+        # triangle incident to its own edge-collapse cluster. This interpolation
+        # stays on the same anatomical surface in all eight poses.
+        adjacent = [[] for _ in reduced]
+        source_region = {}
+        for fi, vertices in enumerate(mapping[source_faces]):
+            for vertex in set(vertices):
+                adjacent[vertex].append(fi)
+            if len(set(vertices)) == 3:
+                source_region[tuple(sorted(vertices))] = regions[fi]
+        posed = np.empty((len(POSES), len(reduced), 3))
+        def sample(q,neighbors):
+            triangles = source_faces[neighbors]
+            a, b, c = np.moveaxis(bind[triangles].astype(float), 1, 0)
+            ab, ac, aq = b-a, c-a, q-a
+            dot = lambda u, v: np.einsum("ij,ij->i", u, v)
+            aa, bb, cc = dot(ab, ab), dot(ab, ac), dot(ac, ac)
+            det = aa*cc-bb*bb
+            denom = np.maximum(det, 1e-22)
+            u = (cc*dot(ab, aq)-bb*dot(ac, aq))/denom
+            v = (aa*dot(ac, aq)-bb*dot(ab, aq))/denom
+            weights = [np.column_stack((1-u-v, u, v))]
+            ds = [np.where((det>1e-22)&(u>=0)&(v>=0)&(u+v<=1),
+                           dot(a+u[:,None]*ab+v[:,None]*ac-q,a+u[:,None]*ab+v[:,None]*ac-q), np.inf)]
+            for k, (p, edge) in enumerate(((a,ab), (b,c-b), (c,a-c))):
+                t = np.clip(dot(q-p, edge)/np.maximum(dot(edge,edge), 1e-22), 0, 1)
+                w = np.zeros((len(triangles),3))
+                w[:,k], w[:,(k+1)%3] = 1-t, t
+                weights.append(w)
+                error = p+t[:,None]*edge-q
+                ds.append(dot(error,error))
+            which, face = np.unravel_index(np.argmin(ds),(4,len(triangles)))
+            return (frames[:-1,triangles[face]]*weights[which][face,:,None]).sum(axis=1)
+        for vertex, neighbors in enumerate(adjacent):
+            posed[:,vertex] = sample(reduced[vertex],neighbors)
+        face_regions = np.array([source_region[tuple(sorted(tri))] for tri in faces])
 
-        result = []
-        for neighbors, ds in nearest(reduced, frames[2], min(3, len(frames[2]))):
-            weight = 1 / np.maximum(ds, 1.0e-10)
-            weight /= weight.sum(axis=1, keepdims=True)
-            delta = (frames - frames[2])[:, neighbors, :]
-            result.append((delta * weight[None, :, :, None]).sum(axis=2))
-        posed = reduced[None, :, :] + np.concatenate(result, axis=1)
-        face_regions = np.concatenate(
-            [
-                regions[ix[:, 0]]
-                for ix, _ in nearest(reduced[faces].mean(axis=1), centers, 1)
-            ]
-        )
+        # Refine long-moving folds through the original skin. Splitting the
+        # shared edge in every incident triangle keeps the garment sewn shut.
+        edges = np.unique(np.sort(faces[:,[0,1,1,2,2,0]].reshape(-1,2),axis=1),axis=0)
+        lengths = np.linalg.norm(posed[:,edges[:,1]]-posed[:,edges[:,0]],axis=2)
+        split = {}
+        added = []
+        for a,b in edges[np.max(lengths-lengths[2],axis=0)>.080]:
+            samples = sorted(set(adjacent[a]) | set(adjacent[b]))
+            split[a,b] = posed.shape[1]+len(added)
+            added.append(sample(.5*(reduced[a]+reduced[b]),samples))
+        if added:
+            posed = np.concatenate((posed,np.stack(added,axis=1)),axis=1)
+            finer,labels = [],[]
+            for tri,label in zip(faces,face_regions):
+                pieces = [tuple(tri)]
+                for a,b in zip(tri,np.roll(tri,-1)):
+                    mid = split.get(tuple(sorted((a,b))))
+                    if mid is None:
+                        continue
+                    for k,face in enumerate(pieces):
+                        if a in face and b in face:
+                            c = next(v for v in face if v!=a and v!=b)
+                            pieces[k] = (a,mid,c)
+                            pieces.append((mid,b,c))
+                            break
+                finer.extend(pieces)
+                labels.extend([label]*len(pieces))
+            faces,face_regions = np.array(finer),np.array(labels)
         if any(
             s in mat
             for s in ("EyeIris", "EyeWhite", "FaceEyeline", "FaceBrow", "FaceEyelash")
@@ -378,43 +425,112 @@ def simplify(groups):
         yield mat, posed, faces, face_regions
 
 
+def clean_faces(frames, tris, regions, seen):
+    """Weld equal trajectories and discard faces that collapse at MD3 precision."""
+    grid = np.rint(frames*2048).astype(np.int32)
+    trajectory = grid.transpose(1,0,2).reshape(grid.shape[1], -1)
+    _, keep, remap = np.unique(trajectory, axis=0, return_index=True, return_inverse=True)
+    grid = grid[:,keep]
+    tris = remap[tris]
+    a,b,c = np.moveaxis(grid[:,tris].astype(np.int64),2,0)
+    good = np.all(np.any(np.cross(b-a,c-a),axis=2),axis=0)
+    # Back-to-back hair cards and alpha-masked facial details can leave
+    # identical triangles after reduction. XR64 already renders these two-sided.
+    keys = [row.tobytes() for row in trajectory[keep]]
+    for i,tri in enumerate(tris):
+        if good[i]:
+            key = tuple(sorted(keys[v] for v in tri))
+            good[i] = key not in seen
+            seen.add(key)
+    return grid/2048, tris[good], regions[good]
+
+
 def seam_points(vertices, triangles, regions, seams):
-    # Shared garment edges that cross a bone-group cut bound an exposed end.
     edges = {}
-    for (a, b, c), region in zip(triangles, regions):
-        for i, j in ((a, b), (b, c), (c, a)):
-            edge = (min(i, j), max(i, j))
-            neighbor = edges.setdefault(edge, region)
+    for tri, region in zip(triangles, regions):
+        for i,j in zip(tri, np.roll(tri,-1)):
+            a,b = tuple(vertices[i]),tuple(vertices[j])
+            edge = tuple(sorted((a,b)))
+            neighbor = edges.setdefault(edge,region)
             if neighbor != region:
-                seam = tuple(sorted((region, neighbor)))
-                seams[seam].extend(vertices[[i, j]])
+                seams[tuple(sorted((neighbor,region)))].add(edge)
 
 
 def close_seams(debris, seams):
-    for (left, right), points in seams.items():
-        ring = np.unique(np.round(points, 5), axis=0)
-        if len(ring) < 3:
-            continue
-        center = ring.mean(axis=0)
-        _, _, axes = np.linalg.svd(ring - center, full_matrices=False)
-        projected = (ring - center) @ axes[:2].T
-        angle = np.arctan2(projected[:, 1], projected[:, 0])
-        ring = ring[np.argsort(angle)]
-        vertices = np.vstack((center, ring))
-        for region in (left, right):
-            model = debris[region]
-            inside = np.concatenate([v for v, _ in model.parts.values()]).mean(axis=0)
-            triangles = []
-            for i, point in enumerate(ring):
-                j = (i + 1) % len(ring)
-                triangle = (0, i + 1, j + 1)
-                if (
-                    np.dot(np.cross(point - center, ring[j] - center), center - inside)
-                    < 0
-                ):
-                    triangle = triangle[::-1]
-                triangles.append(triangle)
-            model.add("wound", vertices, triangles)
+    # A garment may have several cuts between the same two body regions, such
+    # as a cuff and its liner. Cap each connected ring using its real cut edges.
+    for regions, edges in seams.items():
+        neighbors = defaultdict(set)
+        for a,b in edges:
+            neighbors[a].add(b)
+            neighbors[b].add(a)
+        while neighbors:
+            pending = [next(iter(neighbors))]
+            component = set()
+            while pending:
+                point = pending.pop()
+                if point in neighbors:
+                    component.update(tuple(sorted((point,q))) for q in neighbors[point])
+                    pending.extend(neighbors.pop(point))
+            rim = sorted({point for edge in component for point in edge})
+            if len(rim)<3:
+                continue
+            center = np.rint(np.mean(rim,axis=0)*2048)/2048
+            vertices = np.vstack((center,rim))
+            indices = {p:i+1 for i,p in enumerate(rim)}
+            for region in regions:
+                model = debris[region]
+                inside = np.concatenate([v for v,_ in model.parts.values()]).mean(axis=0)
+                faces = []
+                for p,q in sorted(component):
+                    n = np.cross(p-center,q-center)
+                    if np.dot(n,n)<1e-16:
+                        continue
+                    face = (0,indices[p],indices[q])
+                    faces.append(face if np.dot(n,center-inside)>=0 else face[::-1])
+                if faces:
+                    used,remap=np.unique(faces,return_inverse=True)
+                    model.add("wound",vertices[used],remap.reshape(-1,3))
+
+
+def collision_table(style, poses):
+    # Share vertices with identical motion across material seams. Store the MD3
+    # grid exactly so the collision skin never drifts from its rendered pose.
+    triangles, trajectories = [], []
+    for material, (vertices, faces) in poses[0].parts.items():
+        offset = len(trajectories)
+        trajectories.extend(np.rint(np.stack([pose.parts[material][0] for pose in poses], axis=1)*2048).astype(np.int16))
+        triangles.extend(np.asarray(faces)+offset)
+    raw = np.array(trajectories)
+    unique, mapping = np.unique(raw.reshape(len(raw),-1),axis=0,return_inverse=True)
+    points = unique.reshape(-1,len(poses),3)
+    triangles = mapping[np.array(triangles)]
+    groups = []
+    def partition(faces):
+        if len(faces)<=24:
+            groups.append(faces)
+            return
+        centers = points[faces,2].mean(axis=1)
+        axis = np.argmax(np.ptp(centers,axis=0))
+        order = np.argsort(centers[:,axis],kind="stable")
+        middle = len(faces)//2
+        partition(faces[order[:middle]])
+        partition(faces[order[middle:]])
+    partition(triangles)
+    def row(values):
+        return "{"+",".join(str(v) for v in values)+"}"
+    vertices = ["{"+",".join(row(v) for v in poses)+"}" for poses in points]
+    faces = [row(face) for group in groups for face in group]
+    blocks = []
+    offset = 0
+    for group in groups:
+        v = points[np.unique(group)]
+        bounds = [row([*lo,*hi]) for lo,hi in zip(v.min(axis=0),v.max(axis=0))]
+        blocks.append("{"+str(offset)+","+str(len(group))+",{"+",".join(bounds)+"}}")
+        offset += len(group)
+    return (f"constexpr int16_t {style}Vertices[][8][3] = {{\n"+",\n".join(vertices)+"\n};\n"+
+            f"constexpr uint16_t {style}Faces[][3] = {{\n"+",\n".join(faces)+"\n};\n"+
+            f"constexpr Block {style}Blocks[] = {{\n"+",\n".join(blocks)+"\n};\n")
 
 
 def bake(style, avatar, output):
@@ -428,8 +544,13 @@ def bake(style, avatar, output):
     foot_height = np.min([np.min(frames[:, :, 1], axis=1) for _, frames, _, _ in reduced], axis=0)
     poses = [Model() for _ in POSES]
     debris = defaultdict(Model)
-    seams = defaultdict(list)
+    seams = defaultdict(set)
+    seen = set()
     for mat, frames, tris, regions in reduced:
+        # A long jacket hem is attached at the torso even where the garment's
+        # animation follows a thigh. Keep the spectator's skirt on its waistband.
+        if "Tops" in mat or (style=="spectator" and "Bottoms" in mat):
+            regions = np.where(np.isin(regions, ("lleg","rleg")), "torso", regions)
         colors = np.array(
             [paint(mat, style, center) for center in frames[2, tris, 1].mean(axis=1)]
         )
@@ -443,6 +564,8 @@ def bake(style, avatar, output):
             colors[scalp] = "slate" if style == "marshal" else "umber"
         frames[:, :, 1] -= foot_height[:, None]
         frames *= scale
+        frames,tris,selection = clean_faces(frames,tris,np.arange(len(tris)),seen)
+        regions,colors = regions[selection],colors[selection]
         seam_points(frames[2], tris, regions, seams)
         for color in sorted(set(colors)):
             mask = colors == color
@@ -469,6 +592,21 @@ def bake(style, avatar, output):
         f"{style}: {source_count} source triangles -> {triangles} triangles x {len(POSES)} poses"
     )
     close_seams(debris, seams)
+    # The source skin under the spectator's skirt was intentionally removed.
+    # Its upper thigh therefore has a pre-existing open ring with no triangle
+    # on the torso to register as a newly cut seam.
+    for region in ("lleg","rleg"):
+        piece = debris[region]
+        if "wound" in piece.parts:
+            continue
+        edges = defaultdict(int)
+        for vertices,faces in piece.parts.values():
+            for tri in faces:
+                for a,b in zip(tri,np.roll(tri,-1)):
+                    edges[tuple(sorted((tuple(vertices[a]),tuple(vertices[b]))))]+=1
+        highest = max(p[1] for edge in edges for p in edge)
+        rim = {edge for edge,n in edges.items() if n==1 and min(p[1] for p in edge)>highest-.09}
+        close_seams(debris,{(region,):rim})
     profile = []
     for name, region in [
         ("head", "head"),
@@ -480,7 +618,7 @@ def bake(style, avatar, output):
     ]:
         piece = debris[region]
         vs = np.concatenate([vertices for vertices, _ in piece.parts.values()])
-        center = (vs.min(axis=0) + vs.max(axis=0)) * 0.5
+        center = np.rint((vs.min(axis=0) + vs.max(axis=0)) * 1024)/2048
         extent = (vs.max(axis=0) - vs.min(axis=0)) * 0.5
         profile.append([*center, *extent])
         centered = Model()
@@ -488,7 +626,7 @@ def bake(style, avatar, output):
             centered.add(color, np.asarray(vertices) - center, tris)
         prefix = "gib_" if style == "marshal" else "spectator_gib_"
         md3(prefix + name, [centered], ["debris"], output, cloth_uv(piece))
-    return profile
+    return profile,collision_table(style,poses)
 
 
 def main():
@@ -502,15 +640,17 @@ def main():
         type=Path,
         help="Physics profile include path (defaults to src/ for a repository bake).",
     )
+    parser.add_argument("--contact-mesh",type=Path,help="Generated posed contact mesh include.")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output) as tmp:
         staging = Path(tmp)
-        profiles = []
+        profiles,contact = [],[]
         for style, (name, digest) in SOURCES.items():
-            profile = bake(
+            profile,geometry = bake(
                 style, Avatar(source(args.cache, name, digest), name), staging
             )
+            contact.append(geometry)
             profiles.append(
                 "    { // "
                 + style
@@ -529,6 +669,11 @@ def main():
                 "// Generated by tools/pedestrians/bake.py. Centre and half-extents in metres.\n"
                 + "".join(profiles)
             )
+        destination = args.contact_mesh
+        if destination is None and args.output.resolve() == (ROOT/"assets").resolve():
+            destination = ROOT/"src"/"pedestrian_contact.inc"
+        if destination:
+            destination.write_text("// Generated by tools/pedestrians/bake.py. Quantized metres × 2048.\n"+"".join(contact))
         for product in sorted(staging.glob("*.md3")):
             product.replace(args.output / product.name)
 

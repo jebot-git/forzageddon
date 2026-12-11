@@ -2,6 +2,8 @@
 #include "driving.hpp"
 #include "collision.hpp"
 #include "traffic.hpp"
+#include "vehicle_contact.hpp"
+#include "pedestrian_contact.hpp"
 #include "roster.hpp"
 #include "world.hpp"
 #include "region.hpp"
@@ -24,6 +26,8 @@ constexpr int particleLimit = 384;
 struct Contact {
     float fraction, nx, nz;
     float penetration{};
+    bool located{};
+    RoadPoint point{};
     bool hit() const { return fraction <= 1.f; }
 };
 
@@ -106,9 +110,38 @@ Contact sweep(const Footprint& a,const Footprint& b) {
     return {std::max(0.f,entry),enterNormal.x,enterNormal.z};
 }
 
-Contact sweepWall(const Body& mover,const WorldBox& box) {
+Contact sweepWall(const Body& mover,const WorldBox& box,std::span<const RoadPoint> outline={}) {
     const V2 center{(box.minX+box.maxX)*.5f,(box.minZ+box.maxZ)*.5f};
+    if(!outline.empty()) {
+        float w=(box.maxX-box.minX)*.5f,l=(box.maxZ-box.minZ)*.5f;
+        const RoadPoint corners[]{{-w,-l},{w,-l},{w,l},{-w,l}};
+        const MovingOutline vehicle{outline,{mover.old.x,mover.old.z},{mover.x,mover.z},mover.right.x,mover.front.x};
+        const RoadPoint c{center.x,center.z};
+        const auto h=sweepVehicles(vehicle,{corners,c,c,1,0});
+        return {h.fraction,h.nx,h.nz,h.penetration,true,h.point};
+    }
     return sweep(mover.footprint(),{center,center,{1,0},{0,1},(box.maxX-box.minX)*.5f,(box.maxZ-box.minZ)*.5f});
+}
+
+Contact sweepTraffic(const Body& a,const Body& b,const Actor* wreck,const Actor& target,const Car& player) {
+    // The full player's furthest stock bumper is under 3.5m from its origin.
+    const float radius=(wreck?std::hypot(a.hw,a.hl):3.5f)+std::hypot(b.hw,b.hl)+.01f;
+    const V2 start=a.old-b.old,end{a.x-b.x,a.z-b.z};
+    if(std::min(start.x,end.x)>radius || std::max(start.x,end.x)<-radius ||
+       std::min(start.z,end.z)>radius || std::max(start.z,end.z)<-radius)return {2,0,0};
+    auto rectangle=[](const Body& body) {
+        return std::array<RoadPoint,4>{{{-body.hw,-body.hl},{body.hw,-body.hl},{body.hw,body.hl},{-body.hw,body.hl}}};
+    };
+    const auto ra=rectangle(a),rb=rectangle(b);
+    TrafficContour sa,sb;
+    auto pa=!wreck?playerOutline(player.modelIndex):wreck->kind==ActorKind::Traffic
+        ?trafficContactOutline(wreck->trafficVariant,wreck->damage,sa):std::span<const RoadPoint>(ra);
+    auto pb=target.kind==ActorKind::Traffic?trafficContactOutline(target.trafficVariant,target.damage,sb):std::span<const RoadPoint>(rb);
+    auto motion=[](const Body& body,std::span<const RoadPoint> points) {
+        return MovingOutline{points,{body.old.x,body.old.z},{body.x,body.z},body.right.x,body.front.x};
+    };
+    auto hit=sweepVehicles(motion(a,pa),motion(b,pb));
+    return {hit.fraction,hit.nx,hit.nz,hit.penetration,true,hit.point};
 }
 
 void dent(Body b,V2 towardImpact,float deltaV) {
@@ -133,7 +166,9 @@ float collide(Body a,Body b,Contact h,float dt) {
     const float low=std::max(ta-a.extent(t),tb-b.extent(t));
     const float high=std::min(ta+a.extent(t),tb+b.extent(t));
     const float middle=(low+high)*.5f;
-    const V2 ra=t*(middle-ta)-n*a.extent(n), rb=t*(middle-tb)+n*b.extent(n);
+    const V2 point{h.point.x,h.point.z};
+    const V2 ra=h.located?point-ca:t*(middle-ta)-n*a.extent(n);
+    const V2 rb=h.located?point-cb:t*(middle-tb)+n*b.extent(n);
     const V2 relative=a.velocityAt(ra)-b.velocityAt(rb);
     const float ma=a.invMass(),mb=b.invMass(),ia=a.invInertia(),ib=b.invInertia();
     float sum=ma+mb;
@@ -162,6 +197,52 @@ float collide(Body a,Body b,Contact h,float dt) {
 }
 
 float floorAt(GroundSampler ground,float x,float z) { return ground ? ground(x,z) : 0.f; }
+
+Contact pedestrianStrike(const Body& mover,const Actor& ped,const Actor* wreck,const Car& player,
+                         float dt,GroundSampler ground) {
+    const V2 from=mover.old-V2{ped.previousX,ped.previousZ},to={mover.x-ped.x,mover.z-ped.z};
+    const auto speed=V2{mover.vx-ped.vx,mover.vz-ped.vz};
+    if(dot(speed,speed)<16.f || std::min(from.x,to.x)>5.f || std::max(from.x,to.x)<-5.f ||
+       std::min(from.z,to.z)>5.f || std::max(from.z,to.z)<-5.f) return {2,0,0};
+    const RoadPoint corners[]={{-mover.hw,-mover.hl},{mover.hw,-mover.hl},{mover.hw,mover.hl},{-mover.hw,mover.hl}};
+    TrafficContour scratch;
+    std::span<const RoadPoint> hull=corners;
+    float startY,finishY,height,pitch=0.f,roll=0.f;
+    if(!wreck) {
+        hull=playerOutline(player.modelIndex);
+        finishY=player.y;startY=finishY-player.verticalSpeed*dt;
+        height=playerRoofHeight(player.modelIndex)+bodyLift(player.setup,player.tune);
+        pitch=player.pitch;roll=player.roll;
+    } else if(wreck->kind==ActorKind::Traffic) {
+        hull=trafficContactOutline(wreck->trafficVariant,wreck->damage,scratch);
+        const auto start=trafficPoseAt(*wreck,mover.old.x,mover.old.z,ground);
+        const auto end=trafficPoseAt(*wreck,mover.x,mover.z,ground);
+        startY=start.y;finishY=end.y;pitch=end.pitch;roll=end.roll;height=wreck->height;
+    } else {
+        startY=floorAt(ground,mover.old.x,mover.old.z);finishY=floorAt(ground,mover.x,mover.z);
+        height=wreck->height;
+    }
+    const MovingOutline vehicle{hull,{mover.old.x,mover.old.z},{mover.x,mover.z},mover.right.x,mover.front.x};
+    const auto h=sweepPedestrian(vehicle,startY,finishY,height,pitch,roll,ped,
+        floorAt(ground,ped.previousX,ped.previousZ),floorAt(ground,ped.x,ped.z));
+    return {h.fraction,h.nx,h.nz,h.penetration,true,h.point};
+}
+
+struct HeightRange { float bottom,top; };
+
+// Bound the mesh in world Y at the instant its swept footprint reaches another actor.
+// On a bank the high and low ends of a wreck can both be far from its center height.
+HeightRange actorHeightRange(const Actor& actor,V2 center,GroundSampler ground) {
+    if(actor.kind!=ActorKind::Traffic) {
+        const float base=floorAt(ground,center.x,center.z);
+        return {base,base+actor.height};
+    }
+    const auto pose=trafficPoseAt(actor,center.x,center.z,ground);
+    const float cosPitch=std::cos(pose.pitch);
+    const float rise=std::abs(std::sin(pose.pitch))*actor.halfLength+
+                     std::abs(cosPitch*std::sin(pose.roll))*actor.halfWidth;
+    return {pose.y-rise,pose.y+rise+cosPitch*std::cos(pose.roll)*actor.height};
+}
 
 constexpr float trafficBrake=3.f,trafficAcceleration=2.f;
 
@@ -931,10 +1012,12 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
 
         Body moving=body(a);
         float extentX=moving.extent({1,0}),extentZ=moving.extent({0,1});
+        TrafficContour wallScratch;
         for (const auto& w:walls) {
             if (w.maxX<std::min(a.previousX,a.x)-extentX || w.minX>std::max(a.previousX,a.x)+extentX ||
                 w.maxZ<std::min(a.previousZ,a.z)-extentZ || w.minZ>std::max(a.previousZ,a.z)+extentZ) continue;
-            const Contact h=sweepWall(moving,w);
+            const auto shape=a.kind==ActorKind::Traffic?trafficContactOutline(a.trafficVariant,a.damage,wallScratch):std::span<const RoadPoint>{};
+            const Contact h=sweepWall(moving,w,shape);
             if (!h.hit()) continue;
             float closing=-(a.vx*h.nx+a.vz*h.nz);
             auto center=moving.center(h.fraction);
@@ -953,30 +1036,40 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
         }
     }
 
-    auto strike=[&](Body mover,Actor& target,bool direct) {
+    auto strike=[&](Body mover,Actor& target,const Actor* wreck) {
+        const bool direct=!wreck;
         Body receiver=body(target);
-        Contact h=sweep(mover.footprint(),receiver.footprint());
+        const bool vehicle=target.kind==ActorKind::Traffic || (wreck && wreck->kind==ActorKind::Traffic && target.kind!=ActorKind::Pedestrian);
+        Contact h=target.kind==ActorKind::Pedestrian?pedestrianStrike(mover,target,wreck,car,dt,ground):
+                  vehicle?sweepTraffic(mover,receiver,wreck,target,car):sweep(mover.footprint(),receiver.footprint());
         if (!h.hit()) return;
         const V2 n{h.nx,h.nz};
         const V2 contactCenter=mover.center(h.fraction),targetCenter=receiver.center(h.fraction);
-        if (direct) {
+        if(wreck && ground && target.kind!=ActorKind::Pedestrian) {
+            const auto sourceHeight=actorHeightRange(*wreck,contactCenter,ground);
+            const auto targetHeight=actorHeightRange(target,targetCenter,ground);
+            if(sourceHeight.bottom>targetHeight.top || sourceHeight.top<targetHeight.bottom) return;
+        }
+        if (direct && target.kind!=ActorKind::Pedestrian) {
             // The car origin is at tire contact height. Include pitch and roll at
             // the bumper or sill that reaches the other actor first.
             const V2 displacement=targetCenter-contactCenter;
-            float localZ=std::clamp(dot(displacement,mover.front),-carLength,carLength);
-            float localX=std::clamp(dot(displacement,mover.right),-carWidth,carWidth);
+            const V2 point{h.point.x,h.point.z};
+            float localZ=h.located?dot(point-contactCenter,mover.front):std::clamp(dot(displacement,mover.front),-carLength,carLength);
+            float localX=h.located?dot(point-contactCenter,mover.right):std::clamp(dot(displacement,mover.right),-carWidth,carWidth);
             float underside=car.y-(1.f-h.fraction)*car.verticalSpeed*dt
                 + std::sin(car.pitch)*localZ + std::sin(car.roll)*localX;
             float base=0.f,targetHeight=target.height;
             if(target.kind==ActorKind::Traffic) {
                 const auto pose=trafficPoseAt(target,targetCenter.x,targetCenter.z,ground);
-                const float along=std::clamp(-dot(displacement,receiver.front),-receiver.hl,receiver.hl);
-                const float across=std::clamp(-dot(displacement,receiver.right),-receiver.hw,receiver.hw);
+                const float along=dot(point-targetCenter,receiver.front);
+                const float across=dot(point-targetCenter,receiver.right);
                 const float cosPitch=std::cos(pose.pitch);
                 base=pose.y+std::sin(pose.pitch)*along+cosPitch*std::sin(pose.roll)*across;
                 targetHeight*=cosPitch*std::cos(pose.roll);
             } else base=floorAt(ground,targetCenter.x,targetCenter.z);
-            if (underside>base+targetHeight || underside+1.5f<base) return;
+            const float roof=target.kind==ActorKind::Traffic?playerRoofHeight(car.modelIndex)+bodyLift(car.setup,car.tune):1.5f;
+            if (underside>base+targetHeight || underside+roof<base) return;
         }
         float closing=-dot(V2{mover.vx-target.vx,mover.vz-target.vz},n);
         if (target.kind==ActorKind::Pedestrian) {
@@ -1054,7 +1147,7 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
     };
 
     Body player=body(car,previousX,previousZ,playerMass);
-    for (Actor& a:actors) if (local(a)) strike(player,a,true);
+    for (Actor& a:actors) if (local(a)) strike(player,a,nullptr);
     // Only vehicles or objects set in motion by the player start scoring chains.
     // Once two bodies are loose, process the unordered pair once per tick.
     for (size_t i=0;i<actors.size();++i) {
@@ -1063,7 +1156,7 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
         for (size_t j=0;j<actors.size();++j) {
             Actor& other=actors[j];
             if (i==j || (other.loose && j<i) || !local(other)) continue;
-            strike(body(a),other,false);
+            strike(body(a),other,&a);
         }
     }
     resolveExplosions(car,ground,walls);

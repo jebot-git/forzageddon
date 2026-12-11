@@ -224,6 +224,38 @@ std::map<std::string,size_t> materialTriangles(const std::filesystem::path& file
     return counts;
 }
 
+void verifyPedestrianTopology(const vesper::md3::Model& model) {
+    using Point=std::array<int,3>;
+    std::vector<std::set<std::array<Point,3>>> seen(model.frameCount());
+    auto vector=[](const auto& p){return iron::Vec3{p[0],p[1],p[2]};};
+    for(size_t si=0;si<model.surfaces().size();++si) {
+        const auto& surface=model.surfaces()[si];
+        const auto rest=model.sample(si,model.frameCount()>1?2.f:0.f);
+        std::vector<bool> used(surface.uv.size());
+        for(size_t f=0;f<model.frameCount();++f) {
+            const auto pose=model.sample(si,float(f));
+            for(auto face:surface.triangles) {
+                std::array<Point,3> key{};
+                const auto p=vector(pose.positions[face[0]]),q=vector(pose.positions[face[1]]),r=vector(pose.positions[face[2]]);
+                const auto a=q-p,b=r-p;
+                require(iron::length({a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x})>0.f,
+                        "Pedestrian triangle collapsed on the MD3 quantization grid");
+                for(size_t k=0;k<3;++k) {
+                    const auto i=face[k],j=face[(k+1)%3];used[i]=true;
+                    for(size_t d=0;d<3;++d)key[k][d]=int(std::lround(2048.f*pose.positions[i][d]));
+                    require(iron::length(vector(pose.positions[i])-vector(pose.positions[j])) <
+                            iron::length(vector(rest.positions[i])-vector(rest.positions[j]))+.09f,
+                            "One animated pedestrian edge stretches away from the adjacent garment");
+                    require(std::abs(iron::length(vector(pose.normals[i]))-1.f)<.002f,"Finite unit MD3 shading normal");
+                }
+                std::sort(key.begin(),key.end());
+                require(seen[f].insert(key).second,"Coincident pedestrian triangles in a rendered pose");
+            }
+        }
+        require(std::all_of(used.begin(),used.end(),[](bool u){return u;}),"Every pedestrian vertex belongs to a visible triangle");
+    }
+}
+
 void verifyPedestrianImpact(const ActorModels& models,const std::filesystem::path& dir,PedestrianStyle style) {
     struct Expected { GibKind part; bool right; const char* suffix; ModelKind marshal,spectator; };
     constexpr std::array<Expected,6> expected{{
@@ -297,7 +329,9 @@ void verifyPedestrianImpact(const ActorModels& models,const std::filesystem::pat
         require(!drawn.empty() && !different(drawn,reference),"Live impact selects matching source and side geometry");
         for(size_t i=0;i<drawn.size();++i)
             require(close(drawn[i].color,reference[i].color),"Live debris retains source vertex colors");
+        verifyPedestrianTopology(vesper::md3::Model(dir/filename));
         const auto counts=materialTriangles(dir/filename);
+        require(counts.contains("wound"),"Each separated part has a closed cut surface");
         if(part.part==GibKind::Head)
             require(intact.contains(hair) && counts.contains(hair) && counts.at(hair)==intact.at(hair),"Detached head keeps the entire source hairstyle");
         if(part.part==GibKind::Torso)
@@ -342,6 +376,7 @@ void run(const std::filesystem::path& dir) {
         models.append(right,kind,{},0,0,0,{1,1,1},1);
         require(left.size()==right.size()&&different(left,right),"Animated pedestrian gait");
         const vesper::md3::Model asset(dir/modelAssetName(kind));
+        verifyPedestrianTopology(asset);
         require(asset.frameCount()==8,"Both bodies have a stand, flinch and four-phase sprint");
         Mesh idle,flinch,run,half,dressed,wrapped,repeat;
         auto draw=[&](Mesh& mesh,float frame,unsigned outfit) {

@@ -15,3 +15,9 @@ An impact can retire either pedestrian model and release six separately simulate
 A witness who sees a pedestrian struck by the driver or by a moving wreck runs from the impact. Nearby witnesses can turn and run even when facing away. At greater distances the impact must be within their field of view, and buildings block sight at all distances. Witnesses choose diverging escape directions and avoid solid scenery before returning to a walk.
 
 Ten boulevard lamps, three striped boards, the Cinder and Quarry wayfinding signs and the striped posts along the quarry stage have individual collision bodies. An ordinary impact bends the upper structure while its base stays attached. The normal component of impact speed and the striking body’s mass determine whether the mount shears. Detached posts slide, fall and present a low obstacle along their length. Their original sockets are passable after the fixture moves.
+
+## Vehicle contact geometry
+
+Each player car uses the horizontal convex outline and roof height of its stock MD3. Run `python3 tools/models/player_footprints.py` after changing those models. Each civilian uses its own tapered outline, including compression on damaged panels. The impact solver sweeps the two outlines and applies its impulse at the overlap of their bumper or flank contact surfaces. A centred hit transfers momentum forward. Striking one side of the bumper also imparts yaw. Loose traffic uses the same damaged outline against buildings and roadside objects.
+
+The vehicle outlines represent stock bodywork at the current yaw. Roof heights bound vertical contact. Accessories, wheel steering, banking and local roof contours can alter a rendered silhouette. The regression test measures stock player geometry directly against the shipped MD3s and locates test trajectories from vertices of the parked, rotated civilian meshes. [Vehicle contact tests](../tests/traffic.cpp)
