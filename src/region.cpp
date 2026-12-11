@@ -962,15 +962,29 @@ template<class F> void subdivide(Cell c,int step,F fn){
         z=Z;
     }
 }
-void groundCell(WorldMesh& mesh,const Region& d,const Chunk& chunk,float l,float b,float r,float t){
-    std::vector<const Patch*> candidates;
-    for(size_t id:chunk.patches)if(paving::overlaps(d.patches[id].bounds,{l,r,b,t}))candidates.push_back(&d.patches[id]);
-    Cell c{l,b,r,t};
-    if(!detailed(l,b,r,t)){drawCell(mesh,candidates,c);return;}
+template<class F> void terrainCells(Cell c,F visit){
+    if(!detailed(c.l,c.b,c.r,c.t)){visit(c);return;}
     subdivide(c,8,[&](Cell sub){
-        if(!detailed(sub.l,sub.b,sub.r,sub.t)){drawCell(mesh,candidates,sub);return;}
-        subdivide(sub,4,[&](Cell fine){drawCell(mesh,candidates,fine);});
+        if(!detailed(sub.l,sub.b,sub.r,sub.t)){visit(sub);return;}
+        subdivide(sub,4,visit);
     });
+}
+template<class F> void tileCells(int cx,int cz,F visit){
+    if(cx<demLeft/regionChunkSize||cx>=demRight/regionChunkSize||cz<demBottom/regionChunkSize||cz>=demTop/regionChunkSize)return;
+    const auto& r=relief();
+    float l=float(cx*regionChunkSize),b=float(cz*regionChunkSize);
+    size_t i0=Relief::cell(r.xs,l),j0=Relief::cell(r.zs,b);
+    for(size_t j=j0;j+1<r.zs.size()&&r.zs[j]<b+regionChunkSize;++j)
+        for(size_t i=i0;i+1<r.xs.size()&&r.xs[i]<l+regionChunkSize;++i){
+            Cell c{r.xs[i],r.zs[j],r.xs[i+1],r.zs[j+1]};
+            if(c.l>=-oldEdge&&c.r<=oldEdge&&c.b>=-oldEdge&&c.t<=oldEdge)continue;
+            visit(c);
+        }
+}
+void groundCell(WorldMesh& mesh,const Region& d,const Chunk& chunk,Cell c){
+    std::vector<const Patch*> candidates;
+    for(size_t id:chunk.patches)if(paving::overlaps(d.patches[id].bounds,{c.l,c.r,c.b,c.t}))candidates.push_back(&d.patches[id]);
+    terrainCells(c,[&](Cell sub){drawCell(mesh,candidates,sub);});
 }
 void face(WorldMesh& m,Vec3 a,Vec3 b,Vec3 c,Material tile,Vec3 tint,float span=3.f){
     const auto n=iron::cross(b-a,c-a);
@@ -1054,20 +1068,24 @@ float regionHeight(float x,float z){
     }
     hit.valid=true;hit.plane=PlanePair(c);return hit.plane.height(x,z);
 }
+std::vector<std::array<iron::Vec3,3>> regionTerrainFacets(int cx,int cz){
+    std::vector<std::array<iron::Vec3,3>> faces;
+    tileCells(cx,cz,[&](Cell box){
+        terrainCells(box,[&](Cell c){
+            const PlanePair h(c);
+            const Vec3 sw{c.l,h.sw,c.b},se{c.r,h.se,c.b},ne{c.r,h.ne,c.t},nw{c.l,h.nw,c.t};
+            faces.push_back({sw,nw,ne});faces.push_back({sw,ne,se});
+        });
+    });
+    return faces;
+}
 iron::WorldMesh regionGeometry(int cx,int cz,size_t& terrainVertices){
     terrainVertices=0;
     WorldMesh out;
     if(cx<demLeft/regionChunkSize||cx>=demRight/regionChunkSize||cz<demBottom/regionChunkSize||cz>=demTop/regionChunkSize)return out;
-    const auto& d=region();const auto& r=relief();const auto& c=d.chunk(cx,cz);
-    float l=float(cx*regionChunkSize),b=float(cz*regionChunkSize);
-    size_t i0=Relief::cell(r.xs,l),j0=Relief::cell(r.zs,b);
+    const auto& d=region();const auto& c=d.chunk(cx,cz);
     out.reserve(3000);
-    for(size_t j=j0;j+1<r.zs.size()&&r.zs[j]<b+regionChunkSize;++j)
-        for(size_t i=i0;i+1<r.xs.size()&&r.xs[i]<l+regionChunkSize;++i){
-            float x=r.xs[i],X=r.xs[i+1],z=r.zs[j],Z=r.zs[j+1];
-            if(x>=-oldEdge&&X<=oldEdge&&z>=-oldEdge&&Z<=oldEdge)continue;
-            groundCell(out,d,c,x,z,X,Z);
-        }
+    tileCells(cx,cz,[&](Cell cell){groundCell(out,d,c,cell);});
     terrainVertices=out.size();
     for(const auto& building:c.buildings)appendVillageBuilding(out,building);
     for(const auto& f:c.bank)riverMargin(out,f);

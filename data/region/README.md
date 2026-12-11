@@ -12,6 +12,8 @@ The generator retains the largest connected component of drivable road classes. 
 
 The original Dyfi road graph covers 237.8 km in 786 links. The expanded graph covers 267.2 km, including the other Welsh venues, adjoining side roads and access roads. Circuits and rally stages reserve separate road links. The 514 m paved Corris Uchaf Loop and the 2.72 km gravel North Forest Circuit use cutbacks through separate parts of the network. Timed courses use separate corridors, with a 100 m minimum centreline separation checked during evaluation. The starter connector adds a further 87 m of road from the original district boundary to the regional graph.
 
+The distant rendering archive `assets/terrain/dyfi.rtin` simplifies the same graded road, water and elevation surface for desktop and Quest. The source inputs, attribution and notices below also apply to this generated landscape. Its offline baker includes the ISC notice for Mapbox MARTINI. [Terrain build and error verification](../../docs/terrain-evaluation.md) · [MARTINI notice](../../assets/licenses/MARTINI-ISC.txt)
+
 ### Welsh venues
 
 Four additional roads keep their orientation, elevation profile and metric scale from the source venue. They are placed beside Dyfi so drivers can discover and reach them in free drive. Approach roads and the transitions between venues are authored. Their full start-to-finish competition distances differ from the playable excerpts. [Races, event maps, OSM source nodes and direction](race-sections/README.md)

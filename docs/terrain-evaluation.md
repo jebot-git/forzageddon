@@ -1,7 +1,35 @@
 # Welsh region terrain evaluation
 
-The playable region now has measured source elevation over its entire footprint. The game uses its road-aware mesh for camber, verges, dry crossings and separate water depth. An offline MARTINI trial found a way to join simplified tiles without gaps and reduced a 9.69 m coastal error to 0.15 m. The existing game mesh provides tighter contact accuracy.
+Desktop and Quest draw the distant Welsh landscape from an offline right-triangulated irregular network (RTIN). Both use the native road-aware ground for tyres, water and the detailed driving area. The distant bake covers 2,340 tiles and has a verified maximum vertical difference of 1.999 m wherever it simplifies the native surface.
 
+## Production distant landscape
+
+The renderer keeps the 5 × 5 driving window and a surrounding two-tile ring. The ring holds up to **56 ground meshes**. When the car crosses a tile, overlapping GPU meshes stay resident. The archive stores **411,187 triangles**, compared with **2,133,372** in the equivalent native ground sheets. It occupies **4,514,566 bytes**. Of 2,340 tiles, 2,332 use RTIN geometry and eight store native triangles. Four of the exact tiles surround the Foundry and preserve the original district's cutout. The asset stores local 4 m lattice coordinates, float heights, compact normals and indexed triangles. It works offline on both platforms. [Shipped terrain archive](../assets/terrain/dyfi.rtin) · [XR64 renderer](../src/world_renderer.cpp)
+
+The baker starts with Mapbox MARTINI's shared-midpoint split rule. A split propagates up the triangle hierarchy on both sides of a shared edge. At the finest level the baker can expose both halves of a 4 m square and select its diagonal against the native centre height. It checks every candidate triangle against every overlapping native plane. The difference between two planes is linear, so its vertical extrema lie at vertices of their intersection polygon, including where their edges intersect between samples. A failed bound triggers another split or a return to the native triangles. The worst measured RTIN difference was **1.99892 m**. The tile border is checked against every 4 m native edge sample with a **0.95 mm** tolerance. Rendered roads and materials continue to follow the detailed ground inside the driving window. [Baker and geometric certificate](../tools/terrain-evaluation/bake.cpp) · [Mapbox MARTINI](https://github.com/mapbox/martini) · [ISC notice](../assets/licenses/MARTINI-ISC.txt)
+
+An independent full-map check sampled 9,568,764 off-grid positions on the rendered archive. Its worst sampled height difference was 1.9161 m, and its independent continuous check also measured 1.99892 m. On 586,888 seam samples the worst discrepancy against native terrain or the neighboring near placeholder was 0.916 mm. Neighboring baked tiles differed by at most 0.756 mm. [Independent archive and streaming checks](../tests/distant_landscape.cpp)
+
+The renderer checks the source fingerprint, archive directory, individual tile checksums, finite heights, vertex indices, normals, winding and projected area. If one record is damaged, its tile uses the native ground triangles. A missing file, outdated source fingerprint or invalid directory applies the same fallback throughout the ring. This path preserves the ground shape and Foundry cutout. It uses flat face normals. [Asset reader and bounded fallback](../src/distant_terrain.cpp) · [Source fingerprint inputs](../cmake/terrain_fingerprint.cmake)
+
+| Maximum across the map | Expanded triangles in the distant ring | Vertex and normal buffer payload |
+|---|---:|---:|
+| Healthy archive | 30,433 | 4.53 MiB |
+| One damaged tile in the ring | 35,474 | 5.28 MiB |
+| Entire archive unavailable | 152,626 | 22.71 MiB |
+
+These figures cover the outer ground only at 52 bytes per expanded vertex. The largest baked tile contains 2,163 triangles. The largest native replacement, tile (10, −5), contains 6,314 triangles (0.94 MiB) and took 6.0 ms median over 15 constructions. Two desktop CPU runs measured **14.5–29.7 ms** to open and verify the whole archive. Across all tiles, median construction took 0.004 ms with the bake and 0.046–0.057 ms on the native fallback. The corresponding 95th percentiles were 0.028–0.030 ms and 2.63–5.54 ms. Constructing the most triangle-dense healthy ring from scratch took **0.92–0.95 ms**. With the entire archive missing, the most expensive ring by triangle count took **101–208 ms**. Each ring figure is the median of seven runs with warmed terrain data. These are CPU measurements on the development machine during varying build activity. They exclude GPU uploads and headset performance.
+
+To rebuild, configure desktop CMake in Release mode with the normal project prerequisites. The optional target creates the archive and source stamp together. A change to a fingerprinted terrain source requires a fresh bake. The second build recompiles the reader with the generated stamp.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target forza_bake_terrain
+build/forza_bake_terrain assets/terrain/dyfi.rtin src/distant_terrain_stamp.inc
+cmake --build build --target forzageddon forza_test_streaming
+ctest --test-dir build -R '^forza_streaming$' --output-on-failure
+build/forza_test_streaming assets/terrain/dyfi.rtin --landscape-audit
+```
 
 ## Where the terrain separated
 
@@ -17,7 +45,7 @@ The region occupies 2,340 tiles of 256 × 256 m. The existing base grid refines 
 
 Cells now refine wherever the coastal mask changes between land and sea. An isolated comparison with only this change added 34,783 ground triangles across the whole region, or 0.61%. Horizontal triangle area remained within 0.028 m² of its target in every 65,536 m² tile, accounting for the Foundry cutout. The placeholder and distant ring now trace the same 4 m boundary samples as the detailed ground. Straight spans discard redundant vertices. Coarse interiors still use the overview relief. Sampling the boundary does not build the detailed tile.
 
-The CPU-only streaming benchmark constructed the complete 25-placeholder window and its distant ring in **4.3–9.5 ms** across three representative positions on the development machine, averaging 15 repetitions per position with terrain data initialized. These meshes contained 5,110–9,572 triangles per full window. On a normal one-tile crossing, 20 of the 25 tiles stay resident. These timings do not include GPU uploads, headset rendering or cold application startup.
+Before the RTIN bake, the CPU-only streaming benchmark constructed the complete 25-placeholder window and its distant ring in **4.3–9.5 ms** across three representative positions on the development machine, averaging 15 repetitions per position with terrain data initialized. These meshes contained 5,110–9,572 triangles per full window. On a normal one-tile crossing, 20 of the 25 tiles stay resident. These timings do not include GPU uploads, headset rendering or cold application startup.
 
 ## Extending elevation coverage
 
@@ -42,7 +70,7 @@ The adapted candidate pins every boundary node to the actual edge and propagates
 | 1 m | 13,341 / 48,550 | 0.558 / 0.316 m | 9.690 / 1.000 m | 1.188 / 0 m |
 | 4 m | 3,406 / 40,036 | 2.379 / 0.906 m | 9.690 / 3.786 m | 4.000 / 0 m |
 
-Pinning borders raises the triangle count significantly at high tolerances. The tightest adapted case still missed a subcell point near the Foundry approach by 0.150 m. It is an offline candidate for distant render-only terrain. Gameplay contact and road material boundaries continue to use the original shared planes. No device performance measurements were taken for this candidate.
+Pinning borders raises the triangle count significantly at high tolerances. The tightest adapted case still missed a subcell point near the Foundry approach by 0.150 m. That trial exposed why independent subcell samples and coupled edge splits matter. The production baker above adds a continuous geometric certificate and a native fallback. The JavaScript trial was measured offline.
 
 **Other open-source approaches.** GRASS GIS `r.hydrodem` can remove artificial depressions in a source DEM. Its role here would be offline catchment authoring followed by a comparison against mapped water. Global depression filling could remove deliberate hollows around quarries and reservoirs. Terrain3D supplies terrain LOD, collision and editing for Godot 4. Adopting its runtime would entail integrating Godot terrain, rendering and physics into the XR64 application and reauthoring graded roads and water interfaces. Neither tool was benchmarked in this trial. [GRASS `r.hydrodem`](https://grass.osgeo.org/grass-stable/manuals/addons/r.hydrodem.html) · [Terrain3D](https://github.com/TokisanGames/Terrain3D) · [Terrain3D collision guidance](https://terrain3d.readthedocs.io/en/stable/docs/tips.html)
 

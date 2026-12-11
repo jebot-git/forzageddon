@@ -16,12 +16,13 @@ constexpr std::array strips{
     Strip{7410.7314f,-1780.4402f,1.756899f,Surface::Gravel},
     Strip{7404.4526f,-6203.7378f,-2.121275f,Surface::Grass}
 };
-struct Stop {float metres{},grip{},rolling{};};
-Stop brake(int model,RallySetup setup,int tires,int differential,const Strip& strip,RoadCondition weather) {
+struct Stop {float metres{},grip{},rolling{}; int ticks{};};
+Stop brake(int model,RallySetup setup,int tires,int differential,int antiRoll,const Strip& strip,RoadCondition weather) {
     Car car;
     car.modelIndex=model; car.setup=setup;
     setTuneIndex(car.tune,TuneItem::Tires,tires);
     setTuneIndex(car.tune,TuneItem::Differential,differential);
+    setTuneIndex(car.tune,TuneItem::AntiRoll,antiRoll);
     car.x=strip.x; car.z=strip.z; car.y=driveHeight(car.x,car.z); car.yaw=strip.yaw;
     car.vx=std::sin(car.yaw)*(70.f/3.6f); car.vz=std::cos(car.yaw)*(70.f/3.6f);
     Stop result;
@@ -37,12 +38,13 @@ Stop brake(int model,RallySetup setup,int tires,int differential,const Strip& st
         result.metres+=std::hypot(car.x-x,car.z-z);
         if(std::hypot(car.vx,car.vz)<.5f) {
             if(!std::isfinite(result.metres) || result.metres<=0) throw std::runtime_error("Invalid stop distance");
+            result.ticks=i+1;
             return result;
         }
     }
     throw std::runtime_error("Failed to stop within 10 seconds: "+std::string(carSpec(model).name)+
         ", setup "+std::to_string(int(setup))+", tires "+std::to_string(tires)+", surface "+std::to_string(int(strip.surface))+
-        ", differential "+std::to_string(differential)+", wetness "+std::to_string(weather.wetness)+", snow "+std::to_string(weather.snowCover)+
+        ", differential "+std::to_string(differential)+", anti-roll "+std::to_string(antiRoll)+", wetness "+std::to_string(weather.wetness)+", snow "+std::to_string(weather.snowCover)+
         ", final speed "+std::to_string(std::hypot(car.vx,car.vz))+" m/s");
 }
 // Cross the stage edge into the Foundry yard. Front and rear axles should
@@ -69,27 +71,39 @@ void crossYard(RoadCondition weather) {
 }
 
 int main(int argc,char** argv) {
-    const bool matrix=argc==2 && std::string_view(argv[1])=="--matrix";
+    const bool allBars=argc==2 && std::string_view(argv[1])=="--all-bars";
+    const bool matrix=allBars || (argc==2 && std::string_view(argv[1])=="--matrix");
     if(argc>1 && !matrix) return 2;
     int stops=0;
     try {
         for(auto weather:{RoadCondition{},RoadCondition{1,0},RoadCondition{0,1}}) crossYard(weather);
-        for(int diff=0;diff<(matrix?3:1);++diff) {
-            for(int model=0;model<carCount;++model)
-                for(int setup=0;setup<(matrix?3:1);++setup)
-                    for(int tires=0;tires<(matrix?3:1);++tires)
-                        for(const auto& strip:strips) {
-                            auto stop=[&](RoadCondition condition){++stops;return brake(model,RallySetup(setup),tires,diff,strip,condition);};
-                            const auto dry=stop({}),wet=stop({1,0}),snow=stop({0,1});
-                            if(!(wet.grip<dry.grip && snow.grip<dry.grip &&
-                                 wet.rolling>dry.rolling && snow.rolling>dry.rolling &&
-                                 wet.metres>dry.metres && snow.metres>dry.metres))
-                                throw std::runtime_error("Weather grip, drag or stopping distance failed for car "+std::to_string(model)+
-                                    ", setup "+std::to_string(setup)+", tires "+std::to_string(tires)+", differential "+std::to_string(diff)+", surface "+std::to_string(int(strip.surface)));
-                            if(!model && !setup && !tires && !diff)
-                                std::cout << "Surface " << int(strip.surface) << ", stock 70 km/h stop (m), dry/wet/snow: "
-                                          << dry.metres << " / " << wet.metres << " / " << snow.metres << '\n';
-                        }
+        for(int bar=0;bar<(allBars?3:1);++bar) {
+            int maximumTicks=0;
+            float maximumDistance=0;
+            for(int diff=0;diff<(matrix?3:1);++diff)
+                for(int model=0;model<carCount;++model)
+                    for(int setup=0;setup<(matrix?3:1);++setup)
+                        for(int tires=0;tires<(matrix?3:1);++tires)
+                            for(const auto& strip:strips) {
+                                auto stop=[&](RoadCondition condition) {
+                                    const auto result=brake(model,RallySetup(setup),tires,diff,bar,strip,condition);
+                                    ++stops;
+                                    maximumTicks=std::max(maximumTicks,result.ticks);
+                                    maximumDistance=std::max(maximumDistance,result.metres);
+                                    return result;
+                                };
+                                const auto dry=stop({}),wet=stop({1,0}),snow=stop({0,1});
+                                if(!(wet.grip<dry.grip && snow.grip<dry.grip &&
+                                     wet.rolling>dry.rolling && snow.rolling>dry.rolling &&
+                                     wet.metres>dry.metres && snow.metres>dry.metres))
+                                    throw std::runtime_error("Weather grip, drag or stopping distance failed for car "+std::to_string(model)+
+                                        ", setup "+std::to_string(setup)+", tires "+std::to_string(tires)+", differential "+std::to_string(diff)+", anti-roll "+std::to_string(bar)+", surface "+std::to_string(int(strip.surface)));
+                                if(!model && !setup && !tires && !diff && !bar)
+                                    std::cout << "Surface " << int(strip.surface) << ", stock 70 km/h stop (m), dry/wet/snow: "
+                                              << dry.metres << " / " << wet.metres << " / " << snow.metres << '\n';
+                            }
+            if(allBars) std::cout << "Anti-roll " << bar << ", maximum time " << maximumTicks*tick
+                                  << " s, longest stop " << maximumDistance << " m" << std::endl;
         }
         std::cout << stops << " four-wheel stops on mapped surfaces\n";
     } catch (const std::exception& e) {std::cerr << e.what() << '\n';return 1;}

@@ -34,6 +34,8 @@ struct RegionWater { float depth{}, surfaceY{}, flowX{}, flowZ{}; };
 RegionWater regionWater(float x,float z);
 float regionHeight(float x,float z);
 float regionLandscapeHeight(float x,float z);
+// Exact driving surface before road/material clipping, used by the offline terrain baker.
+std::vector<std::array<iron::Vec3,3>> regionTerrainFacets(int cx,int cz);
 iron::WorldMesh regionGeometry(int cx,int cz);
 iron::WorldMesh regionGeometry(int cx,int cz,size_t& terrainVertices);
 }

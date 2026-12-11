@@ -2,6 +2,7 @@
 
 #include "mesh_renderer.hpp"
 #include "headlights.hpp"
+#include "distant_terrain.hpp"
 #include "cockpit.hpp"
 #include "render.hpp"
 #include <future>
@@ -9,11 +10,11 @@
 
 namespace fz {
 struct StreamStats {
-    int cells{}, gpuVertices{}, uploaded{}, batches{}, frustumCulled{}, occluded{}, drawn{}, drawCalls{};
+    int cells{}, distantTiles{}, bakedDistantTiles{}, gpuVertices{}, uploaded{}, batches{}, frustumCulled{}, occluded{}, drawn{}, drawCalls{};
 };
 class WorldRenderer {
 public:
-    explicit WorldRenderer(const Scene&);
+    WorldRenderer(const Scene&,const std::filesystem::path& assets);
     ~WorldRenderer();
     void update(Scene&,const Camera&,const Game&,HudOptions,const Camera* notificationView=nullptr);
     void draw(const avp::Matrix& projection,int width,int height,const avp::Matrix* seatProjection=nullptr);
@@ -24,7 +25,7 @@ private:
         GLuint normalBuffer{};
         std::vector<StaticRange> ranges;
     };
-    struct Cell {StaticMesh legacy,regional; bool detailed{};};
+    struct Cell {StaticMesh legacy,regional; bool detailed{},distant{};};
     struct Pending {ChunkKey key{}; std::future<ChunkGeometry> result;};
     void stream(iron::MeshRenderer::GpuMesh&,const iron::WorldMesh&);
     void updateAtlas(RoadCondition);
@@ -38,7 +39,7 @@ private:
     void casters(std::vector<Headlights::Slice>& terrain,std::vector<Headlights::Slice>& moving) const;
     std::map<ChunkKey,ChunkGeometry> legacySource;
     std::map<ChunkKey,Cell> resident;
-    StaticMesh backdrop;
+    DistantTerrain landscape;
     Pending pending;
     std::optional<ChunkKey> center;
     iron::Vec3 cameraEye;

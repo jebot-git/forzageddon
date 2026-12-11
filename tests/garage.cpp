@@ -41,6 +41,13 @@ int main() {
         require(!game.partLock().empty() && tuneIndex(game.car.tune,TuneItem::Differential)==1,
                 "Tight differential shows its rally unlock goal");
         game.selectTune(-1);
+        game.tuneRow=int(TuneItem::AntiRoll);
+        game.adjustTune(1);
+        require(tuneIndex(game.car.tune,TuneItem::AntiRoll)==1,"Workshop fits front-stiff bars");
+        game.adjustTune(1);
+        require(!game.partLock().empty() && tuneIndex(game.car.tune,TuneItem::AntiRoll)==1,
+                "Rear-stiff bars show their first race finish requirement");
+        game.selectTune(-1);
         game.service(false,true,true);
         game.tuneRow=int(TuneItem::Count);
         game.adjustTune(-1);
@@ -98,7 +105,8 @@ int main() {
         require(loaded.body==ModelKind::Coupe && tuneIndex(loaded.car.tune,TuneItem::Gearbox)==2,"Restore last body and its parts");
         loaded.browseCar(-1);
         require(loaded.body==ModelKind::Car && loaded.paint==1 && loaded.bodyKit==2 && isManual(loaded.car.tune) &&
-                loaded.car.setup==RallySetup::Gravel && tuneIndex(loaded.car.tune,TuneItem::Differential)==1 && tuneIndex(loaded.car.tune,TuneItem::Engine)==1,"Restore all per-body choices");
+                loaded.car.setup==RallySetup::Gravel && tuneIndex(loaded.car.tune,TuneItem::AntiRoll)==1 &&
+                tuneIndex(loaded.car.tune,TuneItem::Differential)==1 && tuneIndex(loaded.car.tune,TuneItem::Engine)==1,"Restore all per-body choices");
         require(loaded.career.points==3500 && loaded.career.circuits==1,"Career progress survives relaunch");
         loaded.browseCar(2);
         require(loaded.car.modelIndex==2 && !loaded.browsingLocked(),"Earned third car equips its physical chassis");
@@ -124,20 +132,24 @@ int main() {
         require(upgraded.mayhem.gibs.size()==6,"Legacy save reaches a live spectator impact");
         for(const auto& part:upgraded.mayhem.gibs)
             require(part.pedestrian==PedestrianStyle::Spectator,"Legacy shared setting cannot override the struck spectator");
-        for (int version : {1,2}) {
+        for (int version : {1,2,3}) {
             {
                 std::ofstream legacy(path,std::ios::trunc);
                 legacy<<"FZ"<<version<<" 1\n";
-                if (version==2) upgraded.career.write(legacy);
-                for (int slot=0;slot<(version==1?2:carCount);++slot)
-                    legacy<<"1 2 0  0 0 0 0 0 0 0 0 1\n";
-                if (version==2) legacy<<"DISCOVERED\nRADIO 0\n";
+                if (version>=2) upgraded.career.write(legacy);
+                for (int slot=0;slot<(version==1?2:carCount);++slot) {
+                    legacy<<"1 2 0  0 0 0 0 0 0 0 0 1";
+                    if (version==3) legacy<<" 1";
+                    legacy<<'\n';
+                }
+                if (version>=2) legacy<<"DISCOVERED\nRADIO 0\n";
             }
             Game old;
             old.useGarageFile(path);
             require(old.car.modelIndex==1 && old.car.setup==RallySetup::Gravel && old.paint==2 && isManual(old.car.tune) &&
-                    tuneIndex(old.car.tune,TuneItem::Differential)==0 && old.radioEnabled==(version==1),
-                    "Legacy garage reads nine tune slots and migrates to the default stage differential");
+                    tuneIndex(old.car.tune,TuneItem::Differential)==(version==3?1:0) &&
+                    tuneIndex(old.car.tune,TuneItem::AntiRoll)==0 && old.radioEnabled==(version==1),
+                    "Legacy garage keeps its drivetrain and migrates to stage-balanced bars");
             old.toggleRadio();
             Game migrated;
             migrated.useGarageFile(path);

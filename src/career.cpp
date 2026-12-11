@@ -49,6 +49,7 @@ constexpr std::array<Parts,static_cast<int>(TuneItem::Count)> partRules = [] {
     set(TuneItem::Suspension,1,{airMail});
     set(TuneItem::Suspension,2,{{Circuit,1}});
     set(TuneItem::Differential,2,{{Rally,1}});
+    set(TuneItem::AntiRoll,2,{firstFinish});
     parts[static_cast<int>(TuneItem::Shifting)].count = 2;
     return parts;
 }();

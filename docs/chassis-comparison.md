@@ -51,9 +51,30 @@ The integrated source tested here had Git blob ID `ce0c879902d8e0075c3cc3aa1499f
 
 ## Anti-roll bars on uneven ground
 
-TORCS’s axle routine transfers a spring force from one side to the other, proportional to suspension travel difference. Its optional third spring acts on average travel through a different term. OpenRally applies an impulse at each wheel mount, scales stiffness by chassis mass, adds roll-rate damping and skips a fully airborne axle. The Forzageddon baseline already springs each wheel independently and damps chassis roll. If a bar is introduced, add its ground loads before evaluating tire grip and check how damping combines with the existing chassis term. [TORCS axle.cpp](https://torcs.sourceforge.net/api/axle_8cpp_source.html) · [OpenRally suspension.ts](https://github.com/TensorDriftStudio/OpenRally/blob/b5b2443b69fe61abdcfb01a50820dd7ab12a25fc/src/utils/physics/suspension.ts#L186-L258)
+TORCS’s axle routine transfers a spring force from one side to the other, proportional to suspension travel difference. Its optional third spring acts on average travel through a different term. OpenRally applies an impulse at each wheel mount, scales stiffness by chassis mass, adds roll-rate damping and skips a fully airborne axle. The earlier Forzageddon baseline sprang each wheel independently and damped chassis roll. The integrated model now transfers load between the two grounded tires before evaluating their available grip. [TORCS axle.cpp](https://torcs.sourceforge.net/api/axle_8cpp_source.html) · [OpenRally suspension.ts](https://github.com/TensorDriftStudio/OpenRally/blob/b5b2443b69fe61abdcfb01a50820dd7ab12a25fc/src/utils/physics/suspension.ts#L186-L258)
 
 With 0.28 m left and 0.32 m right spring length, zero roll rate and matched 4,200 N/m effective stiffness, both modules produced **+168 N on the left and −168 N on the right**. Equal lengths produced zero force in both. OpenRally used a 1,200 kg test body, its configured stiffness of 14 and mass scale of 0.25. Adding +0.3 rad/s roll rate reversed its response to **−336/+336 N**. Both wheels airborne yielded zero in OpenRally. This gives test cases for the force sign, zero net heave, damping and airborne handling. A wheel that leaves the ground should have zero tire traction even if the body and suspension still exchange impulses. [OpenRally tuning](https://github.com/TensorDriftStudio/OpenRally/blob/b5b2443b69fe61abdcfb01a50820dd7ab12a25fc/src/config/physicsBalance.ts#L379-L389) · [OpenRally probe](../tools/torcs-evaluation/openrally_probe.ts)
+
+### Anti-roll bars in Forzageddon
+
+Each bar transfers vertical load from the wheel with less spring compression to its partner. The axle retains its total spring force. Transfer is limited by the unloading tire’s support and the receiving spring’s bump limit. If either wheel lacks compressive support, the bar on that axle disengages. The spring package remains independently adjustable. Rates below apply to a 1,200 kg vehicle. The solver scales them by fitted mass, including the 160 kg Raid addition. [Vehicle solver](../src/driving.cpp) · [Regression tests](../tests/driving.cpp)
+
+| Stage setup | Front / rear rate | Test surface | Peak body roll, baseline → stage bars | Yaw rate 0.25 s after steer, baseline → stage bars | Straight 100 km/h braking distance, all bar choices |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Tarmac | 6.3 / 4.8 kN/m | Asphalt | 4.499° → 3.200° | 29.638 → 29.520°/s | 31.763 m |
+| Gravel | 4.2 / 3.6 kN/m | Gravel | 5.218° → 3.747° | 24.965 → 24.886°/s | 39.108 m |
+| Raid | 2.4 / 2.1 kN/m | Gravel | 6.989° → 5.373° | 24.336 → 24.287°/s | 40.746 m |
+
+The stock Cinder approached 60 km/h under a speed controller for five seconds, then turned right with 0.30 steering for three seconds. Stage bars reduced peak roll by 23–29% across the setups. Initial yaw response changed by less than 0.12°/s. A separate stop on each surface gave the same distance at baseline and for all three bar choices. On split asphalt/gravel, each choice still yawed toward the asphalt under braking. In the static gravel fixture, a 40 mm left-front rise added 168 N at the left front and removed 168 N at the right front, matching the reference above. Across all 11,664 mapped 70 km/h braking runs with the three bar balances, every car slowed below 0.5 m/s within 7.192 s, and the longest stop covered 67.534 m. [Extended braking matrix](../tests/surface_physics.cpp)
+
+| Tarmac tune | Front outside minus inside load | Rear outside minus inside load | Final mean yaw rate |
+| --- | ---: | ---: | ---: |
+| Earlier independent springs | 3,400 N | 3,400 N | 31.202°/s |
+| Stage Balance | 3,515 N | 3,256 N | 31.070°/s |
+| Front Stiff | 3,785 N | 2,920 N | 30.766°/s |
+| Rear Stiff | 3,246 N | 3,591 N | 31.381°/s |
+
+The front-stiff car carried 56.5% of its final lateral load difference at the front axle. The rear-stiff car carried 47.5% there and turned slightly faster for the same steering input. These values describe a steady, moderate turn in the Cinder. They are simulation measurements. The baseline was commit `6c6132ddc19d9504aa093d591815621f3a06144d`. Rebuild the [anti-roll probe](../tools/torcs-evaluation/antiroll_probe.cpp) against each checkout’s `src/driving.cpp` and `src/roster.cpp` using `-std=c++20 -O2 -Isrc -Iengine/include`.
 
 ## Downforce at racing speeds
 

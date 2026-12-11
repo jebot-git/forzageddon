@@ -2,11 +2,14 @@
 #include "region.hpp"
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <string_view>
 #include <iostream>
 #include <set>
 
 using namespace fz;
-int main() {
+void distantLandscapeAudit(const std::filesystem::path&,bool);
+int main(int argc,char** argv) {
     int failures=0;
     auto check=[&](bool ok,const char* text){if(!ok){std::cerr<<text<<'\n';++failures;}};
     check(chunkAt(-.01f,-256.01f)==ChunkKey{-1,-2} && chunkAt(256.f,0.f)==ChunkKey{1,0},"signed chunks use half-open ownership");
@@ -81,5 +84,11 @@ int main() {
     Visibility other(rightEye);
     other.add({{-6,-5,4},{6,-5,4},{0,6,4}});
     check(!other.hidden(behind),"a separate eye projection can reveal a hidden object");
+    try {
+        const bool audit=argc>1 && std::string_view(argv[argc-1])=="--landscape-audit";
+        const int paths=argc-1-int(audit);
+        if(paths>1)throw std::runtime_error("Usage: forza_test_streaming [dyfi.rtin] [--landscape-audit]");
+        distantLandscapeAudit(paths?argv[1]:"assets/terrain/dyfi.rtin",audit);
+    } catch(const std::exception& e){std::cerr<<e.what()<<'\n';++failures;}
     return failures?1:0;
 }

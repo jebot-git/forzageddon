@@ -52,10 +52,24 @@ Function extension(XrInstance instance,const char* name) {
     return reinterpret_cast<Function>(address);
 }
 
+using Asset=std::unique_ptr<AAsset,decltype(&AAsset_close)>;
+void extractAsset(AAssetManager* manager,const std::string& item,const std::filesystem::path& dest,std::uintmax_t expected) {
+    Asset asset(AAssetManager_open(manager,item.c_str(),AASSET_MODE_STREAMING),AAsset_close);
+    if(!asset) throw std::runtime_error("Missing APK asset "+item);
+    std::filesystem::create_directories(dest.parent_path());
+    auto temp=dest; temp+=".tmp";
+    std::ofstream out(temp,std::ios::binary|std::ios::trunc);
+    std::array<char,16384> data{};
+    int n{};
+    while((n=AAsset_read(asset.get(),data.data(),data.size()))>0) out.write(data.data(),n);
+    out.close();
+    if(n<0||!out||std::filesystem::file_size(temp)!=expected) throw std::runtime_error("Could not extract "+item);
+    std::filesystem::rename(temp,dest);
+}
+
 std::filesystem::path copyAssets(ANativeActivity* activity) {
     const auto root=std::filesystem::path(activity->internalDataPath)/"assets";
     std::filesystem::create_directories(root);
-    using Asset=std::unique_ptr<AAsset,decltype(&AAsset_close)>;
     Asset index(AAssetManager_open(activity->assetManager,"runtime-files.txt",AASSET_MODE_BUFFER),AAsset_close);
     if(!index || !AAsset_getBuffer(index.get())) throw std::runtime_error("Missing APK runtime asset list");
     std::istringstream listing(std::string(static_cast<const char*>(AAsset_getBuffer(index.get())),
@@ -64,23 +78,21 @@ std::filesystem::path copyAssets(ANativeActivity* activity) {
     listing>>revision;
     std::ifstream(root/".revision")>>previous;
     std::uintmax_t expected;
+    bool complete=true;
     while(listing>>expected>>item) {
         const auto dest=root/item;
         std::error_code ec;
         if(revision==previous && std::filesystem::file_size(dest,ec)==expected && !ec) continue;
-        Asset asset(AAssetManager_open(activity->assetManager,item.c_str(),AASSET_MODE_STREAMING),AAsset_close);
-        if(!asset) throw std::runtime_error(std::string("Missing APK asset ")+item);
-        std::filesystem::create_directories(dest.parent_path());
-        auto temp=dest; temp+=".tmp";
-        std::ofstream out(temp,std::ios::binary|std::ios::trunc);
-        std::array<char,16384> data{};
-        int n{};
-        while((n=AAsset_read(asset.get(),data.data(),data.size()))>0) out.write(data.data(),n);
-        out.close();
-        if(n<0||!out||std::filesystem::file_size(temp)!=expected) throw std::runtime_error("Could not extract "+item);
-        std::filesystem::rename(temp,dest);
+        try {
+            extractAsset(activity->assetManager,item,dest,expected);
+        } catch(const std::exception& e) {
+            if(item!="terrain/dyfi.rtin") throw;
+            // Keep the game playable with native terrain, and retry the cache on next launch.
+            complete=false;
+            __android_log_print(ANDROID_LOG_WARN,logTag,"%s",e.what());
+        }
     }
-    if(revision!=previous) std::ofstream(root/".revision",std::ios::trunc)<<revision;
+    if(complete && revision!=previous) std::ofstream(root/".revision",std::ios::trunc)<<revision;
     return root;
 }
 
@@ -93,7 +105,7 @@ public:
     GLuint framebuffer{};
     std::unique_ptr<fz::WorldRenderer> renderer;
 
-    void open(const XrGraphicsRequirementsOpenGLESKHR& requirements,const fz::Scene& scene) {
+    void open(const XrGraphicsRequirementsOpenGLESKHR& requirements,const fz::Scene& scene,const std::filesystem::path& assets) {
         display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if(display==EGL_NO_DISPLAY||!eglInitialize(display,nullptr,nullptr)||!eglBindAPI(EGL_OPENGL_ES_API))
             throw std::runtime_error("Cannot initialize EGL");
@@ -113,7 +125,7 @@ public:
         glGetIntegerv(GL_MINOR_VERSION,&minor);
         if(XR_MAKE_VERSION(major,minor,0)<requirements.minApiVersionSupported)
             throw std::runtime_error("OpenGL ES version below the headset runtime minimum");
-        renderer=std::make_unique<fz::WorldRenderer>(scene);
+        renderer=std::make_unique<fz::WorldRenderer>(scene,assets);
         glGenFramebuffers(1,&framebuffer);
         glEnable(GL_DEPTH_TEST);
     }
@@ -363,7 +375,7 @@ class Quest {
         XrGraphicsRequirementsOpenGLESKHR req{XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_ES_KHR};
         auto requirements=extension<PFN_xrGetOpenGLESGraphicsRequirementsKHR>(instance,"xrGetOpenGLESGraphicsRequirementsKHR");
         XR_CALL(requirements(instance,system,&req));
-        graphics.open(req,scene);
+        graphics.open(req,scene,assets);
         XrGraphicsBindingOpenGLESAndroidKHR binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR};
         binding.display=graphics.display; binding.config=graphics.config; binding.context=graphics.context;
         XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO};

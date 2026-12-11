@@ -127,7 +127,7 @@ int playOpenXR(const std::filesystem::path& assets, Mode mode, bool strict, int 
     SDL_ShowWindow(mirror.window);
     std::cout << "Forzageddon stereo | " << headset.description() << '\n';
     Scene scene(assets);
-    WorldRenderer geometry(scene);
+    WorldRenderer geometry(scene,assets);
     Game game;
     loadDesktopGarage(game);
     game.start(mode,route);

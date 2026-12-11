@@ -146,7 +146,7 @@ int play(const Options& opts) {
     game.environment=opts.environment;
     const auto assets=assetsPath(opts);
     Scene scene(assets);
-    WorldRenderer renderer(scene);
+    WorldRenderer renderer(scene,assets);
     std::unique_ptr<DriveAudio> sound;
     std::unique_ptr<Wheel> wheel;
     if (!opts.offscreen) { sound=std::make_unique<DriveAudio>(assets); wheel=std::make_unique<Wheel>(); }
@@ -338,7 +338,7 @@ int play(const Options& opts) {
     }
     if (opts.verify) {
         const auto& stats=renderer.stats();
-        std::cout<<"World stream | "<<stats.cells<<" resident chunks, "<<stats.gpuVertices<<" static vertices, "
+        std::cout<<"World stream | "<<stats.cells<<" resident chunks, "<<stats.bakedDistantTiles<<"/"<<stats.distantTiles<<" distant terrain tiles from bake, "<<stats.gpuVertices<<" static vertices, "
                  <<stats.drawn<<" batches in "<<stats.drawCalls<<" GPU draws, "<<stats.frustumCulled<<" outside view, "
                  <<stats.occluded<<" occluded\n";
     }

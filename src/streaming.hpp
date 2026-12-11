@@ -10,8 +10,11 @@
 namespace fz {
 struct ChunkKey {int x{},z{}; auto operator<=>(const ChunkKey&) const=default;};
 constexpr int chunkSize=256,chunkRadius=2,residentLimit=25;
+constexpr int distantRadius=4;
+constexpr int distantLimit=(2*distantRadius+1)*(2*distantRadius+1)-residentLimit;
 ChunkKey chunkAt(float x,float z);
 std::array<ChunkKey,residentLimit> chunkWindow(float x,float z);
+std::array<ChunkKey,distantLimit> distantWindow(ChunkKey center);
 struct DrawBounds {iron::Vec3 low{},high{};};
 DrawBounds drawBounds(std::span<const iron::WorldVertex> vertices);
 struct DrawRange {int first{},count{}; DrawBounds bounds{};};

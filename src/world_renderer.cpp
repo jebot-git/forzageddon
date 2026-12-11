@@ -38,7 +38,8 @@ DrawBounds instanceBounds(DrawBounds local,const avp::Matrix& model) {
 ChunkGeometry detail(ChunkKey key) {return prepareChunk(regionGeometry(key.x,key.z));}
 
 }
-WorldRenderer::WorldRenderer(const Scene& scene) {
+WorldRenderer::WorldRenderer(const Scene& scene,const std::filesystem::path& assets)
+    :landscape(assets/"terrain"/"dyfi.rtin") {
     const auto scenery=scene.environment();
     std::map<ChunkKey,iron::WorldMesh> cells;
     for(size_t i=0;i+2<scenery.size();i+=3) {
@@ -70,7 +71,6 @@ WorldRenderer::WorldRenderer(const Scene& scene) {
 }
 WorldRenderer::~WorldRenderer() {
     for(auto& [key,cell]:resident) {release(cell.legacy); release(cell.regional);}
-    release(backdrop);
     renderer.release(trafficMesh);
     renderer.release(actors); renderer.release(mirrorGlass); renderer.release(instruments);
     glDeleteFramebuffers(1,&mirrorFramebuffer); glDeleteTextures(1,&mirrorTexture);
@@ -117,32 +117,38 @@ void WorldRenderer::residentAt(const Camera& cam) {
     cameraEye=cam.eye;
     const auto here=chunkAt(cam.eye.x,cam.eye.z);
     totals.uploaded=0;
-    if(!center || *center!=here) {
+    const bool moved=!center || *center!=here;
+    if(moved) {
         const auto order=chunkWindow(cam.eye.x,cam.eye.z);
         const bool arrived=!center || std::abs(center->x-here.x)>chunkRadius || std::abs(center->z-here.z)>chunkRadius;
         center=here;
-        upload(backdrop,streamedLandscape(here,true));
         for(auto it=resident.begin();it!=resident.end();) {
-            if(std::abs(it->first.x-here.x)<=chunkRadius && std::abs(it->first.z-here.z)<=chunkRadius) {++it; continue;}
+            if(std::abs(it->first.x-here.x)<=distantRadius && std::abs(it->first.z-here.z)<=distantRadius) {++it; continue;}
             release(it->second.legacy); release(it->second.regional); it=resident.erase(it);
         }
-        for(const auto key:order) {
+        auto provision=[&](ChunkKey key,bool distant,bool immediate) {
             auto [entry,fresh]=resident.try_emplace(key);
-            if(!fresh) continue;
             auto& cell=entry->second;
-            auto legacy=legacySource.find(key);
-            if(legacy!=legacySource.end()) upload(cell.legacy,legacy->second);
-            // Spawn and fast travel synchronously provision the nearest four cells;
-            // subsequent travel sees the prefetched detailed mesh or coarse terrain.
-            if(arrived && std::find(order.begin(),order.begin()+4,key)!=order.begin()+4) {
+            if(fresh) {
+                auto legacy=legacySource.find(key);
+                if(legacy!=legacySource.end()) upload(cell.legacy,legacy->second);
+            } else if(cell.distant==distant) return;
+            cell.distant=distant;
+            cell.detailed=false;
+            if(distant) {
+                upload(cell.regional,landscape.tile(key));
+            } else if(immediate) {
                 upload(cell.regional,detail(key)); cell.detailed=true; ++totals.uploaded;
             } else upload(cell.regional,streamedLandscape(key));
-        }
+        };
+        // At spawn/fast travel, give the driver four fully detailed cells immediately.
+        for(size_t i=0;i<order.size();++i) provision(order[i],false,arrived && i<4);
+        for(const auto key:distantWindow(here)) provision(key,true,false);
     }
     if(pending.result.valid() && pending.result.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
         auto prepared=pending.result.get();
         auto it=resident.find(pending.key);
-        if(it!=resident.end() && !it->second.detailed) {
+        if(it!=resident.end() && !it->second.distant && !it->second.detailed) {
             upload(it->second.regional,prepared); it->second.detailed=true; ++totals.uploaded;
         }
     }
@@ -154,8 +160,18 @@ void WorldRenderer::residentAt(const Camera& cam) {
             break;
         }
     }
-    totals.cells=int(resident.size()); totals.gpuVertices=backdrop.gpu.count;
-    for(const auto& [key,cell]:resident) totals.gpuVertices+=cell.legacy.gpu.count+cell.regional.gpu.count;
+    if(moved || totals.uploaded) {
+        totals.cells=totals.distantTiles=totals.bakedDistantTiles=totals.gpuVertices=0;
+        for(const auto& [key,cell]:resident) {
+            totals.cells+=!cell.distant;
+            if(cell.distant && cell.regional.gpu.count>0) {
+                ++totals.distantTiles;
+                const auto kind=landscape.kind(key);
+                totals.bakedDistantTiles+=kind==DistantTileKind::RTIN || kind==DistantTileKind::Exact;
+            }
+            totals.gpuVertices+=cell.legacy.gpu.count+cell.regional.gpu.count;
+        }
+    }
 }
 void WorldRenderer::casters(std::vector<Headlights::Slice>& terrain,std::vector<Headlights::Slice>& moving) const {
     // A circular bound also covers both edges of the dipped beam and the shadow-camera frustum.
@@ -175,11 +191,6 @@ void WorldRenderer::visible(const avp::Matrix& projection,std::vector<Headlights
         if(visibility.inFrustum(solid)) visibility.addSolid(solid);
     candidates.clear();
     totals.batches=totals.frustumCulled=totals.occluded=totals.drawn=0;
-    for(const auto& part:backdrop.ranges) {
-        ++totals.batches;
-        if(visibility.inFrustum(part.draw.bounds)) terrain.push_back({backdrop.gpu.vao,part.draw.first,part.draw.count});
-        else ++totals.frustumCulled;
-    }
     for(const auto& [key,cell]:resident) for(const auto* mesh:{&cell.legacy,&cell.regional})
         for(const auto& part:mesh->ranges) {
             ++totals.batches;

@@ -12,6 +12,8 @@ if(NOT opus_POPULATED)
   FetchContent_Populate(opus)
   add_subdirectory("${opus_SOURCE_DIR}" "${opus_BINARY_DIR}" EXCLUDE_FROM_ALL)
 endif()
+include("${ROOT}/cmake/terrain_fingerprint.cmake")
+fz_stamp_distant_terrain("${ROOT}")
 set(GLUE "${ANDROID_NDK}/sources/android/native_app_glue")
 add_library(openxr_loader SHARED IMPORTED)
 set_target_properties(openxr_loader PROPERTIES IMPORTED_LOCATION "${OPENXR_AAR}/jni/arm64-v8a/libopenxr_loader.so")
@@ -21,7 +23,7 @@ add_library(forzageddon SHARED
   "${ROOT}/src/quest_runtime.cpp" "${ROOT}/src/quest_audio.cpp" "${ROOT}/src/engine_sound.cpp" "${ROOT}/src/radio_player.cpp" "${ROOT}/src/pace_notes.cpp" "${ROOT}/src/quest_wheel.cpp"
   "${ROOT}/src/environment.cpp" "${ROOT}/src/materials.cpp" "${ROOT}/src/world_renderer.cpp" "${ROOT}/src/headlights.cpp" "${ROOT}/src/atmosphere.cpp" "${ROOT}/src/crash_effects.cpp"
   "${ROOT}/src/game.cpp" "${ROOT}/src/nitro.cpp" "${ROOT}/src/garage.cpp" "${ROOT}/src/roster.cpp" "${ROOT}/src/career.cpp" "${ROOT}/src/driving.cpp" "${ROOT}/src/mayhem.cpp"
-  "${ROOT}/src/region.cpp" "${ROOT}/src/region_props.cpp" "${ROOT}/src/regional_buildings.cpp" "${ROOT}/src/map_navigation.cpp" "${ROOT}/src/map_guidance.cpp" "${ROOT}/src/streaming.cpp"
+  "${ROOT}/src/region.cpp" "${ROOT}/src/region_props.cpp" "${ROOT}/src/regional_buildings.cpp" "${ROOT}/src/map_navigation.cpp" "${ROOT}/src/map_guidance.cpp" "${ROOT}/src/streaming.cpp" "${ROOT}/src/distant_terrain.cpp"
   "${ROOT}/src/cockpit.cpp" "${ROOT}/src/event_signs.cpp" "${ROOT}/src/world.cpp" "${ROOT}/src/render.cpp" "${ROOT}/src/dashboard.cpp" "${ROOT}/src/region_map.cpp")
 target_include_directories(forzageddon PRIVATE "${GLUE}" "${ROOT}/src" "${ROOT}/engine/include"
   "${OPENXR_AAR}/prefab/modules/headers/include")

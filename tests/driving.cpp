@@ -240,6 +240,91 @@ int main() {
     check(std::abs(load - 1200.f*9.81f) < 10.f && std::abs(parked.y)<.001f, "static wheel loads balance vehicle weight");
     onTrack(parked, {}, 1, ditch);
     check(!parked.wheels[0].grounded && parked.wheels[1].grounded && !parked.airborne, "a ditch unloads a single tire");
+    // A one-step fixture omits damper velocity so the difference at the opposite tire
+    // measures bar torsion directly. Symmetric heave supplies the ordinary spring load.
+    constexpr std::array<std::array<float,2>,3> stageBars{{{6300,4800},{4200,3600},{2400,2100}}};
+    constexpr std::array<std::array<float,2>,3> barTuning{{{1,1},{1.4f,.75f},{.75f,1.4f}}};
+    const auto leftRise = +[](float x,float) { return x < 0.f ? .04f : 0.f; };
+    const auto rightRise = +[](float x,float) { return x > 0.f ? .04f : 0.f; };
+    const auto uniformRise = +[](float,float) { return .04f; };
+    for (auto setup : {RallySetup::Tarmac,RallySetup::Gravel,RallySetup::Raid}) {
+        for (int model : {0,8}) for (int choice : {0,1,2}) {
+            Car fixture;
+            fixture.modelIndex=model;
+            fixture.setup=setup;
+            setTuneIndex(fixture.tune,TuneItem::AntiRoll,choice);
+            const auto contacts=[&](HeightSampler patch) {
+                Car car=fixture;
+                onTrack(car,{},1,patch);
+                return car.wheels;
+            };
+            const auto flat=contacts(level),heave=contacts(uniformRise);
+            const auto left=contacts(leftRise),right=contacts(rightRise);
+            const auto gap=contacts(+[](float x,float z) {
+                if (z <= 0.f) return 0.f;
+                return x < 0.f ? -2.f : .04f;
+            });
+            for (size_t axle=0;axle<2;++axle) {
+                const size_t l=axle*2,r=l+1;
+                const float expected=.04f * stageBars[static_cast<size_t>(setup)][axle] *
+                                     barTuning[choice][axle] * vehicleMass(setup,model)/1200.f;
+                check(std::abs(left[l].normalLoad-heave[l].normalLoad-expected)<.1f &&
+                      std::abs(flat[r].normalLoad-left[r].normalLoad-expected)<.1f,
+                      "one-wheel compression adds and removes equal anti-roll force at its two tires");
+                check(std::abs(left[l].normalLoad-right[r].normalLoad)<.1f &&
+                      std::abs(left[r].normalLoad-right[l].normalLoad)<.1f,
+                      "reversing the road crossfall reverses anti-roll transfer");
+            }
+            check(!gap[0].grounded && gap[0].normalLoad==0.f &&
+                  std::abs(gap[1].normalLoad-heave[1].normalLoad)<.1f,
+                  "one wheel over an edge disengages that axle's bar");
+        }
+    }
+    Car droop;
+    setTuneIndex(droop.tune,TuneItem::AntiRoll,1);
+    onTrack(droop,{},1,+[](float x,float z) { return z>0.f ? (x<0.f ? .10f : -.102f) : 0.f; });
+    check(!droop.wheels[1].grounded && droop.wheels[1].normalLoad==0.f &&
+          droop.wheels[0].normalLoad>5000.f,
+          "a stiff bar can unload a tire near full droop without creating negative traction");
+
+    std::array<Car,3> nearTurn{};
+    std::array<float,3> brakingDistances{};
+    for (int choice : {0,1,2}) {
+        auto& turning=nearTurn[choice];
+        turning.vz=60.f/3.6f;
+        setTuneIndex(turning.tune,TuneItem::AntiRoll,choice);
+        Car leftTurn=turning;
+        onTrack(turning,{.throttle=.22f,.steer=.30f},120);
+        onTrack(leftTurn,{.throttle=.22f,.steer=-.30f},120);
+        check(std::abs(turning.wheels[0].normalLoad-leftTurn.wheels[1].normalLoad)<.1f &&
+              std::abs(turning.wheels[2].normalLoad-leftTurn.wheels[3].normalLoad)<.1f,
+              "left and right cornering mirror the outside axle loads");
+        Car straight{.vz=100.f/3.6f};
+        straight.tune=turning.tune;
+        for (int i=0;i<1200 && straight.vz>.5f;++i) onTrack(straight,{.brake=1.f},1);
+        brakingDistances[choice]=straight.z;
+        Car splitBraking{.vz=20.f};
+        splitBraking.tune=turning.tune;
+        onTrack(splitBraking,{.brake=1.f},60,level,splitGrip);
+        check(splitBraking.yaw<-.025f,"split-surface braking yaws toward the asphalt for each bar choice");
+        Car flying{.vz=9.f,.y=4.f,.roll=.26f};
+        flying.tune=turning.tune;
+        onTrack(flying,{.steer=1.f},30);
+        check(flying.airborne && std::all_of(flying.wheels.begin(),flying.wheels.end(),[](const auto& wheel) {
+                  return !wheel.grounded && wheel.normalLoad==0.f && wheel.lateralForce==0.f;
+              }),"a fully airborne car has zero support and tire force for each bar choice");
+    }
+    auto transferAt=[&](int tune,int left) {
+        return nearTurn[tune].wheels[left].normalLoad-nearTurn[tune].wheels[left+1].normalLoad;
+    };
+    check(transferAt(1,0)>transferAt(0,0)+100.f && transferAt(0,0)>transferAt(2,0)+100.f &&
+          transferAt(2,2)>transferAt(0,2)+100.f && transferAt(0,2)>transferAt(1,2)+100.f,
+          "the stiff axle carries a greater share of load transfer in a right turn");
+    check(nearTurn[1].yawRate<nearTurn[0].yawRate && nearTurn[0].yawRate<nearTurn[2].yawRate,
+          "front-stiff setup turns more slowly than rear-stiff for the same steering input");
+    check(std::abs(brakingDistances[0]-brakingDistances[1])<.001f &&
+          std::abs(brakingDistances[0]-brakingDistances[2])<.001f,
+          "bar tuning preserves symmetric straight-line stopping distance");
     Car banked;
     onTrack(banked, {}, 240, bank);
     check(banked.roll > .1f && banked.roll < .22f, "crossfall banks chassis through left and right suspension");

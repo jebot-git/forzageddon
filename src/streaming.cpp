@@ -115,6 +115,15 @@ std::array<ChunkKey,residentLimit> chunkWindow(float x,float z) {
     std::rotate(cells.begin(),first,std::next(first));
     return cells;
 }
+std::array<ChunkKey,distantLimit> distantWindow(ChunkKey center) {
+    std::array<ChunkKey,distantLimit> cells{};
+    size_t i=0;
+    for(int z=-distantRadius;z<=distantRadius;++z)
+        for(int x=-distantRadius;x<=distantRadius;++x)
+            if(std::max(std::abs(x),std::abs(z))>chunkRadius)
+                cells[i++]={center.x+x,center.z+z};
+    return cells;
+}
 DrawBounds drawBounds(std::span<const iron::WorldVertex> vertices) {
     DrawBounds b{};
     if(vertices.empty()) return b;

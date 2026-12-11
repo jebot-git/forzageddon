@@ -14,7 +14,7 @@ enum class Surface { Asphalt, Gravel, Grass };
 enum class RallySetup { Tarmac, Gravel, Raid };
 float vehicleMass(RallySetup,int modelIndex=0); // Kilograms.
 
-enum class TuneItem { Engine, Gearbox, Drive, FinalDrive, Tires, Suspension, Brakes, Steering, Shifting, Differential, Count };
+enum class TuneItem { Engine, Gearbox, Drive, FinalDrive, Tires, Suspension, Brakes, Steering, Shifting, Differential, AntiRoll, Count };
 struct VehicleTune {
     bool operator==(const VehicleTune&) const = default;
     std::array<std::uint8_t,static_cast<std::size_t>(TuneItem::Count)> choices{};

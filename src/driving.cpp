@@ -21,7 +21,8 @@ constexpr std::array<TuneMenu,static_cast<size_t>(TuneItem::Count)> choices{{
     {"BRAKES", {"BALANCED 58:42", "FRONT BIAS 69:31", "REAR BIAS 49:51"}},
     {"STEERING", {"STANDARD RACK", "QUICK RACK", "TOURING RACK"}},
     {"SHIFT MODE", {"AUTOMATIC", "MANUAL", nullptr}},
-    {"AXLE DIFF", {"STAGE LSD", "OPEN", "TIGHT LSD"}}
+    {"AXLE DIFF", {"STAGE LSD", "OPEN", "TIGHT LSD"}},
+    {"ANTI-ROLL", {"STAGE BALANCE", "FRONT STIFF", "REAR STIFF"}}
 }};
 constexpr bool valid(TuneItem item) { return static_cast<size_t>(item)<choices.size(); }
 int optionCount(TuneItem item) { return choices[static_cast<size_t>(item)].values[2] ? 3 : 2; }
@@ -55,10 +56,11 @@ constexpr std::array<Gearbox,3> gearboxes{{
 struct Setup {
     float mass, sag, bumpTravel, damping, finalDrive;
     std::array<float, 3> friction; // Asphalt, gravel, grass.
+    std::array<float, 2> barRate; // N/m at the wheel, front and rear, for a 1,200 kg chassis.
 };
-constexpr Setup tarmac{1200, .105f, .115f, .68f, 4.35f, {1.24f,.77f,.56f}};
-constexpr Setup gravel{1200, .145f, .175f, .62f, 4.60f, {1.08f,.96f,.66f}};
-constexpr Setup raid  {1360, .200f, .235f, .66f, 4.85f, { .96f,.92f,.77f}};
+constexpr Setup tarmac{1200, .105f, .115f, .68f, 4.35f, {1.24f,.77f,.56f}, {6300,4800}};
+constexpr Setup gravel{1200, .145f, .175f, .62f, 4.60f, {1.08f,.96f,.66f}, {4200,3600}};
+constexpr Setup raid  {1360, .200f, .235f, .66f, 4.85f, { .96f,.92f,.77f}, {2400,2100}};
 const Setup& setupFor(RallySetup setup) {
     if (setup == RallySetup::Gravel) return gravel;
     return setup == RallySetup::Raid ? raid : tarmac;
@@ -72,6 +74,10 @@ Setup tunedChassis(const Car& car,const CarSpec& spec) {
     constexpr float finalMultiplier[]{1.f,1.15f,.86f};
     setup.sag*=sag[springs]; setup.bumpTravel*=travel[springs]; setup.damping*=damp[springs];
     for(size_t i=0;i<setup.friction.size();++i) setup.friction[i]*=mu[tires][i]*(i==0?spec.asphaltGrip:spec.looseGrip);
+    const int balance=tuneIndex(car.tune,TuneItem::AntiRoll);
+    constexpr float frontRate[]{1.f,1.4f,.75f}, rearRate[]{1.f,.75f,1.4f};
+    setup.barRate[0]*=setup.mass/1200.f*frontRate[balance];
+    setup.barRate[1]*=setup.mass/1200.f*rearRate[balance];
     setup.finalDrive*=spec.finalDrive*finalMultiplier[tuneIndex(car.tune,TuneItem::FinalDrive)];
     return setup;
 }
@@ -325,6 +331,7 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
         const float load = compress > 0.f ? std::clamp(spring*(compress + 3.2f*bump) + damper*closing, 0.f, 9.f*staticLoad) : 0.f;
         wheel.normalLoad = load;
         wheel.compression = compress;
+        wheel.surface = patch.surface;
         wheel.grounded = load > 1.f;
         if (wheel.grounded) {
             touchdown = std::max(touchdown, closing);
@@ -336,6 +343,28 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
                 floorSpeed = surfaceRise - car.pitchRate*z - car.rollRate*x;
             }
         }
+    }
+
+    // A twisted bar increases support at the compressed end and unloads its
+    // partner. Conserve axle support and respect the per-wheel bump-stop limit.
+    for (size_t axle=0;axle<setup.barRate.size();++axle) {
+        auto& left=car.wheels[2*axle];
+        auto& right=car.wheels[2*axle+1];
+        if (!left.grounded || !right.grounded) continue;
+        const float maxLoad=9.f*staticLoad;
+        const float transfer=std::clamp(setup.barRate[axle]*(left.compression-right.compression),
+            -std::min(left.normalLoad,maxLoad-right.normalLoad),
+             std::min(right.normalLoad,maxLoad-left.normalLoad));
+        left.normalLoad+=transfer;
+        right.normalLoad-=transfer;
+        left.grounded=left.normalLoad>1.f;
+        right.grounded=right.normalLoad>1.f;
+    }
+    for (size_t i=0;i<car.wheels.size();++i) {
+        auto& wheel=car.wheels[i];
+        const bool front=i<2,right=i%2!=0;
+        const float x=right?halfTrack:-halfTrack,z=front?halfBase:-halfBase;
+        const float load=wheel.normalLoad;
         upForce += load; rollTorque += x*load; pitchTorque += z*load;
 
         const float steer = front ? frontAngles[i] : 0.f;
@@ -355,8 +384,7 @@ void tick(Car& car, const Controls& input, const Sample& sample,const Height& so
         float freeRim = approach(wheel.rimSpeed + drive*inverseRimMass*dt, 0.f, brakeForce*inverseRimMass*dt);
         const float stiffness = 11.f * load / std::max(3.5f, std::abs(along));
         float tireLong = stiffness * (freeRim - along) / (1.f + stiffness*inverseRimMass*dt);
-        wheel.surface=patch.surface;
-        const auto material=contactMaterial(patch.surface,setup.friction[static_cast<size_t>(patch.surface)],road,tires,std::abs(along));
+        const auto material=contactMaterial(wheel.surface,setup.friction[static_cast<size_t>(wheel.surface)],road,tires,std::abs(along));
         wheel.gripCoefficient=material.grip;
         wheel.rollingResistance=material.rolling;
         const float loadFactor = std::clamp(1.09f - .09f * load / staticLoad, .72f, 1.09f);
