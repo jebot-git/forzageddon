@@ -65,7 +65,7 @@ std::int64_t value(const Career& career, Metric metric) {
         case Takedowns: return career.takedowns;
         case Circuit: return career.circuits;
         case Rally: return career.rallies;
-        case Races: return add(career.circuits,career.rallies);
+        case Races: return add(add(career.circuits,career.rallies),add(career.urbanRaces,career.driftRaces));
         case Junction: return career.junctions;
         case Chain: return career.bestChain;
         case JumpCm: return career.bestJumpCm;
@@ -148,6 +148,8 @@ bool Career::finish(CareerEvent event) {
     switch (event) {
         case CareerEvent::Circuit: circuits=add(circuits,1); break;
         case CareerEvent::Rally: rallies=add(rallies,1); break;
+        case CareerEvent::Urban: urbanRaces=add(urbanRaces,1); break;
+        case CareerEvent::Drift: driftRaces=add(driftRaces,1); break;
         case CareerEvent::Junction: junctions=add(junctions,1); break;
         default: return false;
     }
@@ -188,17 +190,19 @@ std::string Career::achievementProgress(int index) const {
 }
 
 void Career::write(std::ostream& out) const {
-    out<<"CAREER1 "<<points<<' '<<takedowns<<' '<<circuits<<' '<<rallies<<' '<<junctions
-       <<' '<<bestChain<<' '<<bestJumpCm<<'\n';
+    out<<"CAREER2 "<<points<<' '<<takedowns<<' '<<circuits<<' '<<rallies<<' '<<junctions
+       <<' '<<bestChain<<' '<<bestJumpCm<<' '<<urbanRaces<<' '<<driftRaces<<'\n';
 }
 
 bool Career::read(std::istream& in) {
     std::string tag;
     Career next;
     if (!(in>>tag>>next.points>>next.takedowns>>next.circuits>>next.rallies>>next.junctions
-            >>next.bestChain>>next.bestJumpCm) || tag!="CAREER1" || next.points<0 ||
+            >>next.bestChain>>next.bestJumpCm) || (tag!="CAREER1" && tag!="CAREER2") || next.points<0 ||
         next.takedowns<0 || next.circuits<0 || next.rallies<0 || next.junctions<0 ||
         next.bestChain<0 || next.bestChain>8 || next.bestJumpCm<0) return false;
+    if (tag=="CAREER2" && (!(in>>next.urbanRaces>>next.driftRaces) ||
+        next.urbanRaces<0 || next.driftRaces<0)) return false;
     // The stream contains lifetime stats. Keep the current attempt's cursors if
     // a garage is re-opened during play.
     next.seenScore=seenScore;

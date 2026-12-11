@@ -237,11 +237,11 @@ void WorldRenderer::updateOnlineCars(Scene& scene,const Camera& cam,const Game& 
            iron::length(pos-iron::Vec3{g.car.x,g.car.y,g.car.z})<2.f)continue;
         auto& car=onlineDraws[driver.id];
         const std::array build{p.body,p.paint,p.setup,p.kit};
-        if(car.appearance!=build) {
-            const auto body=scene.onlineCar(p);
+        if(car.appearance!=build || car.registration!=driver.identity.registration) {
+            const auto body=scene.onlineCar(driver);
             car.local=drawBounds(body);
             renderer.release(car.mesh);car.mesh=renderer.upload(body);
-            car.appearance=build;
+            car.appearance=build; car.registration=driver.identity.registration;
         }
         car.pose=actorModelMatrix(pos,p.yaw,p.pitch,p.roll);
         car.world={0,car.mesh.count,instanceBounds(car.local,car.pose)};
@@ -255,7 +255,7 @@ void WorldRenderer::updateOnlineCars(Scene& scene,const Camera& cam,const Game& 
 void WorldRenderer::updateShowroom(Scene& scene,const Camera& cam,const Game& game,HudOptions hud) {
     if(!serviceBay.vao) serviceBay=renderer.upload(showroomInterior());
     const ShowroomBuild selection{game.catalog,game.previewKit(),game.browsingLocked()?4u:game.paint,
-                                   game.previewSetup(),game.previewTune()};
+                                   game.previewSetup(),game.previewTune(),game.driverIdentity().registration};
     if(showroomBuild!=selection) {
         auto mesh=scene.showroomCar(game);
         displayBounds=drawBounds(mesh);

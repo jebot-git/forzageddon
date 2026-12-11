@@ -19,9 +19,10 @@ void appendRoadside(iron::WorldMesh&,const Actor&);
 struct Gate { float x, z, yaw; };
 
 struct RoadPoint { float x,z; };
-struct Road { std::vector<RoadPoint> points; Surface surface; float halfWidth; };
+struct Road { std::vector<RoadPoint> points; Surface surface; float halfWidth; bool hasSidewalk{}; };
 const std::vector<Road>& roads();
 
+inline constexpr int foundryTerrainGrid=12;
 float groundHeight(float x, float z);
 // Northbound launch decks with their low end at z. Dimensions are in metres.
 struct Ramp { float x,z,halfWidth,length,rise; };

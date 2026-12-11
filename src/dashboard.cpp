@@ -14,6 +14,13 @@ using iron::Vec3;
 namespace {
 constexpr Vec3 ink{.064f,.078f,.087f}, panel{.09f,.106f,.116f}, rail{.25f,.28f,.29f};
 constexpr Vec3 white{.96f,.95f,.89f}, muted{.7f,.73f,.71f}, orange{1,.36f,.085f}, yellow{1,.8f,.34f};
+bool leads(const OnlineRaceDriver& a,const OnlineRaceDriver& b) {
+    if(a.dnf!=b.dnf)return !a.dnf;
+    if(a.finished!=b.finished)return a.finished;
+    if(a.score!=b.score)return a.score>b.score;
+    if(a.finished)return a.finishMs<b.finishMs;
+    return a.checkpoint>b.checkpoint;
+}
 std::string timeLabel(float t) {
     char value[32]; int cs=std::max(0,int(t*100));
     std::snprintf(value,sizeof(value),"%02d:%02d.%02d",cs/6000,cs/100%60,cs%100);
@@ -52,7 +59,8 @@ void Dashboard::appendInstruments(iron::WorldMesh& mesh,const Camera& cam,const 
     };
 
     auto gauge=[&](InstrumentSocket socket,float value,std::string_view unit,std::string_view counter,
-                   std::span<const std::string_view> numbers,float redline=1.f,bool lit=false) {
+                   std::span<const std::string_view> numbers,float redline=1.f,bool lit=false,
+                   std::optional<float> bearing={}) {
         const auto [x,y,radius]=socket;
         auto at=[&](float dx,float dy,float depth) {
             return cam.eye+cam.right*(x+dx)+cam.up*(y+dy)+cam.forward*(instrumentDepth(y+dy)+depth);
@@ -81,6 +89,18 @@ void Dashboard::appendInstruments(iron::WorldMesh& mesh,const Camera& cam,const 
             quad(edgeA,edgeB,lipB,lipA,i<steps/4?bezel*1.25f:bezel);
             quad(lipA,lipB,faceB,faceA,rimWall);
             triangle(at(0,0,.017f),faceA,faceB,dialFace);
+        }
+        if(bearing) {
+            for(int i=0;i<8;++i) {
+                const float a=i*iron::pi/4;
+                quad(polar(a-.025f,radius*.73f,.014f),polar(a+.025f,radius*.73f,.014f),
+                     polar(a+.025f,radius*.83f,.014f),polar(a-.025f,radius*.83f,.014f),print);
+            }
+            const float a=*bearing;
+            triangle(polar(a,radius*.68f,.007f),polar(a-2.25f,radius*.25f,.007f),
+                     polar(a+2.25f,radius*.25f,.007f),yellow);
+            legend(0,-radius*.54f,unit,radius*.20f,print);
+            return;
         }
         const int ticks=2*int(numbers.size()-1);
         for(int i=0;i<=ticks;++i) {
@@ -116,14 +136,16 @@ void Dashboard::appendInstruments(iron::WorldMesh& mesh,const Camera& cam,const 
     static constexpr std::array<std::string_view,3> clockTicks{"0","30","60"};
     static constexpr std::array<std::string_view,3> damageTicks{"0","50","100"};
     constexpr float maxRpm=10000.f;
-    const std::string points=g.racing()?"":std::to_string(g.mayhem.score.total())+" PT";
+    const std::string points=isTakedownRace(g.mode)?std::to_string(g.resultScore)+" PT":g.racing()?"":std::to_string(g.mayhem.score.total())+" PT";
     gauge(sockets[0],reading.speedKmh/300.f,"KM/H",points,speedTicks);
     const std::string gear=g.car.damage.totalled?(g.submerged?"FLOOD":"STOP"):
                            (isManual(g.car.tune)?"M ":"A ")+reading.gear;
     gauge(sockets[1],reading.rpm/maxRpm,"RPM X1000",gear,rpmTicks,
           engineRedlineRpm(g.car.tune,g.car.modelIndex)/maxRpm,g.car.damage.totalled);
 
-    gauge(sockets[2],g.nitro.charge,"N2O",g.nitro.active?"ON":"",boostTicks,1.f,g.nitro.active);
+    if(const auto guide=g.circuitGuidance())
+        gauge(sockets[2],0.f,"GATE","",{},1.f,false,guide->bearing);
+    else gauge(sockets[2],g.nitro.charge,"N2O",!allowsNitro(g.mode)?"OFF":g.nitro.active?"ON":"",boostTicks,1.f,g.nitro.active);
     if(g.mode==Mode::Roam) {
         gauge(sockets[3],g.car.damage.integrity,"COND","",damageTicks,1.f,g.car.damage.totalled);
     } else {
@@ -151,38 +173,49 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
     if(opt.menu){
         const auto& menu=*opt.menu;
         const float x=menu.left(c.w),w=menu.width(c.w);
-        const float bottom=MainMenu::firstRow+menu.rows()*MainMenu::stride+38;
-        c.box(x,199,w,bottom-199,ink);
-        c.box(x,199,w,5,yellow,.84f);
-        label(x+20,269,"FORZAGEDDON",std::min(40.f,w*.098f),white,true);
-        for(int i=0;i<menu.rows();++i){
-            const auto action=menu.item(i);
+        const float bottom=MainMenu::firstRow+menu.rows()*MainMenu::stride+32;
+        c.box(x,139,w,bottom-139,ink);
+        c.box(x,139,w,5,yellow,.84f);
+        label(x+20,199,menu.title(),std::min(32.f,w*.077f),white,true);
+        const auto subtitle=menu.subtitle(g);
+        label(x+20,231,subtitle,std::min(16.f,(w-54)/std::max(1.f,float(subtitle.size())*.85f)),muted);
+        if(menu.editing()) {
+            float keyWidth=(w-32)/MainMenu::columns;
+            for(int i=0;i<MainMenu::keyCount();++i) {
+                const float left=x+16+(i%MainMenu::columns)*keyWidth;
+                const float top=MainMenu::firstRow+(i/MainMenu::columns)*MainMenu::stride;
+                const bool focus=i==menu.selected();
+                auto key=menu.keyLabel(i);
+                c.box(left,top,keyWidth-3,MainMenu::buttonHeight,focus?yellow:rail,.82f);
+                label(left+5,top+27,key,key.size()>2?11.f:17.f,focus?ink:white,true);
+            }
+        } else for(int i=0;i<menu.rows();++i){
+            const auto entry=menu.line(g,i);
             const float top=MainMenu::firstRow+i*MainMenu::stride;
             const bool focus=i==menu.selected();
+            const Vec3 front=focus?ink:white;
             c.box(x+16,top,w-32,MainMenu::buttonHeight,focus?yellow:rail,.82f);
-            if(action==MenuAction::Online) {
-                const bool detail=!menu.onlineDetail.empty();
-                label(x+29,top+(detail?19:29),menu.onlineLabel,detail?15.f:19.f,focus?ink:white,true);
-                if(detail) label(x+29,top+36,menu.onlineDetail,
-                                 std::min(12.f,(w-54)/(menu.onlineDetail.size()*.78f)),focus?ink:muted);
-                continue;
+            float start=x+29;
+            if(entry.icon>=0 && static_cast<size_t>(entry.icon)<driverIconPixels.size()){
+                for(int y=0;y<8;++y)for(int col=0;col<8;++col)
+                    if(driverIconPixels[entry.icon][y]&(128u>>col))
+                        c.box(start+col*3,top+9+y*3,3,3,front,.70f);
+                start+=36;
             }
-            if(action==MenuAction::Radio) {
-                label(x+29,top+19,g.radioEnabled?"RADIO   /   ON":"RADIO   /   OFF",15.f,focus?ink:white,true);
-                std::string station(radioStationName(radioRegionAt(g.car.x,g.car.z)));
-                if(g.radioEnabled && !menu.radioTitle.empty()){
-                    station+="  /  ";
-                    station+=menu.radioTitle;
-                }
-                label(x+29,top+36,station,std::min(12.f,(w-54)/(station.size()*.78f)),focus?ink:muted);
-                continue;
+            label(start,top+(entry.detail.empty()?28:18),entry.label,entry.detail.empty()?18.f:15.f,front,true);
+            if(!entry.detail.empty()){
+                // Addresses can be up to 259 bytes. Keep the port legible.
+                auto detail=entry.detail.size()>48?"..."+entry.detail.substr(entry.detail.size()-45):entry.detail;
+                label(start,top+35,detail,std::min(13.f,(x+w-24-start)/(detail.size()*.78f)),focus?ink:muted);
             }
-            const char* text=action==MenuAction::Drive?"DRIVE":action==MenuAction::Workshop?"WORKSHOP":
-                action==MenuAction::Quit?"QUIT GAME":menu.trackedWheel?"STEERING   /   TRACKED WHEEL":"STEERING   /   THUMBSTICK";
-            label(x+29,top+29,text,action==MenuAction::Steering?15.f:19.f,focus?ink:white,true);
         }
-        label(x+20,bottom-15,!menu.saved?"Steering changed for this session":
-              opt.touch?"X / Y   Select      R stick click   Choose":"Arrows / D-pad   Select      Enter / A   Choose",12,muted);
+        auto hint=menu.hint(opt.touch);
+        label(x+20,bottom-13,hint,std::min(12.f,(w-40)/std::max(1.f,float(hint.size())*.8f)),muted);
+        return;
+    }
+    if(g.replayPlaying()){
+        const auto seconds=[](float t){return std::to_string(int(t)/60)+":"+(int(t)%60<10?"0":"")+std::to_string(int(t)%60);};
+        label(c.w*.65f,155,(g.replayPaused()?"PAUSED   ":"REPLAY   ")+seconds(g.replayPosition())+" / "+seconds(g.replayDuration()),16,white,true);
         return;
     }
     if(g.workshopOpen()) {
@@ -198,6 +231,37 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         drawWorkshop(c,g,opt.touch,text);
         return;
     }
+    if(g.sharedRace.phase!=OnlineRacePhase::None && !g.confirmingLeave() && (g.sharedRacePanel() || g.finished)){
+        const auto& race=g.sharedRace;
+        const bool lobby=race.phase==OnlineRacePhase::Lobby;
+        const bool countdown=race.phase==OnlineRacePhase::Countdown;
+        const bool results=race.phase==OnlineRacePhase::Results;
+        const float width=std::min(c.w-32.f,500.f),x=(c.w-width)*.5f,y=148.f;
+        const float height=168.f+float(race.drivers.size())*26.f;
+        c.box(x,y,width,height,ink);c.box(x,y,width,5,orange,.85f);
+        const char* heading=lobby?"MULTIPLAYER GRID":countdown?"STARTING GRID":results?"FINAL STANDINGS":"RACE STANDINGS";
+        label(x+20,y+33,heading,15,orange,true);
+        label(x+20,y+68,g.eventName(),24,white,true);
+        auto rows=race.drivers;
+        if(!lobby && !countdown)std::stable_sort(rows.begin(),rows.end(),leads);
+        for(size_t i=0;i<rows.size();++i){
+            const auto& driver=rows[i];const auto pos=y+101.f+float(i)*26.f;
+            const auto color=driver.id==race.self?yellow:white;
+            label(x+20,pos,std::to_string(i+1),14,muted,true);
+            label(x+48,pos,driver.identity.name,14,color,true);
+            const auto detail=lobby || countdown?(driver.id==race.host?"HOST":"READY"):
+                (driver.dnf?std::string("DNF"):std::to_string(driver.score)+" PT   "+
+                (driver.finished?timeLabel(driver.finishMs*.001f):"GATE "+std::to_string(driver.checkpoint)));
+            label(x+width*.61f,pos,detail,12,muted);
+        }
+        const auto action=lobby?(race.drivers.size()<2?"Waiting for a second driver":
+                            race.self==race.host?(opt.touch?"A / RT   START RACE":"ENTER   START RACE"):"Waiting for host"):
+                       countdown?("START IN   "+std::to_string(std::max(1,(race.countdownMs+999)/1000))):
+                       results || g.finished?"Confirm to return to free drive":"Recording finish";
+        label(x+20,y+height-40,action,16,yellow,true);
+        label(x+20,y+height-17,opt.touch?"B / LT   LEAVE RACE":"ESC   LEAVE RACE",11,muted);
+        return;
+    }
     if (g.eventPanelOpen()) {
         const int id=g.offeredRace()>=0?g.offeredRace():g.activeRaceSite();
         const auto& site=raceSites().at(id);
@@ -210,12 +274,16 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         label(x+20,y+78,site.name,std::min(29.f,(width-44)/(site.name.size()*.84f)),white,true);
         std::string detail;
         if (g.finished) {
-            if(g.racing()) {
+            if (isTakedownRace(g.mode)) {
+                detail=std::to_string(g.resultScore)+" points   /   "+timeLabel(g.elapsed);
+            } else if(g.racing()) {
                 detail="Finish time  "+timeLabel(g.elapsed);
                 if(g.racePenalty) detail+="  /  +"+std::to_string(g.racePenalty)+"s penalty";
             } else detail=std::to_string(g.resultScore)+" points";
         } else if (g.confirmingLeave()) detail="Current event progress will be lost.";
         else if (site.mode==Mode::Junction) detail="45 seconds   /   Score attack";
+        else if (site.mode==Mode::Urban) detail="1000 per takedown. Time breaks ties.";
+        else if (site.mode==Mode::Drift) detail="1000 per takedown. Double during a drift.";
         else if (site.mode==Mode::Drag) detail="Time a straight sprint";
         else if (site.mode==Mode::TimeAttack) detail="Timed point-to-point run";
         else if (site.mode==Mode::Stunt) detail="Land an 8 m jump from the ramp, then finish";
@@ -226,11 +294,19 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
             if (site.regionIndex>=0) detail=mapDistance(regionRoutes()[site.regionIndex].length)+"   /   "+detail;
         }
         label(x+20,y+111,detail,16,white);
-        label(x+20,y+140,g.bodyName(),13,muted,true);
+        if (g.finished && isTakedownRace(g.mode))
+            label(x+20,y+140,"PERSONAL BEST   "+std::to_string(int(g.best()))+" PT",13,muted,true);
+        else label(x+20,y+140,g.bodyName(),13,muted,true);
         c.box(x+17,y+160,width-34,2,rail,.84f);
-        const std::string key=opt.touch?"R CLICK":"ENTER";
+        const std::string key=opt.touch?"A / RT":"ENTER";
         label(x+20,y+191,key+"   "+(g.finished || g.confirmingLeave()?"RETURN TO FREE DRIVE":"START SOLO"),14,accent,true);
-        if (!g.finished) label(x+20,y+214,opt.touch?"X   BACK":"ESC   BACK",11,muted);
+        if (!g.finished){
+            const bool online=g.onlineAvailable && g.offeredRace()>=0 && isTakedownRace(site.mode);
+            const char* alternate=opt.touch?"X   MULTIPLAYER     B   BACK":"TAB / WHEEL PAGE   MULTIPLAYER";
+            if(online && !g.sharedRace.notice.empty() && g.careerNoticeTime>0)
+                label(x+20,y+214,g.sharedRace.notice,11,yellow);
+            else label(x+20,y+214,online?alternate:(opt.touch?"B / LT   BACK":"ESC   BACK"),11,muted);
+        }
         return;
     }
     if (opt.vr && !opt.help) {
@@ -245,7 +321,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
             label(x,y,text,height,color,true,spacing);
         };
         if(g.racing() && g.penaltyNoticeTime>0) notification(g.penaltyNotice,192.f,yellow);
-        else if(!g.racing() && g.mayhem.noticeTime>0) notification(g.mayhem.latest,192.f,yellow);
+        else if((!g.racing() || isTakedownRace(g.mode)) && g.mayhem.noticeTime>0) notification(g.mayhem.latest,192.f,yellow);
         if(g.careerNoticeTime>0) notification(g.careerNotice,224.f,white);
         return;
     }
@@ -303,7 +379,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
                 label(px,y+379,names[i],10,muted);
                 for(int j=0;j<3;++j) c.box(px+j*13,y+388,10,4,j<levels[i]?orange:rail,.78f);
             }
-        } else label(x+16,y+353,opt.touch?"A / B   Browse roster":"Up / Down   Browse roster",12,muted);
+        } else label(x+16,y+353,opt.touch?"Grips   Browse roster":"Up / Down   Browse roster",12,muted);
         const float settingsWidth=w-split-32;
         if (g.garagePage==Game::GaragePage::Guide) {
             label(right,y+43,"CONTROLS",25,white,true);
@@ -311,14 +387,14 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
                 label(right,y+80+row*30,key,11,orange,true);
                 label(right+97,y+80+row*30,action,12,white);
             };
-            guide(0,opt.touch?(opt.virtualWheel?"BOTH GRIPS":"LEFT STICK"):"WASD",
-                  opt.virtualWheel?"Hold and turn as a wheel":"Steer and drive");
+            guide(0,opt.touch?(opt.virtualWheel?"HOLD GRIP":"LEFT STICK"):"WASD",
+                  opt.virtualWheel?"Turn with either or both hands":"Steer and drive");
             guide(1,opt.touch?"TRIGGERS":"W / S","Throttle / brake");
             guide(2,opt.touch?"A / B":"SPACE / SHIFT","Handbrake / nitro");
             guide(3,opt.touch?(opt.virtualWheel?"LEFT STICK Y":"GRIPS"):"Q / E",
                   opt.virtualWheel?"Shift up / down":"Shift down / up");
             guide(4,opt.touch?"X / Y":"1 / 2 / 3 / F",opt.touch?"Pin event or leave / recover":"Pin event / leave event");
-            guide(5,opt.touch?"RIGHT CLICK":"R / ENTER",opt.touch?"Enter nearby site":"Recover / enter nearby site");
+            guide(5,opt.touch?"X AT SITE":"R / ENTER",opt.touch?"Enter nearby site":"Recover / enter nearby site");
             guide(6,opt.touch?"LEFT CLICK":"V / TAB",opt.touch?"Recenter while driving":"Cockpit / score breakdown");
             guide(7,opt.touch?"GRIPS":"Q / E","Set time / weather in guide");
             label(right,y+324,conditions,17,yellow,true);
@@ -338,11 +414,13 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
                 label(right+117,py,g.career.achievementEarned(i)?"EARNED":g.career.achievementProgress(i),10,
                       g.career.achievementEarned(i)?yellow:white);
             }
-            label(right,y+390,"CIRCUITS "+std::to_string(g.career.circuits)+"    RALLIES "+std::to_string(g.career.rallies),
+            label(right,y+382,"CIRCUITS "+std::to_string(g.career.circuits)+"    RALLIES "+std::to_string(g.career.rallies),
+                  11,muted);
+            label(right,y+399,"URBAN "+std::to_string(g.career.urbanRaces)+"    DRIFT "+std::to_string(g.career.driftRaces),
                   11,muted);
         }
-        label(x+16,y+423,opt.touch?"MENU  BACK":"ESC  BACK",12,yellow,true);
-        label(right,y+423,(opt.touch?std::string("LEFT CLICK  "):std::string("TAB  "))+
+        label(x+16,y+423,opt.touch?"B / LT  BACK":"ESC  BACK",12,yellow,true);
+        label(right,y+423,(opt.touch?std::string("X  "):std::string("TAB  "))+
                             (guidePage?"REGION MAP":"DRIVER GUIDE"),11,muted);
         return;
     }
@@ -371,16 +449,34 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
         const std::string detail=g.racing()?("GATE "+std::to_string(std::min(g.checkpoint+1,int(g.gates().size())))+" / "+std::to_string(g.gates().size())):"TIME LEFT";
         label(left+12,top+126,detail,12,muted);
         label(left+100,top+126,timeLabel(g.mode==Mode::Junction?Game::junctionDuration-g.elapsed:g.elapsed),18,yellow,true);
+        if(const auto guide=g.circuitGuidance()) {
+            c.box(left,top+139,221,28,panel);
+            const float x=left+17,y=top+153,s=std::sin(guide->bearing),co=std::cos(guide->bearing);
+            c.tri({x+10*s,y-10*co},{x-5*s-5*co,y+5*co-5*s},
+                  {x-5*s+5*co,y+5*co+5*s},yellow);
+            label(left+33,top+158,"NEXT GATE   "+mapDistance(guide->metres),13,white,true);
+        }
     }
     if(g.racing()) {
         c.box(right-157,top,157,58,ink);
         c.box(right-157,top,4,58,orange,.85f);
-        label(right-142,top+17,"TIME PENALTY",10,muted,false,1.4f);
-        label(right-143,top+47,"+"+std::to_string(g.racePenalty)+"S",24,white,true,1.4f);
+        std::string scoring=isTakedownRace(g.mode)?"TAKEDOWN SCORE":"TIME PENALTY";
+        if(g.sharedRace.phase==OnlineRacePhase::Running){
+            const auto& grid=g.sharedRace.drivers;
+            auto me=std::find_if(grid.begin(),grid.end(),[&](const auto& d){return d.id==g.sharedRace.self;});
+            if(me!=grid.end()){
+                int place=1+int(std::count_if(grid.begin(),grid.end(),[&](const auto& d){return leads(d,*me);}));
+                scoring="SCORE   /   P"+std::to_string(place)+" OF "+std::to_string(grid.size());
+            }
+        }
+        label(right-142,top+17,scoring,10,muted,false,1.4f);
+        label(right-143,top+47,isTakedownRace(g.mode)?std::to_string(g.resultScore):"+"+std::to_string(g.racePenalty)+"S",24,white,true,1.4f);
         if(g.penaltyNoticeTime>0) {
             const float width=std::max(157.f,20.f+float(g.penaltyNotice.size())*8);
             c.box(right-width,top+61,width,28,panel);
             label(right-width+9,top+80,g.penaltyNotice,13,yellow,true);
+        } else if (isTakedownRace(g.mode) && g.mayhem.noticeTime>0) {
+            label(right-180,top+80,g.mayhem.latest,13,yellow,true);
         }
     } else {
         c.box(right-157,top,157,58,ink);
@@ -418,7 +514,7 @@ void Dashboard::append(iron::WorldMesh& mesh,const Camera& cam,const Game& g,Hud
     char kmh[12];std::snprintf(kmh,sizeof(kmh),"%03d",int(std::round(speed*3.6f)));
     label(left+10,655,kmh,44,white,true);
     label(left+113,653,"KM/H",14,muted);
-    label(left+12,681,"NITRO",10,g.nitro.active?yellow:muted,false,.75f);
+    label(left+12,681,allowsNitro(g.mode)?"NITRO":"OFF",10,g.nitro.active?yellow:muted,false,.75f);
     for (int i=0;i<14;++i)
         c.box(left+54+i*8.6f,673,6.6f,8,i+.5f<g.nitro.charge*14?orange:rail,.8f);
     drawDrivingMap(c,g,guidance,right-159,532,label);

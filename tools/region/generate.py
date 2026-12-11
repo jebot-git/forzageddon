@@ -189,6 +189,13 @@ def build():
         '{%s,{%d,%d,%d,%d},RadioRegion::%s}'%(quoted(v.name.rsplit(' ',2)[0]),*v.raster_bounds(),v.radio_region)
         for v in venues])
     table('unsigned','mappedDeckRoads',[str(k) for k in sorted(decks)])
+    import cardiff
+    first_city=len(edges)
+    city_events,city_buildings,city_cover=cardiff.add_city(DATA/'cardiff.json.gz',coords,edges)
+    tables.append(f'static constexpr unsigned firstCityRoad={first_city},endCityRoad={len(edges)-1};')
+    tables.append('static constexpr int cityLeft=%d,cityBottom=%d,cityCols=%d,cityRows=%d;'%
+                  tuple(city_cover[k] for k in ('x','z','cols','rows')))
+    table('uint8_t','cityBlocks',list(map(str,city_cover['bits'])))
     points=[];roads=[]
     for wid,ids,gravel,w,length,kind in edges:
         fields=[len(points),len(ids),round(w*100),int(gravel),wid]
@@ -197,19 +204,20 @@ def build():
         points.extend(pair(coords[i]) for i in ids)
     table('RawPoint','mapPoints',points);table('RawRoad','mapRoads',roads)
     route_links=[];event_rows=[];used=set()
-    for name,kind,path,head,tail in events:
+    for name,kind,path,head,tail in events+city_events:
         line=route_geometry(path,edges,coords)
-        closed=kind=='Circuit'
+        closed=kind in ('Circuit','Urban','Drift')
         route_ids={idx for idx,_ in path}
         if closed!=(line[0]==line[-1]):raise ValueError('Incorrect event topology: '+name)
         if len(route_ids)!=len(path) or route_ids&used:raise ValueError('Shared event road links: '+name)
-        minimum={'Circuit':450,'Rally':2000,'Drag':140,'TimeAttack':450}[kind]
+        minimum={'Circuit':450,'Rally':2000,'Drag':140,'TimeAttack':450,'Urban':650,'Drift':650}[kind]
         if sum(math.dist(a,b) for a,b in zip(line,line[1:]))<=head+tail+minimum:
             raise ValueError('Event is too short: '+name)
         used.update(route_ids)
         event_rows.append('{%s,RegionEvent::%s,%d,%d,%d,%d}'%(quoted(name),kind,len(route_links),len(path),head,tail))
         route_links.extend(str((-1 if rev else 1)*(idx+1)) for idx,rev in path)
-    table('int','eventLinks',route_links);table('RawEvent','mapEvents',event_rows)
+    table('int','eventLinks',route_links);table('RawEvent','mapEvents',event_rows[:len(events)])
+    table('RawEvent','cityEvents',event_rows[len(events):])
 
     # These separate score-attack locations start midway along straight mapped
     # segments so traffic and breakable targets have room beyond the grid.
@@ -239,6 +247,11 @@ def build():
                 if math.dist(a,b)>2:options.append((math.dist(mid,p)+(8 if typ=='trunk' else 0),k,j))
         _,k,j=min(options)
         places.append('{%s,%s,%d,%d}'%(quoted(name),pair(p),k,j))
+    for name,p in [('Cardiff City Centre',(9530,95))]:
+        options=[(math.dist(p,coords[ids[j]]),k,j) for k,(_,ids,_,_,_,typ) in enumerate(edges)
+                 if typ=='city' for j in range(len(ids)-1) if math.dist(coords[ids[j]],coords[ids[j+1]])>24]
+        _,k,j=min(options)
+        places.append('{%s,%s,%d,%d}'%(quoted(name),pair(p),k,j))
     table('RawPlace','mapPlaces',places)
     buildings=[]
     for wid,ids,tags in data['ways']:
@@ -254,6 +267,8 @@ def build():
             try:h=float(tags['building:levels'])*2.7+.3
             except (KeyError,ValueError):h=4+(wid%13)*.15
         buildings.append('{%s,%d,%d,%d,%d}'%(pair((cx,cz)),round(w*10),round(d*10),round(min(19,max(2.6,h))*10),wid%251))
+    buildings.extend('{%s,%d,%d,%d,-1}'%(pair((x,z)),round(w*10),round(d*10),round(h*10))
+                     for _,x,z,w,d,h in city_buildings)
     table('RawBuilding','mapBuildings',buildings)
     # Sample actual river and forest alignments for coarse landscape detailing.
     streams=[];water=[]
@@ -289,7 +304,7 @@ def build():
     def terrain(x,z):
         height=elevation(x,z)
         for venue in venues:height=venue.height(x,z,height)
-        return height
+        return cardiff.height(x,z,height)
     # Rasterize mapped closed woodland ways at 32 m; a one-bit mask keeps the
     # offline vegetation distribution small enough for standalone headsets.
     wood_step=32

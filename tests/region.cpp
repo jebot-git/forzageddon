@@ -110,7 +110,7 @@ int main(){
             }
             const bool shortChallenge=route.kind==RegionEvent::Drag || route.kind==RegionEvent::Stunt;
             require(route.gates.size()>=(shortChallenge?1u:4u) && route.length>(rally?2000.f:shortChallenge?100.f:450.f),"event length");
-            require((gap(route.path.front(),route.path.back())<.2f)==circuit,"event closure");
+            require((gap(route.path.front(),route.path.back())<.2f)==(circuit || route.kind==RegionEvent::Urban || route.kind==RegionEvent::Drift),"event closure");
             require(starts.emplace(int(route.start.x),int(route.start.z)).second,"duplicate start");
             float dist=0;
             for(size_t i=1;i<route.path.size();++i){
@@ -153,7 +153,22 @@ int main(){
                 require(distanceToRoute(grid,route)>=120,"score attack encroaches on a road course");
             require(surfaceAt(grid.x,grid.z)==Surface::Asphalt,"score attack paved grid");
         }
-        require(regionSettlements().size()==6&&regionGarages().size()==7,"garage coverage");
+        require(regionSettlements().size()==7&&regionGarages().size()==8,"garage coverage");
+        size_t urbanBuildings=0;
+        for(int z=-4;z<=5;++z)for(int x=33;x<=42;++x)for(const auto& block:regionBuildings(x,z)){
+            if(!block.urban)continue;
+            const auto& box=block.footprint;
+            const float cx=(box.minX+box.maxX)*.5f,cz=(box.minZ+box.maxZ)*.5f;
+            const auto& colliders=regionColliders(x,z);
+            require(std::any_of(colliders.begin(),colliders.end(),[&](const auto& collider){
+                return collider.contains(cx,cz) && collider.roofSlope==0 && std::isfinite(collider.topY);
+            }),"Cardiff block lacks its solid roof");
+            ++urbanBuildings;
+        }
+        require(urbanBuildings>4500,"Cardiff streets lost their built frontage");
+        require(std::count_if(routes.begin(),routes.end(),[](const auto& r){return r.kind==RegionEvent::Urban;})==2 &&
+                std::count_if(routes.begin(),routes.end(),[](const auto& r){return r.kind==RegionEvent::Drift;})==2,
+                "Cardiff event coverage");
         for(auto& garage:regionGarages()){
             const auto g=garage.spawn;
             require(surfaceAt(g.x,g.z)==Surface::Asphalt,"garage grip");
@@ -222,6 +237,6 @@ int main(){
         }
         require(outer>=8&&under>=8,"missing canopy normals");
         require(regionGeometry(-40,0).empty(),"out-of-bounds chunk");
-        std::cout<<roads.size()<<" connected roads, "<<length/1000<<" km, "<<circuits<<" paved circuits and "<<rallies<<" special stages\n";
+        std::cout<<roads.size()<<" connected roads, "<<length/1000<<" km, "<<circuits<<" paved circuits and "<<rallies<<" special stages, "<<urbanBuildings<<" Cardiff building sections\n";
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

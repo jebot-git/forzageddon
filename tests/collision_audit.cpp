@@ -295,7 +295,7 @@ WorldBox workshopRoof() {
 }
 
 void roofGeometry() {
-    int houses=0,faces=0;
+    int houses=0,faces=0,urbanRoofs=0;
     for(const auto& town:regionSettlements()) {
         const int cx=int(std::floor(town.center.x/256)),cz=int(std::floor(town.center.z/256));
         for(const auto& house:regionBuildings(cx,cz)) {
@@ -308,15 +308,21 @@ void roofGeometry() {
             iron::WorldMesh mesh;appendVillageBuilding(mesh,house);
             int count=0;
             for(size_t i=0;i<mesh.size();i+=3) {
-                if(mesh[i].oneSided!=float(Material::Slate)) continue;
+                const auto roofing=house.urban?Material::Tar:Material::Slate;
+                if(mesh[i].oneSided!=float(roofing)) continue;
+                if(house.urban)
+                    require(mesh[i].position.y==mesh[i+1].position.y && mesh[i].position.y==mesh[i+2].position.y,
+                            "City roof face must be horizontal");
                 const auto p=(mesh[i].position+mesh[i+1].position+mesh[i+2].position)*(1.f/3);
-                require(std::abs(match->heightAt(p.x,p.z)-p.y)<.007f,"Physical roof departs from slate triangle");
+                require(std::abs(match->heightAt(p.x,p.z)-p.y)<.007f,"Physical roof departs from rendered triangle");
                 ++count;
             }
-            require(count==4,"Expected both pitched roof faces");faces+=count;++houses;
+            if(house.urban){require(count==2,"Expected both flat roof triangles");++urbanRoofs;}
+            else require(count==4,"Expected both pitched roof faces");
+            faces+=count;++houses;
         }
     }
-    require(houses>=10,"Insufficient village coverage");
+    require(houses-urbanRoofs>=10 && urbanRoofs>0,"Insufficient city or village roof coverage");
     const auto b=workshopRoof();
     int tarFaces=0;
     const auto foundry=staticWorld();
@@ -327,7 +333,7 @@ void roofGeometry() {
         if(b.contains(p.x,p.z)) {require(std::abs(p.y-b.topY)<.005f,"Workshop has a floating roof");++tarFaces;}
     }
     require(tarFaces==2,"Expected both horizontal workshop triangles");
-    std::cout<<houses<<" regional roofs, "<<faces<<" slate triangles and 2 workshop roof triangles match their contact surfaces\n";
+    std::cout<<houses<<" regional roofs, "<<faces<<" roof triangles and 2 workshop roof triangles match their contact surfaces\n";
 }
 
 void sweptWallHeight() {

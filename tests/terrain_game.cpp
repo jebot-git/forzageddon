@@ -32,6 +32,54 @@ void population() {
     require(visited>=regionSettlements().size()*6,"Approaching different settlements wakes several nearby pedestrians");
 }
 
+void cardiffPopulation() {
+    Game g;
+    size_t traffic=0,walkers=0;
+    for(const auto& actor:g.mayhem.actors) {
+        traffic+=actor.cityTraffic;
+        if(actor.kind==ActorKind::Pedestrian && regionSidewalk(actor.x,actor.z)) {
+            ++walkers;
+            for(int j=0;j<=32;++j) {
+                const float t=j/32.f;
+                require(regionSidewalk(std::lerp(actor.startX,actor.endX,t),std::lerp(actor.startZ,actor.endZ,t)),
+                        "Cardiff pedestrian patrol leaves its sidewalk");
+            }
+        }
+    }
+    require(traffic>=40 && walkers>=100,"Cardiff needs traffic and pedestrians across its street network");
+    for(const auto& route:regionRoutes()) {
+        if(route.kind!=RegionEvent::Urban && route.kind!=RegionEvent::Drift)continue;
+        int cars=0,people=0;
+        for(const auto& actor:g.mayhem.actors) {
+            if(std::hypot(actor.x-route.start.x,actor.z-route.start.z)>180.f)continue;
+            cars+=actor.cityTraffic;
+            people+=actor.kind==ActorKind::Pedestrian;
+        }
+        require(cars>=1 && people>=2,"Free-roam race neighbourhood lacks public road users");
+    }
+    // Leave the observer outside Cardiff to exercise the reduced update
+    // rate. Every car still moves along a municipal road while offscreen.
+    for(int step=0;step<600;++step) {
+        g.mayhem.step(g.car,g.car.x,g.car.z,1.f/30,nullptr,{});
+        if(step%30!=29)continue;
+        for(const auto& actor:g.mayhem.actors)if(actor.cityTraffic) {
+            require(actor.patrolDistance>0 && !regionPedestrianVerge(actor.x,actor.z),
+                    "Offscreen Cardiff traffic stopped or left the paved road");
+        }
+    }
+    for(Mode mode:{Mode::Urban,Mode::Drift})for(int route=0;route<2;++route) {
+        g.start(mode,route);
+        bool hasSpectators=false;
+        for(const auto& actor:g.mayhem.actors) {
+            require(!actor.cityTraffic,"Civilian traffic entered a closed Cardiff course");
+            if(actor.kind==ActorKind::Pedestrian && actor.courseIndex>=0 && regionSidewalk(actor.x,actor.z))
+                hasSpectators=true;
+        }
+        require(hasSpectators,"Cardiff spectators missing from course sidewalks");
+    }
+    std::cout<<traffic<<" city vehicles and "<<walkers<<" walking pedestrians on Cardiff sidewalks\n";
+}
+
 void riverRecovery() {
     constexpr RoadPoint channel{3337.4f,-5092.6f};
     const auto water=regionWater(channel.x,channel.z);
@@ -104,6 +152,6 @@ void cliffDrop() {
 }
 }
 int main() {
-    try { population();riverRecovery();riverCrossing();cliffDrop(); }
+    try { population();cardiffPopulation();riverRecovery();riverCrossing();cliffDrop(); }
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

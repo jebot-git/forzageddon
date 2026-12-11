@@ -8,10 +8,17 @@ Wheel::Wheel() {
         configPath=path;
     } else {
         mapping.load("wheel.cfg");
+#ifdef _WIN32
+        if(char* dir=SDL_GetPrefPath("Cinder Vale","Forzageddon")) {
+            configPath=std::filesystem::u8path(dir)/"wheel.cfg";
+            SDL_free(dir);
+        }
+#else
         if(const char* xdg=std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
             configPath=std::filesystem::path(xdg)/"forzageddon/wheel.cfg";
         else if(const char* home=std::getenv("HOME"); home && *home)
             configPath=std::filesystem::path(home)/".config/forzageddon/wheel.cfg";
+#endif
     }
     if(!configPath.empty()) mapping.load(configPath);
     initialized = SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == 0;
@@ -59,8 +66,8 @@ WheelCommands Wheel::commands() {
     commands.guide |= controller.guide;
     commands.shiftDown |= controller.shiftDown;
     commands.shiftUp |= controller.shiftUp;
-    commands.menuUp=controller.menuUp;
-    commands.menuDown=controller.menuDown;
+    commands.menuUp|=controller.menuUp;
+    commands.menuDown|=controller.menuDown;
     commands.menuAccept=controller.menuAccept;
     return commands;
 }
@@ -225,47 +232,32 @@ void Wheel::stopFeedback() {
     out.effect=forceEffect;
     out.stop=true;
     queueOutput(out);
-    impactUntil=nextFeedback=0;
+    nextFeedback=0;
+    feedbackModel.reset();
     feedbackActive=false;
 }
 
 void Wheel::feedback(const Car& car,bool driving,bool impact) {
     if (!driving || (!(armed && (stickRumble || forceEffect>=0)) && !(padArmed && padRumble))) { stopFeedback(); return; }
     const Uint32 now=SDL_GetTicks();
-    if (impact) impactUntil=now+180;
     if (feedbackActive && !SDL_TICKS_PASSED(now,nextFeedback) && !impact) return;
     nextFeedback=now+33;
     feedbackActive=true;
-    const float speed=std::hypot(car.vx,car.vz);
-    float slip=0.f, roughness=0.f;
-    for (const auto& tire : car.wheels) if(tire.grounded) {
-        slip=std::max(tire.slip,slip);
-        roughness+=std::clamp((tire.rollingResistance-.014f)*8.f,0.f,.5f)*.25f;
-    }
-    const float hit=impactUntil && !SDL_TICKS_PASSED(now,impactUntil) ? .85f : 0.f;
-    const float motion=std::clamp(speed/17.f,0.f,1.f);
+    const auto feedback=feedbackModel.sample(car,now,impact,mapping.forceGain,mapping.forceInvert);
     Output out;
     if (forceEffect>=0 && armed) {
-        const float moment=car.wheels[0].aligningMoment+car.wheels[1].aligningMoment;
-        const float texture=roughness*motion*.4f*std::sin(float(now%1000)*.061f);
-        const float sign=mapping.forceInvert ? -1.f : 1.f;
-        const float kick=hit>0.f ? hit*.45f*std::sin(float(180-(impactUntil-now))*.055f) : 0.f;
-        const float torque=std::clamp(moment/135.f+texture+kick,-1.f,1.f)*sign*mapping.forceGain;
         auto& effect=out.torque;
         effect.type=SDL_HAPTIC_CONSTANT;
         effect.constant.direction.type=forceDirection;
         effect.constant.direction.dir[0]=1;
         effect.constant.length=125;
-        effect.constant.level=static_cast<Sint16>(torque*32767.f);
+        effect.constant.level=static_cast<Sint16>(feedback.torque*32767.f);
         out.force=force;
         out.forceOwner=stick;
         out.effect=forceEffect;
     }
-    const auto motor=[&](float v) { return static_cast<Uint16>(std::clamp(v,0.f,1.f)*mapping.rumbleGain*65535.f); };
-    const Uint16 low=motor(hit+slip*.5f+roughness*motion);
-    const Uint16 high=motor(hit*.75f+roughness*motion*.8f+slip*motion*.2f);
-    out.low=low;
-    out.high=high;
+    out.low=static_cast<Uint16>(feedback.lowRumble*mapping.rumbleGain*65535.f);
+    out.high=static_cast<Uint16>(feedback.highRumble*mapping.rumbleGain*65535.f);
     out.pad=padRumble && padArmed ? pad : nullptr;
     out.stick=stickRumble && armed ? stick : nullptr;
     queueOutput(out);
@@ -385,6 +377,11 @@ Controls Wheel::sample(bool focused,bool preferPhysicalSteering) {
     controls.boost = button(mapping.boost);
     for (size_t i = 0; i < mapping.commandButtons.size(); ++i)
         navigation.sample(i, button(mapping.commandButtons[i]), armed);
+    if(stick && SDL_JoystickNumHats(stick)>0){
+        const auto hat=SDL_JoystickGetHat(stick,0);
+        navigation.sample(7,hat&SDL_HAT_UP,armed);
+        navigation.sample(8,hat&SDL_HAT_DOWN,armed);
+    }
     if (!armed && wheelReleased(controls)) {
         armed = true;
         const auto id = stick ? SDL_JoystickInstanceID(stick) : -1;

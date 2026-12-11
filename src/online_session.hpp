@@ -9,8 +9,8 @@
 #include <vector>
 
 namespace fz {
-inline constexpr unsigned onlineProtocolVersion = 1;
-inline constexpr unsigned onlineCapacity = 4;
+inline constexpr unsigned onlineProtocolVersion = 4;
+inline constexpr unsigned onlineCapacity = 8;
 inline constexpr std::uint16_t onlineDefaultPort = 29597;
 std::string_view onlineContentId();
 
@@ -27,6 +27,14 @@ public:
     void disconnect();
     void update(const OnlinePose&);
     void hide();
+    void joinRace(int course);
+    void leaveRace();
+    void startRace();
+    void raceProgress(int checkpoint,int penaltyMs,bool finished);
+    void reportRaceWreck(std::uint32_t attacker);
+    void claimRaceRival(int rival,bool drift);
+    OnlineRaceState race() const;
+    void setIdentity(const DriverIdentity&);
     OnlineState state() const;
     std::string status() const;
     std::vector<OnlineDriver> drivers() const;
@@ -36,7 +44,7 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
-// The dedicated process owns membership and publishes non-colliding ghosts.
+// The dedicated process owns membership, Cardiff race sessions and standings.
 // A single caller pumps this object; server and client do not require a renderer.
 class OnlineServer {
 public:

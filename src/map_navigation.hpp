@@ -4,7 +4,7 @@
 #include <span>
 
 namespace fz {
-enum class PinKind { Circuit, Rally, Junction, Garage, Drag, TimeAttack, Stunt };
+enum class PinKind { Circuit, Rally, Junction, Garage, Drag, TimeAttack, Stunt, Urban, Drift };
 struct MapPin { std::string name; RoadPoint point; PinKind kind; int regionRoute; };
 struct MapSegment { RoadPoint a,b; Surface surface; };
 const std::vector<MapPin>& mapPins();

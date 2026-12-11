@@ -30,6 +30,7 @@ struct CabinFinish {
     iron::Vec3 dash,upholstery,accent;
     float rimRadius, rimThickness, wheelIncline;
     int spokes;
+    float wheelHubY() const { return -.247f-rimRadius; }
 };
 const CabinFinish& cabinFinish(CabinTrim);
 Material fasciaMaterial(CabinTrim);

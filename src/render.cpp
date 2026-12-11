@@ -52,7 +52,51 @@ avp::Matrix Camera::projection() const {
     return avp::multiply(p,view);
 }
 
+Camera replayCamera(const Game& g,float aspect) {
+    if (!g.crashShotActive()) return chaseCamera(g,g.car.yaw,aspect);
+    const auto anchor=g.crashShotAnchor();
+    const Vec3 front{std::sin(anchor.yaw),0,std::cos(anchor.yaw)};
+    const Vec3 side{front.z,0,-front.x};
+    const Vec3 focus{anchor.x,g.crashShotHeight()+.85f,anchor.z};
+    // Keep the entire impact shot fixed in world space. A headset supplies
+    // both eye poses on top of this observer, including during slow motion.
+    Vec3 eye=focus;
+    float best=-1;
+    for (float lateral : {-1.f,1.f}) for (float along : {1.f,-1.f}) {
+        const Vec3 direction=side*(lateral*.8f)+front*(along*.6f);
+        float distance=10.f;
+        auto clip=[&](const WorldBox& box) {
+            if (std::isfinite(box.topY) && box.topY<focus.y) return;
+            float enter=0.f,exit=distance;
+            auto slab=[&](float start,float delta,float lo,float hi) {
+                if (std::abs(delta)<.00001f) return start>=lo && start<=hi;
+                float a=(lo-start)/delta,b=(hi-start)/delta;
+                if (a>b) std::swap(a,b);
+                enter=std::max(enter,a); exit=std::min(exit,b);
+                return enter<=exit;
+            };
+            if (slab(focus.x,direction.x,box.minX-.12f,box.maxX+.12f) &&
+                slab(focus.z,direction.z,box.minZ-.12f,box.maxZ+.12f))
+                distance=std::max(.3f,enter-.16f);
+        };
+        for (const auto& box:colliders()) clip(box);
+        const auto cell=chunkAt(anchor.x,anchor.z);
+        for(int z=cell.z-1;z<=cell.z+1;++z) for(int x=cell.x-1;x<=cell.x+1;++x)
+            for(const auto& box:regionColliders(x,z)) clip(box);
+        if (distance>best) {
+            eye=focus+direction*distance+Vec3{0,1.5f+.09f*distance,0};
+            eye.y=std::max(eye.y,groundHeight(eye.x,eye.z)+1.2f);
+            best=distance;
+        }
+    }
+    const auto forward=unit(focus-eye);
+    const auto right=unit(Vec3{forward.z,0,-forward.x});
+    Vec3 up{right.z*forward.y,forward.z*right.x-forward.x*right.z,-right.x*forward.y};
+    return {eye,right,up,forward,aspect,.50f};
+}
+
 Camera chaseCamera(const Game& g,float yaw,float aspect) {
+    if (g.crashShotActive()) return replayCamera(g,aspect);
     float speed=std::hypot(g.car.vx,g.car.vz);
     Vec3 heading{std::sin(yaw),0,std::cos(yaw)};
     const Vec3 focus{g.car.x,g.car.y+1.f,g.car.z};
@@ -465,7 +509,7 @@ void cockpit(iron::WorldMesh& mesh,const Camera& cam,const Game& g) {
     const float turn=g.car.steeringAngle*5.7f;
     auto wheel=[&](float a,float r,float depth) {
         const float rise=r*std::cos(a);
-        return point(r*std::sin(a),-.247f-finish.rimRadius+rise,.495f+rise*finish.wheelIncline+depth);
+        return point(r*std::sin(a),finish.wheelHubY()+rise,.495f+rise*finish.wheelIncline+depth);
     };
     auto rim=[&](float a,int ring) {
         const float t=2*iron::pi*ring/8.f;
@@ -630,19 +674,52 @@ void Scene::appendBonnet(const Game& g) {
         vertices.push_back(v);
     }
 }
+void Dashboard::appendWorldLabel(iron::WorldMesh& mesh,Vec3 baseline,Vec3 right,Vec3 up,
+                                 std::string_view text,float height,float maxWidth,Vec3 color) const {
+    float advance=0.f;
+    for(unsigned char c:text) advance+=display[c>=32 && c<127?c-32:0].advance;
+    if(advance<=0.f) return;
+    const float scale=std::min(height/700.f,maxWidth/advance);
+    auto pen=baseline-right*(advance*.5f*scale);
+    for(unsigned char c:text) {
+        const auto& glyph=display[c>=32 && c<127?c-32:0];
+        for(auto point:glyph.points)
+            mesh.push_back({pen+right*(point[0]*scale)+up*(point[1]*scale),color});
+        pen=pen+right*(glyph.advance*scale);
+    }
+}
+void Scene::appendPlate(iron::WorldMesh& mesh,int model,std::string_view number,const avp::Matrix& transform,
+                        float lift,int rearDamage) const {
+    struct Mount { float height,depth; };
+    static constexpr Mount mounts[carCount][4]{
+#include "registration_mounts.inc"
+    };
+    const auto [height,depth]=mounts[std::clamp(model,0,carCount-1)][std::clamp(rearDamage,0,3)];
+    auto at=[&](float x,float y,float dz) {
+        const auto point=avp::point(transform,{x,height+lift+y,depth+dz});
+        return Vec3{point[0],point[1],point[2]};
+    };
+    quad(mesh,at(-.247f,-.062f,0),at(.247f,-.062f,0),at(.247f,.062f,0),at(-.247f,.062f,0),{.95f,.71f,.18f});
+    const Vec3 right{transform[0],transform[1],transform[2]},up{transform[4],transform[5],transform[6]};
+    hud.appendWorldLabel(mesh,at(0,-.038f,-.002f),right,up,number,.076f,.46f,{.025f,.03f,.032f});
+}
+
 iron::WorldMesh Scene::showroomCar(const Game& g) const {
     iron::WorldMesh mesh;
     models.appendCar(mesh,g.previewBody(),{},0,0,0,g.previewPaint(),g.previewSetup(),{},
                      0,std::array<float,4>{},g.previewTune(),g.previewKit());
+    appendPlate(mesh,g.catalog,g.driverIdentity().registration,avp::identity,bodyLift(g.previewSetup(),g.previewTune()),0);
     return mesh;
 }
 void Scene::appendTraffic(iron::WorldMesh& out,int variant,Vec3 origin,float yaw,float pitch,float roll,const Damage& damage) const {
     fleet.append(out,variant,origin,yaw,pitch,roll,damage);
 }
-iron::WorldMesh Scene::onlineCar(const OnlinePose& car) const {
+iron::WorldMesh Scene::onlineCar(const OnlineDriver& driver) const {
+    const auto& car=driver.pose;
     iron::WorldMesh result;
     models.appendCar(result,modelForCar(car.body),{},0,0,0,Game::paintColor(car.paint),
                      static_cast<RallySetup>(car.setup),{},0,std::array<float,4>{},{},car.kit);
+    appendPlate(result,car.body,driver.identity.registration,avp::identity,bodyLift(static_cast<RallySetup>(car.setup),{}),0);
     return result;
 }
 
@@ -666,15 +743,38 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
     }
     buildSky(skyMesh,cam,g.environment);
     addPrecipitation(vertices,cam,g);
-    hud.appendEventSigns(vertices,cam,g,options.touch);
+    if (!g.replayPlaying()) hud.appendEventSigns(vertices,cam,g,options.touch);
     roadMarks(vertices,g.mayhem);
+    if(!options.menu) if(const auto guide=g.circuitGuidance()) {
+        for(size_t i=0;i<guide->count;++i) {
+            const auto a=guide->arrows[i];
+            const float s=std::sin(a.yaw),c=std::cos(a.yaw);
+            auto mark=[&](float across,float along) {
+                const float x=a.x+across*c+along*s,z=a.z-across*s+along*c;
+                return Vec3{x,driveHeight(x,z)+.085f,z};
+            };
+            for(float side:{-1.f,1.f})
+                quad(vertices,mark(0,.35f),mark(side*1.12f,-.65f),
+                     mark(side*1.12f,-.20f),mark(0,.80f),{1.f,.72f,.13f});
+        }
+    }
     for(const auto& driver:g.onlineCars) {
+        if (g.replayPlaying()) break;
         const auto& p=driver.pose;
         if(std::hypot(p.x-cam.eye.x,p.z-cam.eye.z)>270.f)continue;
         // The blue marker remains visible when two non-colliding cars share a spawn.
         const Vec3 center{p.x,p.y+playerRoofHeight(p.body)+.72f,p.z};
         const Vec3 right=cam.right*.24f,up{0,.20f,0},cyan{.22f,.86f,1.f};
         triangle(vertices,center-right,center+right,center-up,cyan);
+        if(iron::length(center-cam.eye)<40.f) {
+            hud.appendWorldLabel(vertices,center+cam.up*.14f,cam.right,cam.up,driver.identity.name,.18f,2.4f,cyan);
+            const auto& badge=driverIconPixels[driver.identity.icon];
+            const auto top=center+cam.up*.58f-cam.right*.10f;
+            for(int y=0;y<8;++y) for(int x=0;x<8;++x) if(badge[y]&(0x80>>x)) {
+                const auto p=top+cam.right*(x*.025f)-cam.up*(y*.025f);
+                quad(vertices,p,p+cam.right*.025f,p+cam.right*.025f-cam.up*.025f,p-cam.up*.025f,cyan);
+            }
+        }
     }
     for (const Gib& piece:g.mayhem.gibs) models.appendGib(vertices,piece);
     if (const auto* gate=g.target()) beacon(vertices,*gate,g.mode==Mode::Rally?5.5f:7.5f,g.worldTime);
@@ -725,17 +825,23 @@ const iron::WorldMesh& Scene::build(const Camera& cam,const Game& g,HudOptions o
                          {.32f,.84f,1},ghost.setup,ghost.damage,0,std::array<float,4>{},ghost.tune,ghost.bodyKit);
     finishRange();
     cockpitStart=int(vertices.size());
-    if (options.vr) {
+    const bool cabin=options.vr && !g.replayPlaying() && !g.crashShotActive();
+    if (cabin) {
         appendBonnet(g); cockpit(vertices,cam,g);
         appendInstrumentDeck(vertices,cam,cabinForCar(g.car.modelIndex));
         cabinSeats(vertices,models,cam,g);
         appendMirrorGeometry(vertices,mirrorGlass,cockpitMirrors(cam,g.car.modelIndex));
         hud.appendInstruments(instruments,cam,g);
     }
-    else models.appendCar(vertices,g.body,{g.car.x,g.car.y,g.car.z},g.car.yaw,g.car.pitch,g.car.roll,g.paintColor(),g.car.setup,g.car.damage,g.car.steeringAngle,
+    else {
+        models.appendCar(vertices,g.body,{g.car.x,g.car.y,g.car.z},g.car.yaw,g.car.pitch,g.car.roll,g.paintColor(),g.car.setup,g.car.damage,g.car.steeringAngle,
                           g.car.wheelAngles(),g.car.tune,g.bodyKit,g.car.wheelTravel());
-    if (!options.vr && g.nitro.active) exhaustFlame(vertices,g);
-    if (options.vr) glassMarks(vertices,g);
+        appendPlate(vertices,g.car.modelIndex,g.visibleRegistration(),
+                    actorModelMatrix({g.car.x,g.car.y,g.car.z},g.car.yaw,g.car.pitch,g.car.roll),
+                    bodyLift(g.car.setup,g.car.tune),g.car.damage.rear);
+    }
+    if (!cabin && g.nitro.active) exhaustFlame(vertices,g);
+    if (cabin) glassMarks(vertices,g);
     finishRange();
     // Keep fine garage geometry near the origin, where its layers can be
     // represented independently even when the car is far out on a route.

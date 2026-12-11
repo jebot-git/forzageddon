@@ -16,7 +16,7 @@ int main(int argc,char** argv) {
         std::string_view flag=argv[i];
         if (flag=="--help" || flag=="-h") {
             std::cout<<"Usage: forzageddon-server [--bind ADDRESS] [--port PORT]\n"
-                       "Hosts up to four drivers in a shared free-roam ghost session.\n";
+                       "Hosts up to "<<fz::onlineCapacity<<" drivers in free roam and the four Cardiff race lobbies.\n";
             return 0;
         }
         if (flag=="--bind" && i+1<argc) {bind=argv[++i];continue;}

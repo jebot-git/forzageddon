@@ -43,7 +43,7 @@ void Dashboard::appendEventSigns(iron::WorldMesh& mesh,const Camera& cam,const G
             }
         };
         line(site.name,3.11f,.36f,{.96f,.94f,.87f});
-        line(int(i)==nearby?(touch?"R CLICK  ENTER EVENT":"ENTER  JOIN EVENT"):pinLabel(kind),2.65f,.235f,accent);
+        line(int(i)==nearby?(touch?"X  ENTER EVENT":"ENTER  JOIN EVENT"):pinLabel(kind),2.65f,.235f,accent);
     }
 }
 }

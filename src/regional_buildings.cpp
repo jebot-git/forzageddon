@@ -88,6 +88,7 @@ WorldBox villageRoof(const RegionBuilding& house) {
     auto b=house.footprint;
     const float top=std::max({regionHeight(b.minX,b.minZ),regionHeight(b.maxX,b.minZ),
                               regionHeight(b.maxX,b.maxZ),regionHeight(b.minX,b.maxZ)})+house.wallHeight;
+    if(house.urban){b.topY=top;return b;}
     const float half=std::min(b.maxX-b.minX,b.maxZ-b.minZ)*.5f;
     const float rise=std::min(half*.64f,4.2f);
     b.topY=top+rise;
@@ -99,6 +100,21 @@ void appendVillageBuilding(WorldMesh& mesh,const RegionBuilding& house) {
     const float x=box.minX,X=box.maxX,z=box.minZ,Z=box.maxZ,cx=(X+x)*.5f,cz=(Z+z)*.5f;
     const float width=X-x,depth=Z-z;
     const auto roofProfile=villageRoof(house);
+    if(house.urban){
+        const float y=house.baseY,top=roofProfile.topY;
+        const unsigned block=unsigned(std::abs(int(cx*17+cz*31)));
+        constexpr unsigned colours[]{0xe4cdb0,0xaa816a,0xd1c9b8,0xb6b8b2,0xc39c7c};
+        const auto tint=rgb(colours[block%5]);
+        const float floors=std::max(1.f,std::round(house.wallHeight/3.2f));
+        const std::array<Vec3,4> corners{{{x,y,z},{X,y,z},{X,y,Z},{x,y,Z}}};
+        for(size_t i=0;i<4;++i){
+            const auto a=corners[i],b=corners[(i+1)%4];
+            const float bays=std::max(1.f,std::round(std::hypot(a.x-b.x,a.z-b.z)/3.f));
+            quad(mesh,b,a,{a.x,top,a.z},{b.x,top,b.z},Material::CityFacade,tint*(i%2?.94f:1.f),bays,floors);
+        }
+        quad(mesh,{x,top,z},{x,top,Z},{X,top,Z},{X,top,z},Material::Tar,rgb(0x605b56),width*.2f,depth*.2f);
+        return;
+    }
     float top=roofProfile.topY-std::min(std::min(width,depth)*.32f,4.2f);
     float y=house.baseY,grade=top-house.wallHeight;
     unsigned seed=unsigned(std::lround((cx+9000)*13))^unsigned(std::lround((cz+9000)*7));

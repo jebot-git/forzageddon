@@ -49,6 +49,40 @@ void finish(Game& game) {
     require(game.finished && !game.target(), "Final checkpoint finishes the stage");
 }
 
+void verifyTakedownRaces() {
+    Game g;
+    for (Mode mode:{Mode::Urban,Mode::Drift}) {
+        g.start(mode);
+        const auto rival=[](const Actor& a){return a.raceRival;};
+        require(std::count_if(g.mayhem.actors.begin(),g.mayhem.actors.end(),rival)==6,
+                "Six opponents follow the closed takedown course");
+        auto target=std::find_if(g.mayhem.actors.begin(),g.mayhem.actors.end(),rival);
+        const float initialDistance=target->patrolDistance;
+        g.step({.throttle=1.f,.boost=true},tick);
+        require(g.nitro.active && target->patrolDistance>initialDistance,"Rivals drive the route while boost is available");
+        // Catch the rear bumper with a physically attainable closing speed.
+        // On the drift grid the car is travelling forwards at an angle to its body.
+        const float s=std::sin(target->yaw),c=std::cos(target->yaw);
+        g.car.x=target->x-s*12; g.car.z=target->z-c*12;
+        g.car.y=driveHeight(g.car.x,g.car.z);
+        g.car.yaw=target->yaw+(mode==Mode::Drift?.53f:0.f);
+        g.car.vx=s*36; g.car.vz=c*36;
+        for (int i=0;i<120 && !g.resultScore;++i) g.step({.throttle=1.f},tick);
+        const int expected=mode==Mode::Drift?2000:1000;
+        require(g.resultScore==expected && g.mayhem.score.total()==0 && g.mayhem.score.takedowns==1,
+                "Drifting doubles a takedown and unrelated mayhem points never enter the result");
+        finish(g);
+        require(g.best()==expected,"Score is recorded at the last checkpoint");
+        require(g.handleEventPanel(true,false) && std::none_of(g.mayhem.actors.begin(),g.mayhem.actors.end(),rival),
+                "Free drive removes the race pack");
+        g.start(mode);
+        finish(g);
+        require(g.best()==expected,"Faster zero-score run preserves the higher scoring record");
+    }
+    require(g.career.urbanRaces==2 && g.career.driftRaces==2 && g.career.takedowns==2,
+            "Driver career counts urban and drift finishes separately");
+}
+
 void verifyTrafficTotalLoss() {
     Game g;
     g.car.z=10.f;
@@ -221,14 +255,14 @@ void verifyRegionalGameplay() {
                 require(false,"Event grids must be at least 100 metres apart");
             }
     }
-    require(counts==std::array{0,7,7,7,1,1,1},"Balanced circuits, rallies and score attacks plus three timed challenges");
+    require(counts==std::array{0,7,7,7,1,1,1,2,2},"Balanced circuits, rallies and score attacks plus three timed challenges");
     int circuitCount=0,rallyCount=0;
     for (size_t id=2;id<sites.size();++id) {
         const auto& site=sites[id];
         if (site.mode==Mode::Junction || site.mode==Mode::Stunt) continue;
         const auto& authored=routes.at(site.regionIndex);
         g.start(site.mode,site.routeIndex);
-        if (g.racing()) require(std::none_of(g.mayhem.actors.begin(),g.mayhem.actors.end(),
+        if (isTimedRace(g.mode)) require(std::none_of(g.mayhem.actors.begin(),g.mayhem.actors.end(),
             [](const Actor& a){return a.kind==ActorKind::Traffic || (a.kind==ActorKind::Pedestrian && a.courseIndex<0);}),
             "Closed timed courses admit only course spectators and officials");
         require(g.activeRaceSite()==int(id) && g.routeIndex()==site.routeIndex && &g.gates()==&authored.gates &&
@@ -254,7 +288,7 @@ void verifyRegionalGameplay() {
                 "Regional recovery places the car at its own last timed gate");
         finish(g);
         const float best=g.best();
-        require(g.finished && best>0,"Complete regional event through the live checkpoint transitions");
+        require(g.finished && (best>0 || isTakedownRace(site.mode)),"Complete regional event through the live checkpoint transitions");
         auto finishPose=g.car;
         auto points=g.career.points;
         g.step({},tick);
@@ -306,9 +340,9 @@ void verifyRegionalGameplay() {
                 "Dismissing an event card stays in free drive");
         require(g.interact()==SiteAction::Preview && g.interact()==SiteAction::Race && g.activeRaceSite()==int(i),
                 "A parked driver can start the named race from its physical marker");
-        auto traffic=[](const Actor& a){return a.kind==ActorKind::Traffic;};
+        auto traffic=[](const Actor& a){return a.kind==ActorKind::Traffic && !a.raceRival;};
         if (g.racing()) {
-            require(std::none_of(g.mayhem.actors.begin(),g.mayhem.actors.end(),traffic),"No civilian cars at a timed grid");
+            require(std::none_of(g.mayhem.actors.begin(),g.mayhem.actors.end(),traffic),"No civilian cars at a closed race grid");
             g.requestLeave(); g.handleEventPanel(true,false);
             require(std::any_of(g.mayhem.actors.begin(),g.mayhem.actors.end(),traffic),"Public traffic returns after a closed course");
             for (const auto& a:g.mayhem.actors)
@@ -448,7 +482,50 @@ void verifyCourse(const std::vector<Gate>& gates, Surface surface) {
 }
 }
 
+static void verifyCircuitGuidance() {
+    using namespace fz;
+    Game game;
+    require(!game.circuitGuidance(),"Free drive has no circuit guide");
+    for(const auto& site:raceSites()) {
+        if(site.mode!=Mode::Circuit) continue;
+        game.start(site.mode,site.routeIndex);
+        const auto initial=game.circuitGuidance();
+        require(initial && initial->count && initial->metres>20,"Circuit grid has no route to first gate");
+        for(size_t i=0;i<game.gates().size();++i) {
+            const Gate gate=game.gates()[i];
+            game.checkpoint=int(i);
+            game.car.yaw=gate.yaw;
+            const float dx=std::sin(gate.yaw),dz=std::cos(gate.yaw);
+            game.car.x=gate.x-2.f*dx; game.car.z=gate.z-2.f*dz;
+            auto before=game.circuitGuidance();
+            require(before && before->metres<3.f && std::abs(before->bearing)<.12f,
+                    "Guide must lead through the current gate on its approach");
+            game.car.x=gate.x+4.f*dx; game.car.z=gate.z+4.f*dz;
+            auto missed=game.circuitGuidance();
+            require(missed && std::abs(missed->bearing)>1.5f,"Missed gate must guide back to its approach");
+        }
+        game.finished=true;
+        require(!game.circuitGuidance(),"Finished circuit still has guidance");
+    }
+    game.start(Mode::Circuit,0);
+    game.checkpoint=1;
+    game.car.x=-80; game.car.z=-56; game.car.yaw=iron::pi;
+    auto corner=game.circuitGuidance();
+    require(corner && std::abs(corner->bearing)<.05f && corner->metres>72.f && corner->count>=3,
+            "Foundry guidance must follow the road round the corner");
+    require(std::abs(corner->arrows[0].x+80.f)<.01f && std::abs(corner->arrows[2].z+75.f)<.01f,
+            "Foundry chevrons must appear on both sides of the turn");
+    game.car.yaw=0;
+    require(std::abs(game.circuitGuidance()->bearing)>3.f,"Cockpit cue must show a turn-around");
+    game.requestLeave();
+    require(!game.circuitGuidance(),"Hide circuit navigation on event prompts");
+    game.start(Mode::Rally);
+    require(!game.circuitGuidance(),"Circuit guide enabled in rally");
+}
+
 int main() {
+    verifyCircuitGuidance();
+    verifyTakedownRaces();
     verifyRegionalDrive();
     verifyRegionalGameplay();
     verifyStraightChallenges();

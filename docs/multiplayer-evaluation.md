@@ -1,18 +1,33 @@
 # Multiplayer for the Welsh rally region
 
-**Multiplayer uses an operator-run internet service.** Desktop, PC OpenXR and Quest clients join the same dedicated four-driver room through XR64’s ENet transport. The first prototype relays cars in free roam. The server owns membership and assigns driver IDs. Each client owns its vehicle physics and renders the other drivers as non-contact cars. Operator setup and client launch examples are in the [online free-roam instructions](../README.md#online-free-roam-prototype).
+Desktop, PC OpenXR and Quest clients join the same eight-driver dedicated server through XR64’s ENet transport. Free drive and the four Cardiff courses run in separate groups. The server owns membership, countdowns, accepted takedown awards and finishing order. Clients run vehicle dynamics and send their poses. [Operator and player instructions](../README.md#online-free-drive-and-cardiff-races)
 
 ## Implemented protocol
 
-The server negotiates a protocol version and a fingerprint of the region and vehicle catalogue, then assigns a room epoch and driver ID. Membership, leave and visibility changes use reliable messages. Clients send quantized position, orientation and car appearance on ENet channel 2 up to 20 times per second. The server validates these reports and broadcasts the latest visible cars on channel 1 at up to 20 Hz. Clients interpolate small movements and snap to distant positions after a fast travel. A stale pose expires after 750 ms.
+The server negotiates protocol 4 and a fingerprint of the region and vehicle catalogue, then assigns a room epoch and driver ID. Membership, public driver identities, appearance changes, leave and visibility use reliable messages. Clients send six quantized position and orientation values on channel 2. A moving car can publish at 20 Hz. A parked car refreshes periodically. The server sends nearby changed poses on a fixed 20 Hz clock and distant baselines at 4 Hz beyond 270 horizontal metres. Each receiver gets remote cars only. Hidden drivers stay in the room and receive membership and keepalives. Clients interpolate small movements, and stale poses expire after 750 ms.
 
-Opening the workshop, pausing or entering a solo event hides the car while keeping its room slot. Losing the service clears remote cars and starts a reconnection attempt. A full room or incompatible build reports the reason in the menu. The dedicated service has one room and accepts compatible clients up to its four-driver limit. Admission currently has no account or invitation check. [Session implementation](../src/online_session.cpp) · [Client integration](../src/online_drive.cpp) · [Protocol tests](../tests/online.cpp)
+Opening the workshop, pausing or entering a solo event hides the car while keeping its room slot. Losing the service clears remote cars and starts a reconnection attempt. A full room or incompatible build reports the reason in the menu. The dedicated service has one room and accepts compatible clients up to its eight-driver limit. Admission currently has no account or invitation check. [Session implementation](../src/online_session.cpp) · [Client integration](../src/online_drive.cpp) · [Protocol tests](../tests/online.cpp)
 
-### Prototype verification
+### Cardiff race verification
+
+All four courses completed an eight-driver heat on the Linux dedicated server. Seven Linux clients and one native ARM64 client on a Quest Pro joined through the course browser. Each client saw seven other cars and eight classified finishers on every course. The test placed cars at successive gate approaches and drove them across using the normal game physics. The Quest client ran headless over LAN Wi-Fi.
+
+A separate two-driver test checks grid spacing, countdown, scoring an AI rival while drifting, a human-to-human wreck, recovery penalties, shared standings and the return to free drive. The repeatable server smoke also exercises four simultaneous two-driver heats.
+
+```sh
+./build-server/forza_test_online --cardiff 127.0.0.1:29597
+ctest --test-dir build -R '^forza_online_drive$' --output-on-failure
+```
+
+### Earlier free-drive measurements (protocol 3)
+
+Protocol 3 was exercised over direct internet UDP on the Mecha Hack XR host. Eight synthetic drivers sent moving poses for 12 seconds per layout after joining. All 56 directed driver pairs received fresh positions. Aggregate traffic received by the eight clients was 30.84 kB/s (track), 19.49 kB/s (mixed), 6.46 kB/s (spread). Track used North Forest Circuit, mixed split the drivers four per circuit, and spread placed each driver beyond the 270 m visibility radius of every other driver. These are ENet bytes excluding IP/UDP headers. The spread test delivered 4.00 fresh poses per second per pair. In separate six-second production-client checks, a lone parked driver exchanged six keepalives in each direction and a workshop client received zero car snapshots.
 
 Two Linux game clients joined the dedicated process through separate UDP forwarders that delayed traffic by 22–38 ms each way and dropped every 50th datagram. Both clients received the other driver's pose. The parked observer rendered the moving car on the road. A simulated OpenXR client also joined through its menu, drove, paused and left while a second client observed the membership and visibility changes. Testing on separate internet connections and on a physical Quest is pending. [Desktop capture](online-free-roam.jpg)
 
-The headless test covers capacity, content mismatch, pose ordering and expiry, leave, and reconnection after a server restart. The client build adds a test for gameplay visibility when switching between driving, tuning and solo races.
+Eight headless Linux clients joined the staged dedicated binary over loopback. Each received the other seven distinct cars. A ninth client received “Session full” and successfully joined after a driver left.
+
+The headless test covers capacity, protocol and content mismatch, pose ordering and expiry, leave, and reconnection after a server restart. The client build adds a test for gameplay visibility when switching between driving, tuning and solo races.
 
 ```sh
 cmake --build build-server --target forza_test_online
@@ -50,7 +65,7 @@ The ENet host allocates 128 peer slots. A playable room capacity needs its own l
 - **Driver inputs.** As an initial budget, collect controls at the local 120 Hz tick, send sequence-numbered batches at 30 Hz and snapshot relevant actors at 20 Hz. Include recent samples and counters for shifts or recovery, so one lost packet cannot erase an edge-triggered command. The authority binds each input to its admitted peer and validates control ranges, ordering, cooldowns and elapsed ticks. Predict only the local car and reconcile against the last processed input. Interpolate other cars between snapshots, starting with about 100 ms of history and measuring the added delay at close contact.
 - **NPCs and crashes.** The current population includes 197 traffic patrols, and local activation uses a 224 m square half-extent around one car. Simulate the union of occupied areas, deduplicate actors by stable IDs and send each guest only relevant actors plus distant convoy markers. Give spawned actors a generation and send retirement so reused IDs cannot revive a previous wreck. Physical traffic, impacts, deaths, event score, damage, water recovery and gate progress belong to the authority. Send confirmed event IDs and seed cosmetic debris locally. Timed-race entrants can use the existing traffic-free course policy in their instance. [Traffic fleet](model-references.md#civilian-traffic) · [Actor activation and collisions](../src/mayhem.cpp)
 - **Loss and return.** Stop extrapolating stale input after a short bounded interval, neutralize controls and ghost the absent car before removing it to prevent blocking a grid. Reserve the driver’s slot briefly. Rejoining requires a fresh authenticated session binding, the matching race epoch and a complete baseline. After the grace period mark an entrant DNF. Guest departures leave remaining cars running. Transfer the convoy leader role explicitly. A driver leaving has no effect on server ownership. A server restart should invalidate the old race epoch and preserve already committed results.
-- **VR.** Keep UDP service and CBOR decode off the headset render deadline, with a bounded queue read by the simulation. Maintain head tracking during reconciliation and move the vehicle pose without snapping the physical head. A headset losing focus stops sending drive commands and continues through the same disconnect policy. Validate packet encoding, simulation tick time and memory on a real Quest when traffic and four drivers converge.
+- **VR.** Keep UDP service and CBOR decode off the headset render deadline, with a bounded queue read by the simulation. Maintain head tracking during reconciliation and move the vehicle pose without snapping the physical head. A headset losing focus stops sending drive commands and continues through the same disconnect policy. Validate packet encoding, simulation tick time and memory on a real Quest when traffic and eight drivers converge.
 
 ## Earlier synthetic transport measurements
 

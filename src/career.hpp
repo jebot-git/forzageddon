@@ -7,11 +7,11 @@
 
 namespace fz {
 
-enum class CareerEvent { Circuit, Rally, Junction };
+enum class CareerEvent { Circuit, Rally, Junction, Urban, Drift };
 
 class Career {
 public:
-    std::int64_t points{}, takedowns{}, circuits{}, rallies{}, junctions{};
+    std::int64_t points{}, takedowns{}, circuits{}, rallies{}, junctions{}, urbanRaces{}, driftRaces{};
     int bestChain{}, bestJumpCm{};
 
     // Supply cumulative counters for the current attempt, including free drive.

@@ -46,6 +46,8 @@ const char* pinLabel(PinKind kind) {
     case PinKind::Drag: return "DRAG";
     case PinKind::TimeAttack: return "TIME ATTACK";
     case PinKind::Stunt: return "STUNT";
+    case PinKind::Urban: return "URBAN TAKEDOWN";
+    case PinKind::Drift: return "DRIFT TAKEDOWN";
     case PinKind::Garage: return "SERVICE GARAGE";
     }
     return "";
@@ -56,6 +58,8 @@ const std::vector<MapPin>& mapPins() {
         for (const auto& site:raceSites()) {
             PinKind kind;
             switch (site.mode) {
+            case Mode::Urban: kind=PinKind::Urban; break;
+            case Mode::Drift: kind=PinKind::Drift; break;
             case Mode::Circuit: kind=PinKind::Circuit; break;
             case Mode::Rally: kind=PinKind::Rally; break;
             case Mode::Junction: kind=PinKind::Junction; break;

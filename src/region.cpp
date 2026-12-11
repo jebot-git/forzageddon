@@ -423,7 +423,16 @@ struct Hydrology {
     }
 };
 const Hydrology& hydro(){static const Hydrology h;return h;}
+// The inner floodplain has a common road and building grade. Sample that
+// continuous sheet directly to avoid thousands of redundant 4 m terrain faces.
+constexpr WorldBox cityBed{8704,-768,10624,1248};
+bool cityBlock(float x,float z){
+    if(x<cityLeft || z<cityBottom || x>=cityLeft+32*cityCols || z>=cityBottom+32*cityRows)return false;
+    const int bit=(int(z-cityBottom)/32)*cityCols+int(x-cityLeft)/32;
+    return (cityBlocks[bit/8]>>(bit%8))&1;
+}
 float landOrWater(float x,float z){
+    if(cityBed.contains(x,z))return relief().height(x,z);
     float cover=0,y=grades().height(x,z,&cover);
     if(cover>=.9999f||std::max(std::abs(x),std::abs(z))<=oldEdge)return y;
     const float sea=seaCover(x,z);
@@ -434,16 +443,18 @@ float landOrWater(float x,float z){
     auto h=hydro().sample(x,z);
     return lerp(y,h.surface,h.bank*(1-cover));
 }
-bool detailed(float l,float b,float r,float t){return grades().affects(l,b,r,t)||hydro().affects(l,b,r,t)||coastalTransition(l,b,r,t);}
+bool detailed(float l,float b,float r,float t){
+    if(cityBed.contains(l,b) && cityBed.contains(r,t))return false;
+    return grades().affects(l,b,r,t)||hydro().affects(l,b,r,t)||coastalTransition(l,b,r,t);}
 
-enum class Layer { Paint,Asphalt,Rut,Gravel,Shoulder,Water,Shore,StandingWater };
+enum class Layer { Paint,Asphalt,Sidewalk,Rut,Gravel,Shoulder,Water,Shore,StandingWater };
 struct Patch {Polygon points;paving::Bounds bounds;Layer kind;RoadPoint axis,origin;float station;int channel;};
 struct Prop {float x,z,yaw;bool tent;};
 struct Tree {float x,z,height,radius;};
 struct BankFeature {float x,z,r,spin;bool reeds;};
 struct BridgeEdge {RoadPoint a,b;bool timber;};
 struct ShoreEdge {RoadPoint a,b;};
-struct Chunk {bool hasWater{};std::vector<ShoreEdge> shoreEdges;std::vector<BankFeature> bank;std::vector<BridgeEdge> bridgeEdges;std::vector<Tree> trees;std::vector<size_t> patches;std::vector<RegionBuilding> buildings;std::vector<WorldBox> colliders;std::vector<Prop> props;};
+struct Chunk {bool hasWater{};std::vector<ShoreEdge> shoreEdges;std::vector<BankFeature> bank;std::vector<BridgeEdge> bridgeEdges;std::vector<Tree> trees;std::vector<Gate> lamps;std::vector<size_t> patches;std::vector<RegionBuilding> buildings;std::vector<WorldBox> colliders;std::vector<Prop> props;};
 
 template<class F> void visitChunks(float xmin,float zmin,float xmax,float zmax,F f) {
     for(int z=chunkAt(zmin);z<=chunkAt(zmax);++z)for(int x=chunkAt(xmin);x<=chunkAt(xmax);++x)f(x,z);
@@ -528,20 +539,24 @@ struct Region {
             travelled+=length;
         }
     }
-    void addRoad(Road road) {
+    void addRoad(Road road,bool city=false) {
+        road.hasSidewalk=city;
         auto layer=road.surface==Surface::Asphalt?Layer::Asphalt:Layer::Gravel;
         // The narrow edge variation is a second area class. The visible mesh
         // partitions both into the DEM triangles, so junctions have one owner.
         auto line=roundedRoad(road.points);
         auto samples=gradeSamples(line);
 
-        run(samples,road.halfWidth+(layer==Layer::Asphalt?.30f:.50f),Layer::Shoulder,false);
+        if(city)run(line,road.halfWidth+2.6f,Layer::Sidewalk,false);
+        else run(samples,road.halfWidth+(layer==Layer::Asphalt?.30f:.50f),Layer::Shoulder,false);
         run(samples,road.halfWidth,layer,false);
         if(layer==Layer::Gravel)for(float side:{-.96f,.96f})run(samples,.35f,Layer::Rut,false,side);
         if(road.halfWidth>=3.55f&&layer==Layer::Asphalt)run(line,road.halfWidth,Layer::Paint,true);
         for(auto p:{road.points.front(),road.points.back()}) {
             if(p.x==oldEdge&&p.z==140.f)continue;
-            disc(p,road.halfWidth+(layer==Layer::Asphalt?.30f:.50f),Layer::Shoulder);disc(p,road.halfWidth,layer);
+            if(city)disc(p,road.halfWidth+2.6f,Layer::Sidewalk);
+            else disc(p,road.halfWidth+(layer==Layer::Asphalt?.30f:.50f),Layer::Shoulder);
+            disc(p,road.halfWidth,layer);
         }
         roads.push_back(std::move(road));
     }
@@ -556,8 +571,8 @@ struct Region {
     }
     Surface surface(float x,float z) const {
         const auto* p=topPatch(x,z);
-        if(!p) return Surface::Grass;
-        if(p->kind<=Layer::Asphalt) return Surface::Asphalt;
+        if(!p) return cityBlock(x,z)?Surface::Asphalt:Surface::Grass;
+        if(p->kind<=Layer::Sidewalk) return Surface::Asphalt;
         if(p->kind<=Layer::Shoulder || p->kind==Layer::Shore) return Surface::Gravel;
         return Surface::Grass;
     }
@@ -591,7 +606,7 @@ struct Region {
             for(auto& other:chunk(cx,cz).colliders) if(hit(other,b))ok=false;
             for(auto id:chunk(cx,cz).patches){
                 const auto& p=patches[id];
-                if(p.kind==Layer::Paint)continue;
+                if(p.kind==Layer::Paint || p.kind==Layer::Sidewalk)continue;
                 if(!paving::overlaps(p.bounds,{b.minX,b.maxX,b.minZ,b.maxZ}))continue;
                 Polygon rect=paving::rectangle(b.minX,b.minZ,b.maxX,b.maxZ);
                 std::vector<Polygon> off;
@@ -654,11 +669,23 @@ struct Region {
         path.erase(path.begin(),path.begin()+next-1);
     }
     void events() {
-        for(auto r:mapEvents){
+        auto addEvent=[&](const RawEvent& r){
             RegionRoute out{r.name,r.kind,{},{},{},0};
             for(unsigned k=0;k<r.count;++k){
                 int edge=eventLinks[r.offset+k];auto& ps=roads[size_t(std::abs(edge)-1)].points;
                 for(size_t j=out.path.empty()?0:1;j<ps.size();++j)out.path.push_back(ps[edge<0?ps.size()-1-j:j]);
+            }
+            if(r.kind==RegionEvent::Urban || r.kind==RegionEvent::Drift){
+                // Place each starting grid on its longest straight, with room for a pack.
+                size_t straight=0;
+                for(size_t j=1;j+1<out.path.size();++j)
+                    if(distance(out.path[j],out.path[j+1])>distance(out.path[straight],out.path[straight+1]))straight=j;
+                const auto a=out.path[straight],b=out.path[straight+1];
+                const RoadPoint grid{(a.x+b.x)*.5f,(a.z+b.z)*.5f};
+                out.path.pop_back();
+                std::rotate(out.path.begin(),out.path.begin()+straight+1,out.path.end());
+                out.path.insert(out.path.begin(),grid);
+                out.path.push_back(grid);
             }
             trimCourseStart(out.path,float(r.trimStart));
             if (r.trimFinish) {
@@ -681,11 +708,13 @@ struct Region {
             if(!out.gates.empty()&&std::hypot(b.x-out.gates.back().x,b.z-out.gates.back().z)<45)out.gates.pop_back();
             out.gates.push_back({b.x,b.z,heading(out.path[out.path.size()-2],b)});
             roadside(out.start,false);routes.push_back(std::move(out));
-        }
+        };
+        for(auto r:mapEvents)addEvent(r);
         const auto& ramp=stuntRamp();
         const float stage=ramp.z-57.f,finish=ramp.z+ramp.length+58.f;
         routes.push_back({"Foundry Ramp Trial",RegionEvent::Stunt,{ramp.x,stage,0},{{ramp.x,finish,0}},
             {{ramp.x,stage},{ramp.x,finish}},finish-stage});
+        for(auto r:cityEvents)addEvent(r);
         for (auto raw:mapScoreSites) {
             const auto& road=roads[raw.road];
             const auto a=road.points[raw.segment],b=road.points[raw.segment+1];
@@ -738,6 +767,7 @@ struct Region {
             for (int n=0;n<perSide*perSide;++n) {
                 float px=x+(n%perSide+random())*(256.f/perSide),pz=z+(n/perSide+random())*(256.f/perSide);
                 if (std::abs(px)<oldEdge+12 && std::abs(pz)<oldEdge+12) continue;
+                if(cityBlock(px,pz))continue;
                 const bool mapped=hasVenueCover(px,pz);
                 float coverage=woods(px,pz)?.90f:(mapped?0.f:.019f);
                 if(mapped && coverage==0.f) continue;
@@ -764,7 +794,7 @@ struct Region {
             for(unsigned j=0;j<raw.count;++j)r.points.push_back(decode(mapPoints[raw.offset+j]));
             if(std::binary_search(std::begin(bridgeWays),std::end(bridgeWays),raw.osmWay) ||
                std::binary_search(std::begin(mappedDeckRoads),std::end(mappedDeckRoads),roads.size()))bridge(r);
-            addRoad(std::move(r));
+            addRoad(std::move(r),roads.size()>=firstCityRoad && roads.size()<endCityRoad);
         }
         addRoad({{{252,140},{278,140},{302,149},decode(connectorEnd)},Surface::Asphalt,5.5f});
         for(auto w:mapStreams){
@@ -799,11 +829,28 @@ struct Region {
             auto p=decode(raw.point);float w=raw.width*.05f,d=raw.depth*.05f;
             WorldBox b{p.x-w,p.z-d,p.x+w,p.z+d};
             if(!clear(b))continue;
-            float y=grades().height(p.x,p.z);
-            for(float x:{b.minX,b.maxX})for(float z:{b.minZ,b.maxZ})y=std::min(y,grades().height(x,z));
-            const RegionBuilding house{b,y-.15f,raw.height*.1f};
+            const RegionBuilding house{b,buildingFoundation(b),raw.height*.1f,raw.style<0};
             chunks[{chunkAt(p.x),chunkAt(p.z)}].buildings.push_back(house);
             solid(villageRoof(house));
+        }
+        for(unsigned i=firstCityRoad;i<endCityRoad;++i){
+            const auto& road=roads[i];
+            float next=19.f,station=0.f;
+            for(size_t j=1;j<road.points.size();++j){
+                const auto a=road.points[j-1],b=road.points[j];
+                const float len=distance(a,b),yaw=heading(a,b);
+                for(;next<station+len;next+=44.f){
+                    const float t=(next-station)/len;
+                    const float x=lerp(a.x,b.x,t)+std::cos(yaw)*(road.halfWidth+1.6f);
+                    const float z=lerp(a.z,b.z,t)-std::sin(yaw)*(road.halfWidth+1.6f);
+                    WorldBox post{x-.12f,z-.12f,x+.12f,z+.12f,regionHeight(x,z)+6.f};
+                    if(clear(post)){
+                        chunks[{chunkAt(x),chunkAt(z)}].lamps.push_back({x,z,yaw});
+                        solid(post);
+                    }
+                }
+                station+=len;
+            }
         }
         for(auto p:mapPlaces){
             settlements.push_back({p.name,decode(p.point)});
@@ -846,6 +893,14 @@ const std::vector<Road>& regionRoads(){return region().roads;}
 const WorldBox& regionBounds(){return boundaries;}
 const std::vector<RegionBuilding>& regionBuildings(int cx,int cz){return region().chunk(cx,cz).buildings;}
 const std::vector<WorldBox>& regionColliders(int cx,int cz){return region().chunk(cx,cz).colliders;}
+bool regionSidewalk(float x,float z){
+    const auto* patch=region().topPatch(x,z);
+    return patch && patch->kind==Layer::Sidewalk;
+}
+bool regionPedestrianVerge(float x,float z){
+    const auto* patch=region().topPatch(x,z);
+    return !patch || (patch->kind!=Layer::Asphalt && patch->kind!=Layer::Paint);
+}
 Surface regionSurface(float x,float z){return region().surface(x,z);}
 float regionLandscapeHeight(float x,float z){return landOrWater(x,z);}
 RegionWater regionWater(float x,float z){
@@ -869,6 +924,7 @@ namespace {
 struct Finish {Material tile; Vec3 tint; float span;};
 Finish finish(Layer layer){
     switch(layer){
+    case Layer::Sidewalk: return {Material::Paving,rgb(0xdacdb8),2.65f};
     case Layer::Paint: return {Material::Concrete,rgb(0xf0f0dc),.9f};
     case Layer::Asphalt: return {Material::Asphalt,rgb(0xf7f5ef),1.25f};
     case Layer::Rut: return {Material::Gravel,rgb(0xc5c3b3),1.1f};
@@ -953,7 +1009,9 @@ void drawCell(WorldMesh& mesh,const std::vector<const Patch*>& candidates,Cell c
             rest.swap(outside);
             if(rest.empty())break;
         }
-        for(const auto& p:rest)groundPolygon(mesh,plane,p,{Material::Moor,rgb(0x929968),5.5f},true);
+        const bool block=cityBlock((c.l+c.r)*.5f,(c.b+c.t)*.5f);
+        const Finish base=block?Finish{Material::Paving,rgb(0xb9ac9c),5.5f}:Finish{Material::Moor,rgb(0x929968),5.5f};
+        for(const auto& p:rest)groundPolygon(mesh,plane,p,base,!block);
     }
 }
 template<class F> void subdivide(Cell c,int step,F fn){
@@ -1052,22 +1110,73 @@ void treeMesh(WorldMesh& m,const Tree& tree){
     appendTree(m,{x,regionHeight(x,z)-.23f,z},tree.height,tree.radius,spin,seed,broadleaf);
 }
 }
-float regionHeight(float x,float z){
-    if(std::abs(x)<=oldEdge&&std::abs(z)<=oldEdge)return groundHeight(x,z);
-    if(x<demLeft||z<demBottom||x>=demRight||z>=demTop)return relief().height(x,z);
+namespace {
+const PlanePair& terrainPlane(float x,float z) {
     struct Cached {bool valid{};PlanePair plane{Cell{0,0,1,1}};};
     static thread_local std::array<Cached,32> cache;
     auto& hit=cache[(unsigned(int(std::floor(x*.25f)))*17u+unsigned(int(std::floor(z*.25f))))%cache.size()];
     auto inside=[&](Cell c){return x>=c.l&&x<c.r&&z>=c.b&&z<c.t;};
-    if(hit.valid&&inside(hit.plane.box))return hit.plane.height(x,z);
+    if(hit.valid&&inside(hit.plane.box))return hit.plane;
     auto& r=relief();size_t i=Relief::cell(r.xs,x),j=Relief::cell(r.zs,z);
     Cell c{r.xs[i],r.zs[j],r.xs[i+1],r.zs[j+1]};
     if(detailed(c.l,c.b,c.r,c.t)){
         c=cellAt(c,x,z,8);
         if(detailed(c.l,c.b,c.r,c.t))c=cellAt(c,x,z,4);
     }
-    hit.valid=true;hit.plane=PlanePair(c);return hit.plane.height(x,z);
+    hit.valid=true;hit.plane=PlanePair(c);return hit.plane;
 }
+}
+
+float regionHeight(float x,float z){
+    if(std::abs(x)<=oldEdge&&std::abs(z)<=oldEdge)return groundHeight(x,z);
+    if(x<demLeft||z<demBottom||x>=demRight||z>=demTop)return relief().height(x,z);
+    return terrainPlane(x,z).height(x,z);
+}
+
+float buildingFoundation(const WorldBox& footprint) {
+    // On each triangle the height along a wall is linear. Check both ends
+    // and the diagonal crossing in every terrain cell the wall passes.
+    float lowest=std::numeric_limits<float>::max();
+    auto wall=[&](bool alongX,float fixed,float start,float end) {
+        // All near-terrain cell edges, including the 12 m foundry grid,
+        // lie on this lattice. Integer iteration handles negative coordinates
+        // and walls ending exactly on a cell edge without a precision nudge.
+        constexpr int step=4;
+        for(int i=int(std::floor(start/step));i<int(std::ceil(end/step));++i) {
+            const float t=std::max(start,float(i*step));
+            const float next=std::min(end,float((i+1)*step));
+            const float mid=(t+next)*.5f;
+            const float x=alongX?mid:fixed,z=alongX?fixed:mid;
+            Cell c;
+            const PlanePair* plane=nullptr;
+            if(std::max(std::abs(x),std::abs(z))<=oldEdge) {
+                const float l=std::floor(x/foundryTerrainGrid)*foundryTerrainGrid;
+                const float b=std::floor(z/foundryTerrainGrid)*foundryTerrainGrid;
+                c={l,b,l+foundryTerrainGrid,b+foundryTerrainGrid};
+            } else if(x>=demLeft && x<demRight && z>=demBottom && z<demTop) {
+                plane=&terrainPlane(x,z);
+                c=plane->box;
+            } else {
+                // Relief beyond the map clamps to its boundary and is linear
+                // along this axis-aligned interval.
+                for(float u:{t,next})
+                    lowest=std::min(lowest,regionHeight(alongX?u:fixed,alongX?fixed:u));
+                continue;
+            }
+            const float a=alongX?c.l:c.b,b=alongX?c.r:c.t;
+            const float lo=alongX?c.b:c.l,hi=alongX?c.t:c.r;
+            const float crossing=std::clamp(a+(fixed-lo)/(hi-lo)*(b-a),t,next);
+            for(float u:{t,crossing,next}) {
+                const float px=alongX?u:fixed,pz=alongX?fixed:u;
+                lowest=std::min(lowest,plane?plane->height(px,pz):groundHeight(px,pz));
+            }
+        }
+    };
+    for(float z:{footprint.minZ,footprint.maxZ})wall(true,z,footprint.minX,footprint.maxX);
+    for(float x:{footprint.minX,footprint.maxX})wall(false,x,footprint.minZ,footprint.maxZ);
+    return lowest-.03f;
+}
+
 std::vector<std::array<iron::Vec3,3>> regionTerrainFacets(int cx,int cz){
     std::vector<std::array<iron::Vec3,3>> faces;
     tileCells(cx,cz,[&](Cell box){
@@ -1091,6 +1200,22 @@ iron::WorldMesh regionGeometry(int cx,int cz,size_t& terrainVertices){
     for(const auto& f:c.bank)riverMargin(out,f);
     for(const auto& edge:c.bridgeEdges)bridgeParapet(out,edge);
     for(const auto& tree:c.trees)treeMesh(out,tree);
+    for(const auto lamp:c.lamps){
+        const float y=regionHeight(lamp.x,lamp.z);
+        const Vec3 base{lamp.x,y,lamp.z},head{lamp.x,y+6.f,lamp.z};
+        const Vec3 side{std::cos(lamp.yaw),0,-std::sin(lamp.yaw)};
+        const Vec3 forward{std::sin(lamp.yaw),0,std::cos(lamp.yaw)};
+        const auto steel=rgb(0x69757c);
+        const std::array<Vec3,4> sides{{side*.10f,forward*.10f,side*-.10f,forward*-.10f}};
+        for(size_t k=0;k<4;++k){
+            const auto a=sides[k],b=sides[(k+1)%4];
+            quad(out,base+a,base+b,head+b,head+a,Material::Steel,steel);
+        }
+        const Vec3 end=head-side*1.65f;
+        quad(out,head,end,end+Vec3{0,.14f,0},head+Vec3{0,.14f,0},Material::Steel,steel);
+        quad(out,end-forward*.24f,end+forward*.24f,end+forward*.24f+side*.8f,end-forward*.24f+side*.8f,
+             Material::Lamp,rgb(0xffe6bb));
+    }
     for(auto p:c.props){
         auto append=p.tent?appendServiceTent:appendRaceFlag;
         append(out,p.x,groundHeight(p.x,p.z),p.z,p.yaw);

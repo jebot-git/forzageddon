@@ -1,7 +1,7 @@
 #pragma once
 
 #include "math.hpp"
-#include "render.hpp"
+#include "cockpit.hpp"
 
 namespace fz {
 // The driver's seat is fixed in the car. OpenXR's local reference space is
@@ -10,6 +10,11 @@ class SeatedView {
 public:
     bool ready() const { return calibrated; }
     std::array<float,2> seatRightXZ() const { return {origin[0],origin[2]}; }
+
+    std::array<float,2> wheelHub(int model) const {
+        const auto& finish=cabinFinish(cabinForCar(model).trim);
+        return {origin[12]*origin[0]+origin[14]*origin[2],origin[13]+finish.wheelHubY()};
+    }
 
     void recenter(const XrPosef& head) {
         const auto m = avp::poseMatrix(head);

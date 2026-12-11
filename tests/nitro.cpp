@@ -103,6 +103,18 @@ void liveEvents() {
     }
     require(passed && boulevard.mayhem.score.takedowns>0,"Boulevard traffic yields a near miss and traffic takedown");
     require(refilled && lost,"Boulevard driving chains a full boost tank, then a wall hit ends it");
+    for (Mode mode:{Mode::Circuit,Mode::Rally}) {
+        Game closed;
+        closed.start(mode);
+        for (int i=0;i<60;++i) {
+            closed.step(flatOut,tick);
+            require(!closed.nitro.active && !closed.nitro.charge,"Circuit and rally lock boost and recharge");
+        }
+        closed.requestLeave();
+        closed.handleEventPanel(true,false);
+        closed.step(flatOut,tick);
+        require(closed.nitro.active,"Leaving a regulated event restores free-drive boost");
+    }
     Game stunt; stunt.start(Mode::Stunt);
     bool airtime=false;
     for(int i=0;i<1200 && stunt.jumpDistance<2.f;++i) {

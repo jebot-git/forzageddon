@@ -5,7 +5,7 @@
 
 namespace fz {
 inline constexpr int regionChunkSize=256;
-enum class RegionEvent { Circuit, Rally, Drag, TimeAttack, Stunt };
+enum class RegionEvent { Circuit, Rally, Drag, TimeAttack, Stunt, Urban, Drift };
 struct RegionRoute {
     std::string name;
     RegionEvent kind;
@@ -17,7 +17,7 @@ struct RegionRoute {
 struct RegionScoreSite {std::string name; Gate start;};
 struct RegionGarage {std::string name; Gate spawn;};
 struct RegionSettlement {std::string name; RoadPoint center;};
-struct RegionBuilding {WorldBox footprint; float baseY,wallHeight;};
+struct RegionBuilding {WorldBox footprint; float baseY,wallHeight;bool urban{};};
 const char* rallyVenueAt(RoadPoint p);
 size_t starterRallyRoute();
 const std::vector<RegionRoute>& regionRoutes();
@@ -28,6 +28,8 @@ const std::vector<Road>& regionRoads();
 const WorldBox& regionBounds();
 const std::vector<RegionBuilding>& regionBuildings(int cx,int cz);
 const std::vector<WorldBox>& regionColliders(int cx,int cz);
+bool regionPedestrianVerge(float x,float z);
+bool regionSidewalk(float x,float z);
 Surface regionSurface(float x,float z);
 struct RegionWater { float depth{}, surfaceY{}, flowX{}, flowZ{}; };
 // Dry ground and bridge decks return depth zero. Heights use world metres.

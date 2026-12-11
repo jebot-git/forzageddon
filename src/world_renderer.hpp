@@ -63,6 +63,7 @@ private:
         DrawRange world{};
         avp::Matrix pose{};
         std::array<int,4> appearance{-1,-1,-1,-1};
+        std::string registration;
         bool present{};
     };
     std::map<std::uint32_t,OnlineDraw> onlineDraws;
@@ -77,6 +78,7 @@ private:
         unsigned paint;
         RallySetup setup;
         VehicleTune tune;
+        std::string registration;
         bool operator==(const ShowroomBuild&) const = default;
     };
     void updateShowroom(Scene&,const Camera&,const Game&,HudOptions);

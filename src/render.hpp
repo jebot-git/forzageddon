@@ -17,6 +17,7 @@ struct Camera {
     avp::Matrix projection() const;
     Camera localView() const { return {{},{1,0,0},{0,1,0},{0,0,1},aspect,slope}; }
 };
+Camera replayCamera(const Game&, float aspect);
 Camera chaseCamera(const Game&, float yaw, float aspect);
 Camera seatCamera(const Game&);
 struct HudOptions { bool help{}; bool showScores{}; bool vr{}; bool touch{}; const MainMenu* menu{}; bool virtualWheel{}; };
@@ -38,6 +39,8 @@ class Dashboard {
     static Face load(const std::filesystem::path&);
 public:
     explicit Dashboard(const std::filesystem::path&);
+    void appendWorldLabel(iron::WorldMesh&,iron::Vec3 baseline,iron::Vec3 right,iron::Vec3 up,
+                          std::string_view text,float height,float maxWidth,iron::Vec3 color) const;
     void appendEventSigns(iron::WorldMesh&,const Camera&,const Game&,bool touch) const;
     void append(iron::WorldMesh&,const Camera&,const Game&,HudOptions,const Camera* notificationView=nullptr) const;
     void appendInstruments(iron::WorldMesh&,const Camera&,const Game&) const;
@@ -67,13 +70,14 @@ class Scene {
         bool operator==(const BonnetKey&) const = default;
     };
     std::optional<BonnetKey> bonnetKey;
+    void appendPlate(iron::WorldMesh&,int model,std::string_view number,const avp::Matrix&,float lift,int rearDamage) const;
     void appendBonnet(const Game&);
 public:
     explicit Scene(const std::filesystem::path&);
     iron::WorldMesh environment() const { return staticWorld(); }
     const iron::WorldMesh& build(const Camera&, const Game&, HudOptions,const Camera* notificationView=nullptr);
     iron::WorldMesh showroomCar(const Game&) const;
-    iron::WorldMesh onlineCar(const OnlinePose&) const;
+    iron::WorldMesh onlineCar(const OnlineDriver&) const;
     void appendTraffic(iron::WorldMesh&,int variant,iron::Vec3 origin={},float yaw=0,float pitch=0,float roll=0,
                        const Damage& damage={}) const;
     const std::vector<TrafficInstance>& trafficInstances() const { return traffic; }

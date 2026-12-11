@@ -49,6 +49,21 @@ Pigment texel(Material material,int x,int y,float wet,float snow) {
         const int reflection=(x+(28-y)/2)%24;
         return {blend({.24f,.36f,.42f},{.65f,.75f,.73f},.12f+.47f*y/27.f+(reflection<5?.23f:0))};
     }
+    case Material::Paving: {
+        const int row=y/14;
+        const int col=(x+7*(row%2))%14;
+        const float tone=(col==0 || y%14==0)?.78f:.90f+.07f*grain(col/7,row,4);
+        return {white*(tone+.055f*fleck)};
+    }
+    case Material::CityFacade: {
+        // A whole bay per tile keeps upper storeys and their sills on one surface.
+        if(y==0 || y==1 || (y==6 && x>=5 && x<=22))return {white*.76f};
+        if(x>=7 && x<=20 && y>=7 && y<=22){
+            if(x==7 || x==20 || y==7 || y==22 || y==17 || x==14)return {{.35f,.38f,.37f}};
+            return {blend({.24f,.32f,.35f},{.58f,.70f,.75f},(y-7)/15.f)};
+        }
+        return {white*(.92f+.07f*fleck)};
+    }
     case Material::Shutter:
         if(x<2||x>25||y==0) return {{.26f,.30f,.30f}};
         return {white*((y%3==0?.58f:y%3==1?.84f:.76f)+.05f*fleck)};

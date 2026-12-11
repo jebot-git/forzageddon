@@ -92,7 +92,7 @@ void beam(WorldMesh& m,Vec3 a,Vec3 b,float r,Vec3 color) {
 }
 
 // Grid triangles and the physics sampler share their diagonal and corner heights.
-constexpr float grid=12.f;
+constexpr float grid=foundryTerrainGrid;
 float elevation(float x,float z) {
     float quarry=clamp01((x-92)/68);
     float moor=clamp01((std::max(std::abs(x),std::abs(z))-140)/70);
@@ -399,11 +399,13 @@ void workshop(WorldMesh& m,Building b) {
     const auto wallMat=masonry?Material::Brick:Material::Siding;
     const float repeat=1.f/(masonry?2.45f:2.9f);
     const float left=x-w*.5f,right=x+w*.5f,front=z-d*.5f,back=z+d*.5f;
+    const float foundation=buildingFoundation({left,front,right,back});
     const float top=workshopRoofBase(b);
     const auto bandMaterial=masonry?Material::Concrete:Material::Steel;
     const Vec3 band=masonry?rgb(0xc3aa94):rgb(0x758986);
     auto facade=[&](Vec3 start,Vec3 end,float length,std::vector<FacadePanel> panels) {
-        panels.push_back({0,length,y,y+.47f,Material::Concrete,rgb(0xb2aba1),1.f/3.4f});
+        start.y=end.y=foundation;
+        panels.push_back({0,length,foundation,y+.47f,Material::Concrete,rgb(0xb2aba1),1.f/3.4f});
         panels.push_back({0,length,top-.58f,top-.11f,bandMaterial,band,1.f/2.2f});
         appendFacade(m,start,end,top,wallMat,c,repeat,repeat,panels);
     };

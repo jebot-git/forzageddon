@@ -27,7 +27,7 @@ private:
 };
 }
 
-QuestWheel::QuestWheel(ANativeActivity* activity) : activity(activity) {
+QuestWheel::QuestWheel(ANativeActivity* activity) : activity(activity), raw(activity) {
     mapping.steer = mapping.throttle = mapping.brake = -2; // Discover semantic axes from InputDevice.
     mapping.handbrake = AKEYCODE_BUTTON_A;
     mapping.boost = AKEYCODE_BUTTON_B;
@@ -100,6 +100,7 @@ bool QuestWheel::inspect(int id, bool configure) {
 }
 
 void QuestWheel::pause() {
+    raw.pause();
     held={};
     navigation={};
     armed=haveMotion=false;
@@ -111,6 +112,15 @@ void QuestWheel::clear() {
 }
 
 void QuestWheel::poll() {
+    const bool previouslyRaw = raw.active();
+    raw.poll();
+    if (raw.active() != previouslyRaw) {
+        device=-1;
+        held={};
+        navigation={};
+        armed=haveMotion=false;
+    }
+    if (raw.active()) return;
     if (device < 0) return;
     const auto now = std::chrono::steady_clock::now();
     if (now < nextPoll) return;
@@ -119,6 +129,7 @@ void QuestWheel::poll() {
 }
 
 bool QuestWheel::event(const AInputEvent* event) {
+    if (raw.active()) return false;
     const int id = AInputEvent_getDeviceId(event);
     if (id < 0 || (device >= 0 && id != device)) return false;
     const int source = AInputEvent_getSource(event);
@@ -143,6 +154,9 @@ bool QuestWheel::event(const AInputEvent* event) {
             if (throttle.id >= 0) held.throttle = mapping.pedal(axis(throttle), mapping.throttleInvert, mapping.throttleHalf);
             if (brake.id >= 0) held.brake = mapping.pedal(axis(brake), mapping.brakeInvert, mapping.brakeHalf);
         }
+        const float hat=AMotionEvent_getAxisValue(event,AMOTION_EVENT_AXIS_HAT_Y,0);
+        navigation.sample(7,hat<-.5f,armed);
+        navigation.sample(8,hat>.5f,armed);
         haveMotion = true;
     } else {
         const int code = AKeyEvent_getKeyCode(event);
@@ -152,6 +166,10 @@ bool QuestWheel::event(const AInputEvent* event) {
             if (code != mapping.commandButtons[i]) continue;
             recognized = true;
             navigation.sample(i, down, armed && AKeyEvent_getRepeatCount(event) == 0);
+        }
+        if(code==AKEYCODE_DPAD_UP || code==AKEYCODE_DPAD_DOWN){
+            navigation.sample(code==AKEYCODE_DPAD_UP?7:8,down,armed && !AKeyEvent_getRepeatCount(event));
+            recognized=true;
         }
         if (!recognized) return false;
         if (code == mapping.handbrake) held.handbrake = down;

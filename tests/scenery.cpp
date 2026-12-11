@@ -139,6 +139,45 @@ bool verifyFacade(const iron::WorldMesh& mesh,bool xPlane,float plane,float left
     return true;
 }
 
+bool verifyFoundations(const iron::WorldMesh& foundry) {
+    using namespace fz;
+    int total=0,floating=0;
+    float worst=0;
+    auto inspect=[&](const WorldBox& b,float base) {
+        float gap=0.f;
+        for(int i=0;i<4;++i) {
+            const bool alongX=i<2;
+            const float lo=alongX?b.minX:b.minZ,hi=alongX?b.maxX:b.maxZ;
+            const float fixed=alongX?(i==0?b.minZ:b.maxZ):(i==2?b.minX:b.maxX);
+            const int steps=std::max(1,int(std::ceil((hi-lo)/.25f)));
+            for(int j=0;j<=steps;++j) {
+                const float t=lo+(hi-lo)*j/steps;
+                gap=std::max(gap,base-regionHeight(alongX?t:fixed,alongX?fixed:t));
+            }
+        }
+        ++total;
+        if(gap>.001f) ++floating;
+        worst=std::max(worst,gap);
+    };
+    const auto bounds=regionBounds();
+    for(int z=int(bounds.minZ)/regionChunkSize;z<int(bounds.maxZ)/regionChunkSize;++z)
+        for(int x=int(bounds.minX)/regionChunkSize;x<int(bounds.maxX)/regionChunkSize;++x)
+            for(const auto& house:regionBuildings(x,z))inspect(house.footprint,house.baseY);
+    for(const auto& box:colliders()) {
+        if(!std::isfinite(box.topY)) continue;
+        float base=std::numeric_limits<float>::max();
+        for(const auto& v:foundry) {
+            const auto p=v.position;
+            if(v.oneSided==float(Material::Concrete) && box.contains(p.x,p.z) &&
+               (p.x==box.minX || p.x==box.maxX || p.z==box.minZ || p.z==box.maxZ))
+                base=std::min(base,p.y);
+        }
+        inspect(box,base);
+    }
+    std::cout<<floating<<" of "<<total<<" building foundations above grade, maximum gap "<<worst<<" m\n";
+    return total>1000 && floating==0;
+}
+
 }
 
 int main() {
@@ -146,7 +185,7 @@ int main() {
     const auto world=staticWorld();
     iron::WorldMesh groundMesh;
     paving::appendGround(groundMesh);
-    if(!verifyGround(groundMesh)) return 1;
+    if(!verifyGround(groundMesh) || !verifyFoundations(world)) return 1;
     const float workshopBase=groundHeight(-21,-38)-.03f;
     if(!verifyFacade(world,true,-12,-52.5f,-23.5f,workshopBase,workshopBase+6.f-.23f)) return 1;
     const WorldBox footprint{.minX=3040,.minZ=-5580,.maxX=3052,.maxZ=-5571};

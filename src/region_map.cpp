@@ -3,6 +3,8 @@
 namespace fz::cartography {
 Vec3 color(PinKind kind) {
     switch (kind) {
+    case PinKind::Urban: return {.98f,.54f,.22f};
+    case PinKind::Drift: return {.85f,.44f,.98f};
     case PinKind::Circuit: return circuit;
     case PinKind::Rally: return rally;
     case PinKind::Junction: return {.98f,.38f,.46f};

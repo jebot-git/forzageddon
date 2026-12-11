@@ -65,6 +65,10 @@ void persistence() {
     Career c;
     c.observe(1234,2,3,8.5f);
     c.finish(CareerEvent::Rally);
+    c.beginRun();
+    c.finish(CareerEvent::Urban);
+    c.beginRun();
+    c.finish(CareerEvent::Drift);
     std::ostringstream save;
     c.write(save);
     std::istringstream input(save.str()+"NEXT_SECTION");
@@ -72,7 +76,7 @@ void persistence() {
     std::string next;
     require(loaded.read(input) && (input>>next) && next=="NEXT_SECTION","Read one embedded career section");
     require(loaded.points==1234 && loaded.takedowns==2 && loaded.rallies==1 && loaded.bestChain==3 &&
-            loaded.bestJumpCm==850 && loaded.carUnlocked(4),"Persist counters, achievements and unlocks");
+            loaded.bestJumpCm==850 && loaded.urbanRaces==1 && loaded.driftRaces==1 && loaded.carUnlocked(4),"Persist counters, achievements and unlocks");
     std::istringstream loadAgain(save.str());
     require(c.read(loadAgain) && !c.finish(CareerEvent::Rally),"Reload does not clear an active finish latch");
     for (const char* bad : {"CAREER1 9 2","CAREER2 9 2 0 0 1 4 1","CAREER1 -1 0 0 0 0 0 0",

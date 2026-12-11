@@ -1,6 +1,6 @@
 #pragma once
 
-#include "wheel_common.hpp"
+#include "quest_g29.hpp"
 #include <android/input.h>
 #include <android/native_activity.h>
 #include <array>
@@ -12,18 +12,20 @@ public:
     explicit QuestWheel(ANativeActivity* activity);
     bool event(const AInputEvent* event);
     void poll();
-    WheelCommands commands() { return navigation.take(); }
-    Controls controls() const { return armed ? held : Controls{}; }
+    WheelCommands commands() { return raw.active() ? raw.commands() : navigation.take(); }
+    Controls controls() const { return raw.active() ? raw.controls() : (armed ? held : Controls{}); }
+    void feedback(const Car& car,bool driving,bool impact) { raw.feedback(car,driving,impact); }
     void clear();
     void pause();
     bool virtualWheelEnabled() const { return mapping.virtualWheel; }
     bool setVirtualWheel(bool enabled) { return mapping.setVirtualWheel(enabled,configPath); }
-    bool hasPhysicalSteering() const { return device>=0 && steer.id>=0; }
+    bool hasPhysicalSteering() const { return raw.active() || (device>=0 && steer.id>=0); }
 
 private:
     struct Axis { int id{-1}; float lo{}, hi{}; };
     bool inspect(int device, bool configure);
     ANativeActivity* activity;
+    QuestG29 raw;
     WheelMapping mapping;
     std::filesystem::path configPath;
     WheelCommandEdges navigation;

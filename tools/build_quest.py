@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Build a signed arm64 NativeActivity debug APK from a Linux Android SDK."""
+"""Build a signed arm64 Quest NativeActivity APK with a Linux Android SDK."""
 import argparse
 import hashlib
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +33,7 @@ def installed(directory, required):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", action="store_true", help="Package a non-debuggable distribution APK")
     parser.add_argument("--out", type=Path, default=ROOT / "build-quest")
     parser.add_argument("--online-endpoint", default=os.environ.get("FZ_ONLINE_ENDPOINT", ""),
                         help="Package the operator's dedicated service hostname and optional UDP port")
@@ -63,13 +66,30 @@ def main():
         "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-32", "-DANDROID_STL=c++_static",
         f"-DOPENXR_AAR={loader}", f"-DFZ_ONLINE_ENDPOINT={args.online_endpoint}")
     run("cmake", "--build", native, "--parallel")
-    # NativeActivity lives in the OS. The APK contains a manifest, assets and ELF libraries.
+    # The activity subclass owns Android USB permissions and the host connection.
     run("cmake", "--install", native, "--prefix", build/"package", "--strip")
     resources = build/"resources.zip"
     run(bt/"aapt2","compile","--dir",ROOT/"android/res","-o",resources)
     unsigned = build/"unsigned.apk"
+    manifest = ROOT/"android/AndroidManifest.xml"
+    if args.release:
+        android = "http://schemas.android.com/apk/res/android"
+        ET.register_namespace("android", android)
+        tree = ET.parse(manifest)
+        tree.getroot().find("application").set(f"{{{android}}}debuggable", "false")
+        manifest = build/"distribution-manifest.xml"
+        tree.write(manifest, encoding="utf-8", xml_declaration=True)
     run(bt/"aapt2", "link", "-o", unsigned, "-I", platform/"android.jar", "--manifest",
-        ROOT/"android/AndroidManifest.xml", "-0", "mop", "-A", ROOT/"assets", resources)
+        manifest, "-0", "mop", "-A", ROOT/"assets", resources)
+    with tempfile.TemporaryDirectory(dir=build) as temp:
+        classes = Path(temp)/"classes"
+        classes.mkdir()
+        sources = sorted((ROOT/"android/java").rglob("*.java"))
+        run("javac", "--release", "8", "-classpath", platform/"android.jar", "-d", classes, *sources, env=env)
+        run(bt/"d8", "--release", "--min-api", "32", "--lib", platform/"android.jar",
+            "--output", temp, *sorted(classes.rglob("*.class")), env=env)
+        with zipfile.ZipFile(unsigned, "a") as apk:
+            apk.write(Path(temp)/"classes.dex", "classes.dex", zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(unsigned,"a") as apk:
         # Native XR64 opens real files. Cache the extracted models on the headset
         # and refresh them when a new build changes their contents.

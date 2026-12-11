@@ -4,6 +4,7 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 
 int main() {
     if (SDL_InitSubSystem(SDL_INIT_JOYSTICK) != 0) { std::cerr << SDL_GetError(); return 1; }
@@ -14,6 +15,28 @@ int main() {
     std::ofstream(configPath) << "device=Virtual\n";
     int failures = 0;
     auto check = [&](bool ok, const char* message) { if (!ok) { ++failures; std::cerr << message << '\n'; } };
+    {
+        fz::WheelFeedbackModel model;
+        fz::Car car;
+        car.wheels[0].aligningMoment=50.f;
+        car.wheels[1].aligningMoment=17.5f;
+        check(model.sample(car,100,false,.4f,false).torque==.2f,"Front tire moments determine steering force");
+        check(model.sample(car,100,false,.4f,true).torque==-.2f,"Force inversion preserves gain");
+        car.wheels[0].aligningMoment=-200.f;
+        check(model.sample(car,100,false,.3f,false).torque==-.3f,"Force is bounded by the configured gain");
+        car.wheels[0].aligningMoment=std::numeric_limits<float>::quiet_NaN();
+        check(model.sample(car,100,false,1.f,false).torque==0.f,"Invalid torque samples stay neutral");
+        car={};
+        const auto start=std::numeric_limits<std::uint32_t>::max()-4;
+        check(model.sample(car,start,true,.5f,false).lowRumble==.85f,"Impact starts rumble immediately");
+        check(model.sample(car,start+20u,false,.5f,false).torque>0.f,"Impact pulse survives clock wrap");
+        check(model.sample(car,start+180u,false,.5f,false).lowRumble==0.f,"Impact pulse expires at 180 ms");
+        model.sample(car,500,true,1.f,false);
+        model.reset();
+        const auto resumed=model.sample(car,525,false,1.f,false);
+        check(resumed.torque==0.f && resumed.lowRumble==0.f && resumed.highRumble==0.f,
+              "Disarming discards the impact pulse before resuming");
+    }
     {
         fz::VirtualWheel wheel;
         std::array<fz::TrackedGrip,2> grips{{{-.2f,1.f,-.4f,true,false},{.2f,1.f,-.4f,true,false}}};
@@ -26,11 +49,43 @@ int main() {
         check(read().value_or(0.f)>.6f,"Clockwise hand rotation steers right");
         for(auto& grip:grips) { grip.x+=.6f; grip.y+=.45f; grip.z+=.15f; }
         check(read().value_or(0.f)>.6f,"Moving both hands together leaves the steering angle intact");
+        const auto heldAngle=read();
         grips[0].tracked=false;
-        check(!read(),"Losing controller tracking drops gesture steering");
-        grips[0].tracked=true;
-        check(!read(),"Returning tracking with both grips held cannot reengage");
+        check(read()==heldAngle,"One tracked hand retains the wheel during occlusion");
+        grips[1].tracked=false;
+        check(read()==heldAngle,"Both occluded hands retain the wheel while squeezed");
+        grips[0].tracked=grips[1].tracked=true;
+        grips[0].x+=.14f;
+        check(read()==heldAngle,"Reacquiring a displaced pose preserves steering");
         grips[0].held=grips[1].held=false;
+        check(!read(),"Releasing the final grip gives steering back to the stick");
+
+        grips={{{-.2f,1.f,-.4f,true,true},{.2f,1.f,-.4f,false,false}}};
+        check(read().value_or(5.f)==0.f,"Left hand can acquire with no right pose");
+        grips[0].x=-.14f;
+        grips[0].y=1.14f;
+        const auto oneHandTurn=read();
+        check(oneHandTurn.value_or(0.f)>.6f,"Left hand alone turns clockwise");
+        grips[1]={0.f,1.2f,-.4f,true,true};
+        check(read()==oneHandTurn,"Joining at another point on the rim leaves the wheel steady");
+        grips[0].held=false;
+        check(read()==oneHandTurn,"Releasing the initial hand preserves the steering angle");
+        grips[0].x=.15f;
+        grips[0].y=1.05f;
+        grips[1].x=.14f;
+        grips[1].y=1.14f;
+        check(read().value_or(0.f)>.99f,"Right hand can keep turning as the left is repositioned");
+        grips[1].x=.2f;
+        grips[1].y=1.f;
+        check(read().value_or(0.f)>.99f,"Extra travel at lock keeps a bounded wheel angle");
+        grips[1].x=.14f;
+        grips[1].y=1.14f;
+        check(read().value_or(2.f)<.5f,"Turning away from lock immediately unwinds the wheel");
+        const auto beforeHandoff=read();
+        grips[0].held=true;
+        grips[1].held=false;
+        check(read()==beforeHandoff,"A same-frame handoff keeps the current steering");
+        grips[0].held=false;
         read();
         grips={{{1.f,1.f,-.2f,true,true},{1.f,1.f,.2f,true,true}}};
         check(wheel.steer(grips,0.f,1.f,true).value_or(5.f)==0.f,"A yawed seat still centers the wheel");
@@ -38,6 +93,14 @@ int main() {
         grips[1].y=1.18f;
         check(wheel.steer(grips,0.f,1.f,true).value_or(0.f)<-.5f,"Rotating counterclockwise in the yawed seat steers left");
         check(!read(false),"A menu or physical wheel disables gestures immediately");
+        grips={{{0.f,1.2f,-.5f,true,true},{}}};
+        const std::array<float,2> hub{0.f,1.f};
+        check(wheel.steer(grips,1,0,true,hub).value_or(5.f)==0.f,
+              "Held single grip acquires when returning from a menu");
+        grips[0].x=.1414f;
+        grips[0].y=1.1414f;
+        check(wheel.steer(grips,1,0,true,hub).value_or(0.f)>.6f,
+              "A one-handed grab at twelve o'clock turns about the visible wheel hub");
         check(wheel.shift(1.f,true)==0 && wheel.shift(0.f,true)==0 &&
               wheel.shift(1.f,true)==1 && wheel.shift(1.f,true)==0 &&
               wheel.shift(0.f,true)==0 && wheel.shift(-1.f,true)==-1,
@@ -55,7 +118,7 @@ int main() {
         stored.load(configPath);
         check(!stored.virtualWheel,"Saved Touch stick choice survives reload");
     }
-    auto attach = [] { return SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_WHEEL, 4, 9, 0); };
+    auto attach = [] { return SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_WHEEL, 4, 9, 1); };
     int index = attach();
     SDL_Joystick* rig = index < 0 ? nullptr : SDL_JoystickOpen(index);
     if (!rig) { std::cerr << SDL_GetError(); return 1; }
@@ -70,6 +133,15 @@ int main() {
         fz::Wheel wheel;
         set(1, 32767); set(2, 32767); wheel.sample(true);
         check(wheel.hasPhysicalSteering(),"An attached mapped steering axis can take priority");
+        SDL_JoystickSetVirtualHat(rig,0,SDL_HAT_UP);
+        wheel.sample(true);
+        check(wheel.commands().menuUp,"Wheel hat navigates menus");
+        wheel.sample(true);
+        check(!wheel.commands().menuUp,"Held wheel hat repeated");
+        SDL_JoystickSetVirtualHat(rig,0,SDL_HAT_DOWN);
+        wheel.sample(true);
+        check(wheel.commands().menuDown,"Wheel hat changes direction");
+        SDL_JoystickSetVirtualHat(rig,0,SDL_HAT_CENTERED);
         for (int i = 2; i <= 8; ++i) button(i, true);
         wheel.sample(true);
         auto commands = wheel.commands();

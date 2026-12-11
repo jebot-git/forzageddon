@@ -17,6 +17,7 @@ struct TrafficPath {
     struct Knot { RoadPoint position; float distance,yaw,speedLimit,sectionLimit; };
     std::vector<Knot> knots;
     float loopDistance{};
+    std::vector<float> arrivals;
 };
 
 namespace {
@@ -246,7 +247,7 @@ HeightRange actorHeightRange(const Actor& actor,V2 center,GroundSampler ground) 
 
 constexpr float trafficBrake=3.f,trafficAcceleration=2.f;
 
-std::shared_ptr<const TrafficPath> prepareTrafficPath(std::span<const RoadPoint> road,size_t loopStart,
+std::shared_ptr<TrafficPath> prepareTrafficPath(std::span<const RoadPoint> road,size_t loopStart,
                                                       float lane,float speed,float halfLength) {
     auto route=std::make_shared<TrafficPath>();
     const auto node=[&](size_t i) {return V2{road[i].x,road[i].z};};
@@ -360,6 +361,19 @@ void driveTraffic(Actor& a,float dt) {
     a.vx=std::sin(a.yaw)*speed; a.vz=std::cos(a.yaw)*speed;
 }
 
+void placeClockedRival(Actor& a,float seconds) {
+    const auto& path=*a.trafficPath;
+    const auto& times=path.arrivals;
+    const float t=std::fmod(seconds+a.raceOffsetTime,times.back());
+    const size_t j=std::upper_bound(times.begin(),times.end()-1,t)-times.begin();
+    const float fraction=(t-times[j-1])/(times[j]-times[j-1]);
+    const auto& from=path.knots[j-1];
+    const auto& to=path.knots[j];
+    a.patrolDistance=std::lerp(from.distance,to.distance,fraction);
+    driveTraffic(a,0.f);
+    const float speed=(to.distance-from.distance)/(times[j]-times[j-1]);
+    a.vx=std::sin(a.yaw)*speed;a.vz=std::cos(a.yaw)*speed;
+}
 void patrol(Actor& a, float dt) {
     if(a.trafficPath) {driveTraffic(a,dt);return;}
     if(a.speed<=0.f) return;
@@ -547,7 +561,7 @@ Actor& Mayhem::add(ActorKind kind, float x, float z, float endX, float endZ, flo
     return actors.emplace_back(std::move(actor));
 }
 
-Actor& Mayhem::addTraffic(std::span<const RoadPoint> road,size_t loopStart,float laneOffset,float speed,int variant) {
+Actor& Mayhem::addTraffic(std::span<const RoadPoint> road,size_t loopStart,float laneOffset,float speed,int variant,float gridDistance,bool raceRival) {
     const auto& spec=trafficSpec(variant);
     if(road.size()<3 || loopStart>=road.size()-1 || !(laneOffset>=0.f))
         throw std::invalid_argument("Invalid traffic route");
@@ -561,6 +575,18 @@ Actor& Mayhem::addTraffic(std::span<const RoadPoint> road,size_t loopStart,float
     a.trafficVariant=variant;a.mass=carSpec(trafficLook(variant).body).massKg;
     a.halfWidth=spec.width*.5f;a.halfLength=spec.length*.5f;a.height=spec.height;
     a.speed=cruise;
+    a.patrolDistance=std::clamp(gridDistance,0.f,path->knots.back().distance);
+    a.raceRival=raceRival;
+    if(raceRival){
+        path->arrivals.resize(path->knots.size());
+        for(size_t j=1;j<path->knots.size();++j){
+            const auto& from=path->knots[j-1];const auto& to=path->knots[j];
+            const float pace=std::max(.5f,std::min(from.sectionLimit,.5f*(from.speedLimit+to.speedLimit)));
+            path->arrivals[j]=path->arrivals[j-1]+(to.distance-from.distance)/pace;
+            if(from.distance<=a.patrolDistance && a.patrolDistance<=to.distance)
+                a.raceOffsetTime=path->arrivals[j-1]+(a.patrolDistance-from.distance)/pace;
+        }
+    }
     a.trafficPath=std::move(path);
     driveTraffic(a,0.f);
     a.previousX=a.x; a.previousZ=a.z;
@@ -780,6 +806,21 @@ void Mayhem::tireBlood(const Car& car,float oldX,float oldZ,float dt,GroundSampl
     }
 }
 
+bool Mayhem::raceContact(Car& car,float px,float pz,Car& peer,float dt){
+    auto local=body(car,px,pz,playerMass);
+    auto remote=body(peer,peer.x-peer.vx*dt,peer.z-peer.vz*dt,vehicleMass(peer.setup,peer.modelIndex));
+    auto motion=[](const Body& b,int model){
+        return MovingOutline{playerOutline(model),{b.old.x,b.old.z},{b.x,b.z},b.right.x,b.front.x};
+    };
+    const auto hit=sweepVehicles(motion(local,car.modelIndex),motion(remote,peer.modelIndex));
+    if(hit.fraction>1.f)return false;
+    const bool incoming=peer.vx*hit.nx+peer.vz*hit.nz>3.f;
+    const bool intact=car.damage.integrity>0.f;
+    Contact contact{hit.fraction,hit.nx,hit.nz,hit.penetration,true,hit.point};
+    const float speed=collide(local,remote,contact,dt);
+    if(speed>=5.f)crash(car.x,car.z,speed,"RACE CONTACT");
+    return incoming && intact && car.damage.integrity<=0.f;
+}
 void Mayhem::terrainCrash(Car& car,float closing,float nx,float nz) {
     if (car.damage.totalled || wallCooldown>0.f || closing<11.f) return;
     const bool cliff=std::hypot(nx,nz)>.8f;
@@ -985,7 +1026,21 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
     };
     for (Actor& a:actors) {
         a.previousX=a.x; a.previousZ=a.z;
-        if (!local(a)) continue;
+        if(raceClock>=0 && a.raceRival && a.active && !a.wrecked){
+            a.loose=false;
+            placeClockedRival(a,raceClock);
+            continue;
+        }
+        if (!local(a)) {
+            if (a.raceRival && !a.loose && a.active) patrol(a,dt);
+            else if(a.cityTraffic && !a.loose && a.active) {
+                // Keep city traffic flowing into neighbouring streets while
+                // distant. Evaluate the route at most twice a second there.
+                a.deferredPatrol+=dt;
+                if(a.deferredPatrol>=.5f){patrol(a,a.deferredPatrol);a.deferredPatrol=0;}
+            }
+            continue;
+        }
         if (!a.loose) {
             if(a.kind==ActorKind::Pedestrian) {
                 a.perceptionTime=std::max(0.f,a.perceptionTime-dt);
@@ -995,7 +1050,10 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
                 if(a.panicTime>0.f)flee(a,dt,walls);else patrol(a,dt);
                 const float stride=a.panicTime>0.f?2.45f:1.55f;
                 a.stridePhase=std::fmod(a.stridePhase+std::hypot(a.x-a.previousX,a.z-a.previousZ)/stride,1.f);
-            } else patrol(a,dt);
+            } else {
+                patrol(a,dt+a.deferredPatrol);
+                a.deferredPatrol=0;
+            }
             continue;
         }
         if (isRoadside(a.kind)) {

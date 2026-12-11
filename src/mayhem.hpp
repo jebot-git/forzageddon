@@ -35,6 +35,9 @@ struct Actor {
     int courseIndex{-1};
     float bend{}, bendYaw{}, poleHeight{}, baseWidth{};
     int trafficVariant{};
+    bool raceRival{},cityTraffic{};
+    float raceOffsetTime{};
+    float deferredPatrol{};
     std::shared_ptr<const TrafficPath> trafficPath;
 };
 
@@ -105,9 +108,11 @@ public:
 
     Actor& add(ActorKind kind, float x, float z, float endX, float endZ, float speed);
     // The final road point repeats loopStart. A prefix can lead into that loop.
-    Actor& addTraffic(std::span<const RoadPoint> road,size_t loopStart,float laneOffset,float speed,int variant=0);
+    float raceClock{-1.f};
+    Actor& addTraffic(std::span<const RoadPoint> road,size_t loopStart,float laneOffset,float speed,int variant=0,float gridDistance=0.f,bool raceRival=false);
     void step(Car& car, float previousX, float previousZ, float dt,
               GroundSampler ground=nullptr, std::span<const WorldBox> walls={});
+    bool raceContact(Car&,float previousX,float previousZ,Car& peer,float dt);
     bool wall(Car&,float previousX,float previousY,float previousZ,const WorldBox&);
     bool wall(Car& car, float previousX, float previousZ,
               float minX, float minZ, float maxX, float maxZ);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "wheel_common.hpp"
+#include "wheel_feedback.hpp"
 #include <SDL_gamecontroller.h>
 #include <SDL_haptic.h>
 #include <SDL_events.h>
@@ -61,7 +62,8 @@ private:
     Uint8 forceDirection{SDL_HAPTIC_STEERING_AXIS};
     std::array<SDL_Joystick*,3> peripherals{};
     bool padArmed{}, feedbackActive{};
-    Uint32 nextFeedback{}, impactUntil{};
+    Uint32 nextFeedback{};
+    WheelFeedbackModel feedbackModel;
     SDL_Joystick* stick{};
     std::mutex buttonMutex;
     SDL_JoystickID watching{-1};

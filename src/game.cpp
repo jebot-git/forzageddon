@@ -1,6 +1,8 @@
+#include <bit>
 #include "game.hpp"
 #include "region.hpp"
 #include "traffic.hpp"
+#include "vehicle_contact.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -76,8 +78,8 @@ class TrafficRoads {
         }
     }
 public:
-    explicit TrafficRoads(Surface surface) {
-        for(const auto& road:regionRoads()) if(road.surface==surface && (surface!=Surface::Gravel || road.halfWidth>=2.6f)) {
+    explicit TrafficRoads(Surface surface,bool cityOnly=false) {
+        for(const auto& road:regionRoads()) if((!cityOnly || road.hasSidewalk) && road.surface==surface && (surface!=Surface::Gravel || road.halfWidth>=2.6f)) {
             for(size_t i=1;i<road.points.size();++i) {
                 const auto a=road.points[i-1],b=road.points[i];
                 if(gap(a,b)<.15f) continue;
@@ -111,7 +113,8 @@ public:
         if(bestFrom>=0) follow(m,bestFrom,bestTo,origin,lane,speed,0);
     }
 };
-const TrafficRoads& trafficRoads(Surface surface=Surface::Asphalt) {
+const TrafficRoads& trafficRoads(Surface surface=Surface::Asphalt,bool cityOnly=false) {
+    if(cityOnly){static const TrafficRoads city(Surface::Asphalt,true);return city;}
     if(surface==Surface::Gravel){static const TrafficRoads gravel(Surface::Gravel);return gravel;}
     static const TrafficRoads asphalt(Surface::Asphalt);return asphalt;
 }
@@ -153,7 +156,8 @@ void populateVillages(Mayhem& seeded) {
             const RoadPoint center{(a.x+b.x)*.5f,(a.z+b.z)*.5f};
             if (std::any_of(occupied.begin(),occupied.end(),[&](RoadPoint p){return std::hypot(p.x-center.x,p.z-center.z)<10.f;}))
                 continue;
-            if (!clearVerge(a,b) || surfaceAt(center.x,center.z)==Surface::Asphalt ||
+            if (!clearVerge(a,b) || !regionPedestrianVerge(center.x,center.z) ||
+                !regionPedestrianVerge(a.x,a.z) || !regionPedestrianVerge(b.x,b.z) ||
                 regionWater(a.x,a.z).depth>0 || regionWater(center.x,center.z).depth>0 || regionWater(b.x,b.z).depth>0) continue;
             if (std::abs(groundHeight(a.x,a.z)-groundHeight(b.x,b.z))>.34f*std::hypot(b.x-a.x,b.z-a.z)) continue;
             const size_t n=occupied.size();
@@ -164,21 +168,69 @@ void populateVillages(Mayhem& seeded) {
     }
 }
 
+// Reserve sidewalk patrols block by block across Cardiff, including streets
+// away from the civic centre. Long edges can serve more than one block.
+void populateCityWalkers(Mayhem& seeded) {
+    constexpr float blockSize=98.f;
+    auto block=[](RoadPoint p){return std::pair{int(std::floor(p.x/blockSize)),int(std::floor(p.z/blockSize))};};
+    std::map<std::pair<int,int>,std::vector<RoadPoint>> occupied;
+    for(const auto& actor:seeded.actors)if(actor.kind==ActorKind::Pedestrian) {
+        const RoadPoint center{(actor.startX+actor.endX)*.5f,(actor.startZ+actor.endZ)*.5f};
+        occupied[block(center)].push_back(center);
+    }
+    for(const auto& road:regionRoads()) {
+        if(!road.hasSidewalk)continue;
+        for(size_t i=1;i<road.points.size();++i) {
+            const auto a=road.points[i-1],b=road.points[i];
+            const float length=std::hypot(b.x-a.x,b.z-a.z);
+            if(length<11.f)continue;
+            const float dx=(b.x-a.x)/length,dz=(b.z-a.z)/length;
+            const int sections=std::max(1,int(std::ceil(length/44.f)));
+            for(int j=0;j<sections;++j) {
+                const float along=length*(j+.5f)/sections;
+                const float reach=std::min(16.f,length/(2*sections)-2.5f);
+                for(int side:{-1,1}) {
+                    const float offset=side*(road.halfWidth+1.15f);
+                    const RoadPoint center{a.x+along*dx+offset*dz,a.z+along*dz-offset*dx};
+                    auto& nearby=occupied[block(center)];
+                    if(nearby.size()>=2 || std::any_of(nearby.begin(),nearby.end(),[&](RoadPoint p){
+                        return std::hypot(center.x-p.x,center.z-p.z)<15.f;
+                    }))continue;
+                    RoadPoint start{center.x-reach*dx,center.z-reach*dz},end{center.x+reach*dx,center.z+reach*dz};
+                    if(!clearVerge(start,end))continue;
+                    // Sample the entire walk. Sidewalks end where side streets
+                    // intersect and where rounded junctions take their place.
+                    const int steps=int(std::ceil(2*reach/1.5f));
+                    bool paved=true;
+                    for(int k=0;k<=steps && paved;++k) {
+                        const float t=float(k)/steps;
+                        paved=regionSidewalk(std::lerp(start.x,end.x,t),std::lerp(start.z,end.z,t));
+                    }
+                    if(!paved)continue;
+                    if(side>0)std::swap(start,end);
+                    seeded.add(ActorKind::Pedestrian,start.x,start.z,end.x,end.z,.92f+.09f*((i+j+nearby.size())%6));
+                    nearby.push_back(center);
+                }
+            }
+        }
+    }
+}
+
 // Seed sparse rural traffic on long straights, then let it continue through the
 // connected road network. Actor slots stay stable as traffic wakes near the driver.
 const std::vector<Actor>& regionalPopulation() {
     static const std::vector<Actor> population=[] {
-        std::map<std::tuple<Surface,int,int>,PatrolLine> lines;
+        std::map<std::tuple<Surface,bool,int,int>,PatrolLine> lines;
         for (const Road& road:regionRoads()) {
             const bool gravel=road.surface==Surface::Gravel;
             if (road.halfWidth<(gravel?2.6f:2.1f)) continue;
-            const float spacing=gravel?1400.f:512.f;
+            const float spacing=road.hasSidewalk?135.f:gravel?1400.f:512.f;
             for (size_t i=1;i<road.points.size();++i) {
                 auto p=road.points[i-1],q=road.points[i];
                 float dx=q.x-p.x,dz=q.z-p.z,len=std::hypot(dx,dz);
                 RoadPoint center{(p.x+q.x)*.5f,(p.z+q.z)*.5f};
-                if (len<26 || (std::abs(center.x)<worldLimit+30 && std::abs(center.z)<worldLimit+30)) continue;
-                auto& line=lines[{road.surface,int(std::floor(center.x/spacing)),int(std::floor(center.z/spacing))}];
+                if (len<(road.hasSidewalk?14.f:26.f) || (std::abs(center.x)<worldLimit+30 && std::abs(center.z)<worldLimit+30)) continue;
+                auto& line=lines[{road.surface,road.hasSidewalk,int(std::floor(center.x/spacing)),int(std::floor(center.z/spacing))}];
                 float usable=std::min(85.f,(len-9.f)*.5f);
                 if (usable>line.halfLength) line={center,{dx/len,dz/len},p,q,usable,road.halfWidth};
             }
@@ -190,9 +242,9 @@ const std::vector<Actor>& regionalPopulation() {
                 return RoadPoint{line.center.x+line.along.x*forward+line.along.z*right,
                                  line.center.z+line.along.z*forward-line.along.x*right};
             };
-            const auto [surface,cx,cz]=entry.first;
+            const auto [surface,city,cx,cz]=entry.first;
             const auto hash=std::uint32_t(cx)*2654435761u ^ std::uint32_t(cz)*2246822519u;
-            const bool town=std::any_of(regionSettlements().begin(),regionSettlements().end(),[&](const auto& t){
+            const bool town=city || std::any_of(regionSettlements().begin(),regionSettlements().end(),[&](const auto& t){
                 return std::hypot(t.center.x-line.center.x,t.center.z-line.center.z)<540.f;
             });
             constexpr std::array forest{9,10,12,22,23,2};
@@ -205,15 +257,16 @@ const std::vector<Actor>& regionalPopulation() {
                 for(const auto& site:raceSites())if(std::hypot(site.start.x-p.x,site.start.z-p.z)<15)return;
                 for(const auto& garage:regionGarages())if(std::hypot(garage.spawn.x-p.x,garage.spawn.z-p.z)<12)return;
                 if(!clearVerge(p,p))return;
-                const float cruise=gravel?5.3f:town?7.f:9.f;
+                const float cruise=gravel?5.3f:city?6.8f:town?7.f:9.f;
                 const float speed=cruise+std::min(4.f,line.halfLength*.062f)-(trafficLook(variant).body==8?1.2f:0.f);
-                trafficRoads(surface).seed(seeded,line,at(along,0),lane,speed,variant,reverse);
+                trafficRoads(surface,city).seed(seeded,line,at(along,0),lane,speed,variant,reverse);
+                seeded.actors.back().cityTraffic=city;
             };
             const int variant=gravel?forest[hash%forest.size()]:town?village[hash%village.size()]:int(hash%trafficVariants);
             addPatrol(false,variant);
-            if(!gravel && town && line.roadWidth>=3.3f && line.halfLength>=25.f && (hash&1u))
+            if(!gravel && town && line.roadWidth>=3.3f && line.halfLength>=(city?12.f:25.f) && (hash&1u))
                 addPatrol(true,village[(hash/19+3)%village.size()]);
-            if(gravel || !town)continue;
+            if(gravel || !town || city)continue;
             RoadPoint p,q;
             p=at(-7.f,line.roadWidth+.85f); q=at(7.f,line.roadWidth+.85f);
             // Skip verges inside mapped buildings, including footprints shared
@@ -221,6 +274,7 @@ const std::vector<Actor>& regionalPopulation() {
             if (clearVerge(p,q)) seeded.add(ActorKind::Pedestrian,p.x,p.z,q.x,q.z,1.25f);
         }
         populateVillages(seeded);
+        populateCityWalkers(seeded);
         return seeded.actors;
     }();
     return population;
@@ -315,6 +369,8 @@ const std::vector<RaceSite>& raceSites() {
             Mode mode=Mode::Circuit;
             switch (r.kind) {
             case RegionEvent::Circuit: break;
+            case RegionEvent::Urban: mode=Mode::Urban; break;
+            case RegionEvent::Drift: mode=Mode::Drift; break;
             case RegionEvent::Rally: mode=Mode::Rally; break;
             case RegionEvent::Drag: mode=Mode::Drag; break;
             case RegionEvent::TimeAttack: mode=Mode::TimeAttack; break;
@@ -337,8 +393,11 @@ const std::vector<RaceSite>& raceSites() {
         };
         constexpr size_t originalScoreCount=4;
         for (size_t i=0;i<originalScoreCount;++i) score(i);
-        for (size_t i=originalRegionalCount;i<routes.size();++i) if(i!=starterIndex) regional(i);
+        // Preserve the original 24 site IDs when appending city events.
+        constexpr size_t preCityRoutes=16;
+        for (size_t i=originalRegionalCount;i<preCityRoutes;++i) if(i!=starterIndex) regional(i);
         for (size_t i=originalScoreCount;i<scoreSites.size();++i) score(i);
+        for (size_t i=preCityRoutes;i<routes.size();++i) regional(i);
         return result;
     }();
     return sites;
@@ -399,18 +458,96 @@ void Game::discoverNearbyEvents() {
     }
 }
 
+int cardiffCourseForSite(int site) {
+    if(site<0 || size_t(site)>=raceSites().size())return -1;
+    const auto& s=raceSites()[site];
+    return isTakedownRace(s.mode)?2*s.routeIndex+int(s.mode==Mode::Drift):-1;
+}
+int cardiffSiteForCourse(int course) {
+    if(course<0 || course>=int(cardiffRaceGates.size()))return -1;
+    for(size_t i=0;i<raceSites().size();++i) if(cardiffCourseForSite(int(i))==course)return int(i);
+    return -1;
+}
+bool Game::sharedRacePanel() const {
+    return sharedRace.phase==OnlineRacePhase::Lobby || sharedRace.phase==OnlineRacePhase::Countdown ||
+           sharedRace.phase==OnlineRacePhase::Results || awaitingFinish;
+}
+void Game::placeOnGrid(size_t slot) {
+    const auto& path=regionRoutes()[raceSites()[raceSite].regionIndex].path;
+    float back=2.f+5.3f*float(slot/2);
+    for(size_t i=path.size()-1;i>0;--i) {
+        const auto a=path[i-1],b=path[i];
+        const float dx=b.x-a.x,dz=b.z-a.z,len=std::hypot(dx,dz);
+        if(len<=.001f)continue;
+        if(back>len){back-=len;continue;}
+        const float lateral=(slot%2?1.f:-1.f)*1.25f;
+        positionCar({b.x+(lateral*dz-back*dx)/len,b.z-(lateral*dx+back*dz)/len,std::atan2(dx,dz)});
+        return;
+    }
+}
+void Game::syncCardiff(const OnlineRaceState& next) {
+    const bool joined=sharedRace.phase!=OnlineRacePhase::None;
+    if(next.phase==OnlineRacePhase::None) {
+        if(joined){
+            if(isTakedownRace(mode))resumeRoam();
+            if(preRaceWeather){environment=*preRaceWeather;preRaceWeather.reset();}
+            sharedRace={};awaitingFinish=false;
+        }
+        sharedRace.notice=next.notice;
+        raceRequest=RaceRequest::None;
+        return;
+    }
+    const auto me=std::find_if(next.drivers.begin(),next.drivers.end(),[&](const auto& d){return d.id==next.self;});
+    if(me==next.drivers.end())return;
+    const auto slot=size_t(me-next.drivers.begin());
+    const unsigned newWrecks=next.wreckMask&~sharedRace.wreckMask;
+    if(!joined || sharedRace.serial!=next.serial || sharedRace.course!=next.course) {
+        const auto site=cardiffSiteForCourse(next.course);
+        if(site<0)return;
+        const auto& race=raceSites()[site];
+        if(!preRaceWeather)preRaceWeather=environment;
+        environment=Environment{};environment.setHour(12.f);environment.setWeather(Weather::Clear,true);
+        start(race.mode,race.routeIndex);
+        awaitingFinish=false;claimedRivals=driftRivals=wreckedBy=0;onlineTakedowns=0;contactEnableTime=2.f;
+        placeOnGrid(slot);
+    } else if(sharedRace.phase==OnlineRacePhase::Lobby &&
+              (slot>=sharedRace.drivers.size() || sharedRace.drivers[slot].id!=next.self))
+        placeOnGrid(slot);
+    sharedRace=next;
+    if(me->score>resultScore) {
+        const int award=me->score-resultScore;
+        mayhem.latest="TAKEDOWN +"+std::to_string(award);
+        mayhem.noticeTime=2.f;
+    }
+    resultScore=me->score;
+    onlineTakedowns=std::popcount(me->claimedMask)+me->playerTakedowns;
+    if(!finished && next.phase==OnlineRacePhase::Running && !awaitingFinish)
+        elapsed=next.elapsedMs*.001f+racePenalty;
+    mayhem.raceClock=next.elapsedMs*.001f;
+    if(newWrecks) {
+        unsigned rival=0;
+        for(auto& actor:mayhem.actors)if(actor.raceRival){
+            if(newWrecks&(1u<<rival))actor.active=false;
+            ++rival;
+        }
+    }
+    if(me->finished && !finished){
+        elapsed=me->finishMs*.001f;recordCourseFinish();
+        awaitingFinish=false;finished=true;completeReplay();updateCareer(true);
+    }
+}
 int Game::routeIndex() const { return raceSite>=0?raceSites()[raceSite].routeIndex:-1; }
 const std::vector<Gate>& Game::gates() const {
     if (raceSite>=0 && raceSites()[raceSite].regionIndex>=0)
         return regionRoutes()[raceSites()[raceSite].regionIndex].gates;
     return mode==Mode::Rally?gravelGates():asphaltGates();
 }
-const Gate* Game::target() const { return racing() && !finished ? &gates().at(checkpoint) : nullptr; }
+const Gate* Game::target() const { return racing() && !finished && !awaitingFinish && checkpoint<int(gates().size()) && !replayPlaying() ? &gates().at(checkpoint) : nullptr; }
 const char* Game::eventName() const {
     return raceSite>=0?raceSites()[raceSite].name.c_str():"FREE DRIVE";
 }
 float Game::best() const {
-    if (mode==Mode::Junction) return float(records[raceSite].score);
+    if (isScoreEvent(mode)) return float(records[raceSite].score);
     return racing()?records[raceSite].time:0;
 }
 Gate Game::startPose() const {
@@ -515,7 +652,14 @@ void Game::pinEvent(Mode discipline) {
 }
 
 void Game::resumeRoam() {
+    mayhem.raceClock=-1.f;
+    if (finished) replay.completed=std::move(replay.capture);
+    replay.capture={};
+    replay.clock=replay.nextSample=replay.shotLeft=0;
+    replay.cut=true;
     const bool reopenRoads=racing();
+    if (!allowsNitro(mode)) nitro={};
+    if (isTakedownRace(mode)) std::erase_if(mayhem.actors,[](const Actor& a){return a.raceRival;});
     clearRaceCourse();
     if (reopenRoads) {
         for (const auto& actor:districtPopulation()) {
@@ -536,6 +680,16 @@ void Game::resumeRoam() {
 
 bool Game::handleEventPanel(bool confirm,bool dismiss) {
     if (!eventPanelOpen()) return false;
+    if(sharedRace.phase!=OnlineRacePhase::None) {
+        if(leaving){
+            if(confirm)raceRequest=RaceRequest::Leave;
+            else if(dismiss)leaving=false;
+        } else if(dismiss || (confirm && (finished || sharedRace.phase==OnlineRacePhase::Results)))
+            raceRequest=RaceRequest::Leave;
+        else if(confirm && sharedRace.phase==OnlineRacePhase::Lobby && sharedRace.self==sharedRace.host &&
+                sharedRace.drivers.size()>=2)raceRequest=RaceRequest::Start;
+        return true;
+    }
     if (confirm || (dismiss && finished)) interact();
     else if (dismiss) { offered=-1; leaving=false; }
     return true;
@@ -565,6 +719,7 @@ iron::Vec3 Game::previewPaint() const {
     return browsingLocked()?iron::Vec3{.94f,.235f,.108f}:paintColor();
 }
 void Game::positionCar(Gate pose) {
+    replay.cut=true;
     submerged=false;waterImmersion=waterRecoveryTime=splashCooldown=0;
     const int index=car.modelIndex;
     const auto setup=car.setup;
@@ -583,6 +738,8 @@ void Game::start(Mode next) {
     start(next,preferredRoute.at(size_t(next)));
 }
 void Game::start(Mode next,int selected) {
+    stopReplay();
+    if (finished) replay.completed=std::move(replay.capture);
     inPanel=backToWorkshop=panelFromMenu=false;
     int id=-1;
     if (next!=Mode::Roam) {
@@ -619,13 +776,21 @@ void Game::start(Mode next,int selected) {
     checkpoint = resultScore = 0;
     finished=false;
     nitro={};
+    if (!allowsNitro(mode)) nitro.charge=0.f;
+    driftWindow=0;
     recording.clear();
+    replay.capture={};
+    replay.clock=replay.nextSample=replay.shotLeft=0;
+    replay.cut=true;
     positionCar(startPose());
     prepareRaceCourse();
     if (racing()) recording.push_back(captureGhost());
 }
 
 void Game::recover() {
+    if(sharedRace.phase==OnlineRacePhase::Running)contactEnableTime=mayhem.raceClock+2.f;
+    replay.shotLeft=0;
+    replay.cut=true;
     addRacePenalty(3,"RECOVERY");
     auto pose = startPose();
     if (racing() && checkpoint > 0) pose = gates().at(checkpoint-1);
@@ -643,7 +808,14 @@ void Game::recover() {
     stuntLaunch=jumpQualified=false;
 }
 
+std::optional<CircuitGuidance> Game::circuitGuidance() const {
+    if(mode!=Mode::Circuit || eventPanelOpen() || panelOpen() || crashShotActive()) return {};
+    const auto* gate=target();
+    return gate?circuitGuide.sample(checkpoint,car,*gate):std::nullopt;
+}
+
 void Game::clearRaceCourse() {
+    circuitGuide={};
     if(courseCell) std::erase_if(mayhem.actors,[](const Actor& actor){return actor.courseIndex>=0;});
     courseProps.clear();
     courseChunks.clear();
@@ -676,6 +848,20 @@ void Game::prepareRaceCourse() {
         line=localPath;
     }
 
+    if(mode==Mode::Circuit) circuitGuide.prepare(line,gates());
+
+    if (isTakedownRace(mode)) {
+        // Stagger the pack along the racing line so every target starts clear of the grid.
+        constexpr std::array variants{2,5,8,11,14,18};
+        for (size_t i=0;i<variants.size();++i) {
+            mayhem.addTraffic(line,0,(i%2)*1.6f,12.f+i*.75f,variants[i],12.f+i*10.f,true);
+        }
+    }
+
+    const bool cityCourse=isTakedownRace(mode);
+    auto offCourse=[&](float x,float z) {
+        return cityCourse?regionPedestrianVerge(x,z):driveSurface(x,z)==Surface::Grass;
+    };
     auto place=[&](Actor actor) {
         const float c=std::abs(std::cos(actor.yaw)),s=std::abs(std::sin(actor.yaw));
         const float rx=actor.halfWidth*c+actor.halfLength*s+.18f,rz=actor.halfWidth*s+actor.halfLength*c+.18f;
@@ -695,11 +881,11 @@ void Game::prepareRaceCourse() {
             }
         if(actor.courseProp==CourseProp::Barrier || actor.kind==ActorKind::Pedestrian) {
             // At a bend or junction the local verge can lead back onto the road.
-            // Keep the entire fixed obstacle and standing area clear of pavement.
+            // Keep the fixed obstacle and standing area outside the carriageway.
             const float margin=actor.courseProp==CourseProp::Barrier?1.05f:.35f;
             for(float x:{footprint.minX-margin,actor.x,footprint.maxX+margin})
                 for(float z:{footprint.minZ-margin,actor.z,footprint.maxZ+margin})
-                    if(driveSurface(x,z)!=Surface::Grass) return;
+                    if(!offCourse(x,z)) return;
         }
         const float center=groundHeight(actor.x,actor.z);
         for(float x:{footprint.minX,footprint.maxX}) for(float z:{footprint.minZ,footprint.maxZ})
@@ -720,7 +906,7 @@ void Game::prepareRaceCourse() {
             float edge=1.5f;
             for(;edge<=7.5f;edge+=.5f) {
                 const auto at=point(edge);
-                if(driveSurface(at.x,at.z)==Surface::Grass) break;
+                if(offCourse(at.x,at.z)) break;
             }
             // An open junction needs its whole crossing clear.
             if(edge>7.5f) continue;
@@ -746,7 +932,7 @@ void Game::prepareRaceCourse() {
                 place(prop);
             }
             for(float along:{-1.6f,.2f,2.1f}) {
-                const auto watcher=point(edge+2.6f,along);
+                const auto watcher=point(edge+(cityCourse?1.25f:2.6f),along);
                 Actor spectator;
                 spectator.kind=ActorKind::Pedestrian;
                 spectator.outfit=pedestrianOutfit(watcher.x,watcher.z);
@@ -913,7 +1099,22 @@ void Game::updateWater(float oldX,float oldY,float oldZ,float fallSpeed,float dt
     if (submerged) waterRecoveryTime=std::max(0.f,waterRecoveryTime-dt);
 }
 
+void Game::contactRaceDrivers(float previousX,float previousZ,float dt) {
+    if(mayhem.raceClock<contactEnableTime || car.damage.totalled || car.damage.integrity<=0.f)return;
+    for(const auto& remote:onlineCars){
+        const auto& p=remote.pose;
+        if(!remote.motionKnown || remote.ageSeconds>.4f || std::abs(p.x-car.x)>8 ||
+           std::abs(p.z-car.z)>8 || std::abs(p.y-car.y)>1.65f)continue;
+        const auto row=std::find_if(sharedRace.drivers.begin(),sharedRace.drivers.end(),[&](const auto& d){return d.id==remote.id;});
+        if(row==sharedRace.drivers.end() || row->dnf || row->finished)continue;
+        Car peer;
+        peer.x=p.x;peer.z=p.z;peer.yaw=p.yaw;peer.modelIndex=p.body;peer.setup=RallySetup(p.setup);
+        peer.vx=remote.vx;peer.vz=remote.vz;
+        if(mayhem.raceContact(car,previousX,previousZ,peer,dt)){wreckedBy=remote.id;break;}
+    }
+}
 void Game::step(Controls input, float dt) {
+    if (replayPlaying()) { updateReplay(dt); return; }
     if(panelOpen())return;
     if (mode==Mode::Roam) discoverNearbyEvents();
     if (eventPanelOpen() || !std::isfinite(dt) || dt<=0.f) return;
@@ -921,11 +1122,12 @@ void Game::step(Controls input, float dt) {
     const float x=car.x,y=car.y,z=car.z,fallSpeed=-car.verticalSpeed;
     input.shiftUp|=pendingUp; input.shiftDown|=pendingDown;
     pendingUp=pendingDown=false;
+    const bool alreadyWrecked=car.damage.totalled;
     if (car.damage.totalled) input={};
     const Score previous=mayhem.score;
     const int boundaryPenalty=mayhem.boundaryPenalty;
     penaltyNoticeTime=std::max(0.f,penaltyNoticeTime-dt);
-    input.boost=nitro.engage(input.boost && input.throttle>.05f && car.gear>0 && !input.handbrake && input.handbrakePressure<.05f,dt);
+    input.boost=allowsNitro(mode) && nitro.engage(input.boost && input.throttle>.05f && car.gear>0 && !input.handbrake && input.handbrakePressure<.05f,dt);
     mayhem.playerMass=vehicleMass(car.setup,car.modelIndex);
     environment.update(dt);
     driveWithWalls(input,dt);
@@ -947,8 +1149,37 @@ void Game::step(Controls input, float dt) {
         const float damping=std::clamp(1.f-.55f*waterImmersion,.3f,1.f);
         mayhem.terrainCrash(car,std::max(landing,hit.speed)*damping,hit.normalX,hit.normalZ);
     }
+    if (mode==Mode::Drift) {
+        const float s=std::sin(car.yaw),c=std::cos(car.yaw);
+        const float forward=car.vx*s+car.vz*c, sideways=std::abs(car.vx*c-car.vz*s);
+        const bool sliding=!car.airborne && !car.damage.totalled && forward>7.f && sideways>forward*.27f;
+        driftWindow=sliding?.75f:std::max(0.f,driftWindow-dt);
+    }
     refreshRaceCourse();
+    if(sharedRace.phase==OnlineRacePhase::Running) {
+        mayhem.raceClock+=dt;
+        contactRaceDrivers(x,z,dt);
+    }
     mayhem.step(car,x,z,dt,groundHeight,localWalls);
+    if (isTakedownRace(mode)) {
+        const int hits=mayhem.score.takedowns-previous.takedowns;
+        if(hits>0 && sharedRace.phase==OnlineRacePhase::Running){
+            unsigned index=0;
+            for(const auto& actor:mayhem.actors)if(actor.raceRival){
+                const unsigned bit=1u<<index++;
+                if(actor.active && actor.wrecked && !(claimedRivals&bit)){
+                    claimedRivals|=bit;
+                    if(mode==Mode::Drift && driftWindow>0)driftRivals|=bit;
+                }
+            }
+        } else if (hits>0) {
+            const bool sliding=mode==Mode::Drift && driftWindow>0;
+            const int award=hits*(sliding?2000:1000);
+            resultScore+=award;
+            mayhem.latest=std::string(sliding?"DRIFT TAKEDOWN +":"TAKEDOWN +")+std::to_string(award);
+            mayhem.noticeTime=2.f;
+        }
+    }
     if(racing()) {
         const int boundary=mayhem.boundaryPenalty-boundaryPenalty;
         const int people=mayhem.score.kills-previous.kills;
@@ -959,9 +1190,9 @@ void Game::step(Controls input, float dt) {
         nitro.charge=0;
         car.rpm=0;
         car.gear=0;
-    } else {
+    } else if (allowsNitro(mode)) {
         const int chainBefore=nitro.chain;
-        nitro.update(car,mayhem,x,z,dt,racing()?0:mayhem.score.takedowns-previous.takedowns,
+        nitro.update(car,mayhem,x,z,dt,isTimedRace(mode)?0:mayhem.score.takedowns-previous.takedowns,
                      mayhem.score.wallCrashes-previous.wallCrashes+mayhem.score.terrainCrashes-previous.terrainCrashes,
                      mayhem.score.burnoutPoints-previous.burnoutPoints);
         if (!racing() && nitro.chain>chainBefore) mayhem.score.burnoutPoints+=100*std::min(nitro.chain,8);
@@ -986,9 +1217,18 @@ void Game::step(Controls input, float dt) {
         stuntLaunch=false;
         airborneTime=airDistance=0;
     }
+    const double speed=std::hypot(car.vx,car.vz);
+    if (speed>.1 && std::isfinite(speed)) {
+        stats.distanceMetres+=std::hypot(car.x-x,car.z-z);
+        stats.topSpeedKph=std::max(stats.topSpeedKph,speed*3.6);
+        stats.drivingSeconds+=dt;
+        unsavedDrivingSeconds+=dt;
+        if (unsavedDrivingSeconds>=30.0) flushProfileStatistics();
+    }
     careerNoticeTime=std::max(0.f,careerNoticeTime-dt);
     updateCareer(false);
     worldTime += dt;
+    captureReplay(dt,!alreadyWrecked && car.damage.totalled);
     if (finished || mode == Mode::Roam) return;
     elapsed += dt;
     if (racing()) {
@@ -1000,8 +1240,8 @@ void Game::step(Controls input, float dt) {
         if (checkpoint < int(gates().size())) return;
         if (recording.back().time != elapsed)
             recording.push_back(captureGhost());
-        auto& record = records[raceSite];
-        if (!record.time || elapsed < record.time) record = {elapsed,std::move(recording)};
+        if(sharedRace.phase==OnlineRacePhase::Running){awaitingFinish=true;return;}
+        recordCourseFinish();
     } else {
         if (elapsed < junctionDuration) return;
         elapsed = junctionDuration;
@@ -1010,10 +1250,17 @@ void Game::step(Controls input, float dt) {
         bestScore=std::max(bestScore,resultScore);
     }
     finished = true;
+    completeReplay();
     updateCareer(true);
 }
 
+void Game::recordCourseFinish() {
+    auto& record=records[raceSite];
+    if(!record.time || resultScore>record.score || (resultScore==record.score && elapsed<record.time))
+        record={elapsed,std::move(recording),resultScore};
+}
 bool Game::ghostAt(float time, GhostSample& out) const {
+    if (replayPlaying() || sharedRace.phase!=OnlineRacePhase::None) return false;
     if (!racing() || finished) return false;
     const auto& path = records[raceSite].path;
     if (path.size() < 2 || time > path.back().time) return false;

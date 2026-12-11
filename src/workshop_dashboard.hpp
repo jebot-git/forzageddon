@@ -145,15 +145,15 @@ void drawWorkshop(Canvas& c,const Game& g,bool touch,const Text& text) {
     c.box(0,660,c.w,60,dark);
     c.box(left,660,layout.inner,2,rule,.82f);
     const float guideX=left+5,mid=right+6;
-    const char* carControls=locked?(touch?"X  Browse cars":"1 / 4  Browse cars"):
-                          touch?"X  Car     Y  Stage     R click  Paint":"1 / 4  Car     2  Stage     3  Paint";
+    const char* carControls=locked?(touch?"Right stick  Browse cars":"1 / 4  Browse cars"):
+                          touch?"Right stick  Car     Y  Stage     A / RT  Paint":"1 / 4  Car     2  Stage     3  Paint";
     text(guideX,686,carControls,14,paper,true,previewWidth-10);
     text(guideX,708,touch?"Steering / left stick  Rotate":"A / D or drag car  Rotate",
          13,silver,false,previewWidth-10);
-    const char* partControls=locked?(touch?"A / B  Browse parts and tabs":"Up / Down  Browse parts and tabs"):
-                           touch?"A / B  Parts and tabs     Grips  Change":"Up / Down  Parts and tabs     Left / Right  Change";
+    const char* partControls=locked?(touch?"Left stick  Browse parts and tabs":"Up / Down  Browse parts and tabs"):
+                           touch?"Left stick  Parts and tabs     Grips  Change":"Up / Down  Parts and tabs     Left / Right  Change";
     text(mid,686,partControls,14,paper,true,rw-14);
-    text(mid,708,touch?"L click  Career     Menu  Back":"Tab  Career     Esc  Back",
+    text(mid,708,touch?"X  Career     B / LT  Back":"Tab  Career     Esc  Back",
          13,silver,false,rw-14);
 }
 }

@@ -4,7 +4,7 @@ On desktop and in PCVR, connect a wheel that SDL2 exposes as a joystick. Release
 
 ## Tracked steering in VR
 
-In the OpenXR main menu, set **Steering** to **Tracked wheel**. Sit facing the wheel, hold your controllers apart and roughly level as if you were holding its rim, then squeeze both grips. Rotate your hands together to steer. Release either grip to return to thumbstick steering. After recentering or losing controller tracking, release both grips before grabbing again.
+In the OpenXR main menu, set **Steering** to **Tracked wheel**. Squeeze either controller grip to take the rim and move that hand around the wheel to steer. Keep one grip held while releasing and repositioning the other hand. If tracking drops while a grip is held, steering keeps its last angle until tracking returns. Release both grips to return to stick steering.
 
 The right trigger accelerates and the left trigger brakes. **A** is the handbrake and **B** is boost. In manual mode, tap the left thumbstick up or down to shift while keeping both grips held. With a physical steering axis connected, that axis takes priority. The tracked steering choice stays saved for when you disconnect it.
 
@@ -54,7 +54,19 @@ pedal_deadzone=0.035
 
 ## Quest standalone
 
-Quest reads Android joystick motion events and gamepad key events. A connected USB or Bluetooth device must appear to Android as a joystick and deliver input to the focused NativeActivity. The headset OS and wheel firmware determine which devices can do this. Move the steering axis with the pedals released once after connecting so the game can identify the wheel. OpenXR Touch input continues to work independently. This implementation reads inputs only. Force feedback and vendor-specific USB modes are outside the prototype.
+### Logitech G29 over USB (experimental)
+
+Connect the powered wheel through a USB-C host/data adapter, open the game and grant Android access to the wheel. The driver claims the Logitech HID interface directly in the app. A supported G29 that initially identifies as a Driving Force wheel switches to native mode and may prompt again. Release the pedals and buttons, centre the D-pad and put an attached shifter in neutral to enable input after connecting or returning to the game.
+
+The wheel steers, the accelerator and brake work independently, and the paddles shift. Cross applies the handbrake or confirms a menu choice. Circle boosts, Square cycles events, Triangle recovers, L2 recenters, R2 interacts and Options opens the menu. The D-pad and paddles navigate menus. Steering forces use front-tire aligning moments, surface texture and impacts. The game stops sending torque when leaving driving mode or losing focus.
+
+Use `g29.cfg` in the same internal or external files directory as `wheel.cfg`. Its axis indices are 0 for steering, 1 for accelerator, 2 for brake and 3 for clutch. The clutch can operate a proportional handbrake with `handbrake_axis=3`. To enable an attached H-pattern shifter, set `gear_1` through `gear_6` to 12 through 17 and `gear_reverse=18`. Paddles are the default. `force_gain` defaults to 0.35, and 0 disables motor commands during driving. `force_invert=1` reverses torque direction.
+
+Port0r v0.2.7 reports G29 input and force feedback on Quest. Its wheel implementation is private. Forzageddon implements its own transport using Android USB Host, documented G29 input captures and the Linux driver’s command format. Physical compatibility and torque direction still need a powered G29 test. [Port0r release](https://github.com/jacquesdupontd/port0r/releases/tag/v0.2.7) · [Android USB Host](https://developer.android.com/develop/connectivity/usb/host) · [G29 report captures](https://github.com/vapor-autos/g29py/blob/main/docs/button-map.md) · [Linux Logitech force feedback](https://github.com/torvalds/linux/blob/master/drivers/hid/hid-lg4ff.c)
+
+### Other Android input devices
+
+Quest also reads Android joystick motion events and gamepad key events. Move the steering axis with the pedals released once after connecting so the game can identify the wheel. OpenXR Touch input continues to work independently.
 
 Android steering selects `AXIS_WHEEL` (21), then `AXIS_X` (0). Throttle tries `GAS` (22), `THROTTLE` (19) and `RTRIGGER` (18). Brake tries `BRAKE` (23), then `LTRIGGER` (17). Buttons use Android key codes 96 (A, handbrake) and 97 (B, boost). The driver-reported motion range establishes pedal endpoints. The default assumes the low endpoint is released. NDK axis IDs and button key codes differ from SDL indices. [Android NDK input constants](https://developer.android.com/ndk/reference/group/input)
 
@@ -71,7 +83,7 @@ adb shell run-as io.github.jebotgit.forzageddon mkdir -p files
 adb shell run-as io.github.jebotgit.forzageddon tee files/wheel.cfg < wheel.cfg
 ```
 
-Desktop input was exercised through an SDL virtual wheel, including simultaneous analog pedals, shared pedals, button navigation, reconnect and focus changes. The Quest input path was cross-compiled for ARM64. Physical wheel and headset behavior remains unverified.
+Desktop input was exercised through an SDL virtual wheel, including simultaneous analog pedals, shared pedals, button navigation, reconnect and focus changes. The Quest Pro passed on-device synthetic G29 steering, pedal, button and force-command tests, including a round trip through the Java/native bridge. USB enumeration with a real G29 and physical motor response remain unverified.
 
 
 ## Shift paddles and workshop
@@ -110,3 +122,9 @@ With any `gear_*` key configured, the H-pattern takes over gear selection and re
 Linux wheels exposing SDL constant-force effects receive steering torque from the front contact patches, plus road texture and crash kick. Set `force_gain` or `rumble_gain` between 0 and 1, with 0 disabling that effect. Set `force_invert=1` if the wheel pulls into a turn. Compatible gamepads receive separate low- and high-frequency rumble.
 
 Linux desktop and PCVR discover SDL devices at startup and on hotplug. When multiple gamepads are connected, set `gamepad_device` to a case-sensitive substring of the desired SDL name. Compatible feedback devices receive output on a worker thread. Left stick steers, right trigger accelerates, left trigger brakes, A uses the handbrake, and B boosts. LB and RB shift in manual mode. D-pad Right cycles events, Y recovers, X confirms, Right Stick recenters, and Start opens the guide. Standard SDL controller mappings determine the equivalent buttons on other layouts.
+
+## Menus and replays
+
+In the main menu, turn the wheel past 70% left or right to move one row, then centre it for the next move. Paddles and a wheel hat also step through rows. Press the accelerator to choose and the brake to go back. Release a pedal before using it after entering a menu. In the on-screen keyboard the wheel moves between keys and the paddles change rows. The same pedals confirm and dismiss event offers. In the workshop and map, steering selects a row or destination.
+
+Open **Replays** in the main menu to save the recent drive, browse recordings, play them, or delete one. During playback the paddles seek five seconds, the accelerator pauses or resumes, and the brake returns to the replay manager. Keyboard equivalents are Left/Right, Space and Escape.

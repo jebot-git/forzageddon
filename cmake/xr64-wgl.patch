@@ -1,0 +1,128 @@
+--- a/xr64.cpp
++++ b/xr64.cpp
+@@ -2,8 +2,12 @@
+ #include "collision.hpp"
+ #include "gesture.hpp"
+ #include "mesh_renderer.hpp"
++#ifdef _WIN32
++#include "windows_gl.hpp"
++#else
+ #include <EGL/egl.h>
+ #include <EGL/eglext.h>
++#endif
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdlib>
+@@ -37,7 +41,9 @@
+
+ namespace xr64 {
+ namespace {
++#ifndef _WIN32
+ int eglUsers = 0;
++#endif
+ avp::Matrix perspective(float aspect) {
+     constexpr float nearPlane = 0.05f, farPlane = 160.f;
+     const float t = std::tan(0.5f);
+@@ -58,9 +64,11 @@
+     avp::Matrix viewProjection = avp::identity;
+     iron::Gesture gestures[2];
+ #if XR64_HAS_GL
++#ifndef _WIN32
+     EGLDisplay display = EGL_NO_DISPLAY;
+     EGLContext context = EGL_NO_CONTEXT;
+     EGLSurface surface = EGL_NO_SURFACE;
++#endif
+     SDL_Window* window = nullptr;
+     SDL_GLContext gl = nullptr;
+     bool sdl = false;
+@@ -146,9 +154,13 @@
+             glDeleteTextures(1, &color);
+             glDeleteRenderbuffers(1, &depth);
+         }
++#if XR64_HAS_XR
++        xr.reset();
++#endif
+         if (gl) SDL_GL_DeleteContext(gl);
+         if (window) SDL_DestroyWindow(window);
+         if (sdl) SDL_QuitSubSystem(SDL_INIT_VIDEO);
++#ifndef _WIN32
+         if (context) {
+             eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+             eglDestroyContext(display, context);
+@@ -156,15 +168,18 @@
+         if (surface) eglDestroySurface(display, surface);
+         if (display != EGL_NO_DISPLAY && --eglUsers == 0) eglTerminate(display);
+ #endif
++#endif
+     }
+
+ #if XR64_HAS_GL
+     bool ready() const { return renderer != nullptr; }
+     bool bind() {
++#ifndef _WIN32
+         if (context) {
+             const EGLSurface draw = surface ? surface : EGL_NO_SURFACE;
+             return eglMakeCurrent(display, draw, draw, context);
+         }
++#endif
+         if (window && gl) return SDL_GL_MakeCurrent(window, gl) == 0;
+         return false;
+     }
+@@ -172,6 +187,9 @@
+         if (!bind()) throw std::runtime_error("XR64 lost its offscreen GL context");
+     }
+     void openOffscreen() {
++#ifdef _WIN32
++        openDesktop();
++#else
+         auto platform = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
+         if (platform)
+             display = platform(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
+@@ -205,10 +223,13 @@
+         }
+         width = config.width;
+         height = config.height;
++#endif
+     }
+     void openDesktop() {
+         if (!SDL_WasInit(SDL_INIT_VIDEO)) {
++#ifdef __linux__
+             if (!std::getenv("SDL_VIDEODRIVER")) SDL_SetHint(SDL_HINT_VIDEODRIVER, "wayland,x11");
++#endif
+             if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0)
+                 throw std::runtime_error(std::string("XR64 display: ") + SDL_GetError());
+             sdl = true;
+@@ -219,10 +240,14 @@
+         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+         window = SDL_CreateWindow(config.title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+-                                  config.width, config.height, SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE);
++                                  config.width, config.height, SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE |
++                                  (config.present == Present::Offscreen ? SDL_WINDOW_HIDDEN : 0));
+         if (!window) throw std::runtime_error(std::string("XR64 window: ") + SDL_GetError());
+         gl = SDL_GL_CreateContext(window);
+         if (!gl) throw std::runtime_error(std::string("XR64 GL context: ") + SDL_GetError());
++#ifdef _WIN32
++        fz::initializeWindowsGL();
++#endif
+         SDL_GL_GetDrawableSize(window, &width, &height);
+     }
+     void resize(int w, int h) {
+@@ -258,7 +283,7 @@
+         }
+     }
+     void presentDesktop() {
+-        if (!window) return;
++        if (!window || config.present == Present::Offscreen) return;
+         glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+         int targetW = width, targetH = height;
+@@ -347,7 +372,7 @@
+     Input input;
+ #if XR64_HAS_GL
+     impl->bindOrThrow();
+-    if (impl->window) {
++    if (impl->window && impl->config.present != Present::Offscreen) {
+         SDL_Event event;
+         while (SDL_PollEvent(&event)) {
+             if (event.type == SDL_QUIT) input.close = true;
