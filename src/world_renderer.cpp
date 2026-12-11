@@ -36,53 +36,6 @@ DrawBounds instanceBounds(DrawBounds local,const avp::Matrix& model) {
     return {world-extent,world+extent};
 }
 ChunkGeometry detail(ChunkKey key) {return prepareChunk(regionGeometry(key.x,key.z));}
-std::vector<float> groundCuts(float lo,float hi,float detailLo,float detailHi) {
-    std::vector<float> cuts{lo,hi};
-    for(float c=std::ceil(lo/128.f)*128.f;c<hi;c+=128.f) if(c>lo) cuts.push_back(c);
-    // Match the exact DEM lattice along every edge shared with a detailed tile.
-    for(float c=std::ceil(std::max(lo,detailLo)/32.f)*32.f;c<=detailHi && c<hi;c+=32.f)
-        if(c>lo) cuts.push_back(c);
-    for(float c=-252.f;c<=252.f;c+=12.f)
-        if(c>lo && c<hi && c>=detailLo && c<=detailHi) cuts.push_back(c);
-    std::sort(cuts.begin(),cuts.end());
-    cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
-    return cuts;
-}
-ChunkGeometry landscape(ChunkKey key,bool distant=false) {
-    // The distant ring and residency window have disjoint footprints. A detailed
-    // cell atomically replaces its ground-only fallback, preserving road depth.
-    const int radius=distant?4:0;
-    const auto& limits=regionBounds();
-    auto bounds=[&](int r) {
-        return WorldBox{float((key.x-r)*chunkSize),float((key.z-r)*chunkSize),
-                        float((key.x+r+1)*chunkSize),float((key.z+r+1)*chunkSize)};
-    };
-    const auto outer=bounds(radius),inner=bounds(distant?chunkRadius:0);
-    const float x0=std::max(limits.minX,outer.minX),z0=std::max(limits.minZ,outer.minZ);
-    const float x1=std::min(limits.maxX,outer.maxX),z1=std::min(limits.maxZ,outer.maxZ);
-    if(x1<=x0 || z1<=z0) return {};
-    auto xs=groundCuts(x0,x1,inner.minX,inner.maxX),zs=groundCuts(z0,z1,inner.minZ,inner.maxZ);
-    ChunkGeometry mesh;
-    auto point=[](float x,float z) -> iron::WorldVertex {
-        return {{x,regionLandscapeHeight(x,z),z},{.67f,.75f,.63f},x/4.f,z/4.f,3,float(Material::Moor)};
-    };
-    std::vector<iron::WorldVertex> grid;
-    grid.reserve(xs.size()*zs.size());
-    for(float z:zs) for(float x:xs) grid.push_back(point(x,z));
-    for(size_t iz=1;iz<zs.size();++iz) for(size_t ix=1;ix<xs.size();++ix) {
-        const float x=(xs[ix]+xs[ix-1])*.5f,z=(zs[iz]+zs[iz-1])*.5f;
-        if(std::abs(x)<252.f && std::abs(z)<252.f) continue;
-        if(distant && x>inner.minX && x<inner.maxX && z>inner.minZ && z<inner.maxZ) continue;
-        const size_t i=iz*xs.size()+ix;
-        auto a=grid[i-xs.size()-1],b=grid[i-xs.size()],c=grid[i],d=grid[i-1];
-        mesh.triangles.insert(mesh.triangles.end(),{a,d,c,a,c,b});
-    }
-    if(!mesh.triangles.empty()) {
-        mesh.normals.assign(mesh.triangles.size(),{0,1,0});
-        mesh.ranges.push_back({{0,int(mesh.triangles.size()),drawBounds(mesh.triangles)},{}});
-    }
-    return mesh;
-}
 
 }
 WorldRenderer::WorldRenderer(const Scene& scene) {
@@ -168,7 +121,7 @@ void WorldRenderer::residentAt(const Camera& cam) {
         const auto order=chunkWindow(cam.eye.x,cam.eye.z);
         const bool arrived=!center || std::abs(center->x-here.x)>chunkRadius || std::abs(center->z-here.z)>chunkRadius;
         center=here;
-        upload(backdrop,landscape(here,true));
+        upload(backdrop,streamedLandscape(here,true));
         for(auto it=resident.begin();it!=resident.end();) {
             if(std::abs(it->first.x-here.x)<=chunkRadius && std::abs(it->first.z-here.z)<=chunkRadius) {++it; continue;}
             release(it->second.legacy); release(it->second.regional); it=resident.erase(it);
@@ -183,7 +136,7 @@ void WorldRenderer::residentAt(const Camera& cam) {
             // subsequent travel sees the prefetched detailed mesh or coarse terrain.
             if(arrived && std::find(order.begin(),order.begin()+4,key)!=order.begin()+4) {
                 upload(cell.regional,detail(key)); cell.detailed=true; ++totals.uploaded;
-            } else upload(cell.regional,landscape(key));
+            } else upload(cell.regional,streamedLandscape(key));
         }
     }
     if(pending.result.valid() && pending.result.wait_for(std::chrono::seconds(0))==std::future_status::ready) {

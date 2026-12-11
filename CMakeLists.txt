@@ -49,7 +49,7 @@ install(FILES src/region_data.inc DESTINATION bin/assets/map-source)
 install(FILES data/region/ODbL-1.0.txt DESTINATION bin/assets/licenses)
 
 if(BUILD_TESTING)
-  foreach(suite region streaming navigation scenery environment driving mayhem game terrain_game nitro garage career)
+  foreach(suite region streaming navigation scenery environment driving mayhem game terrain_game collision_audit map_surface_audit surface_physics nitro garage career)
     add_executable(forza_test_${suite} tests/${suite}.cpp)
     target_link_libraries(forza_test_${suite} PRIVATE forza_game)
     add_test(NAME forza_${suite} COMMAND forza_test_${suite})

@@ -260,8 +260,33 @@ std::vector<GroundPatch> roadPatches() {
     std::stable_sort(patches.begin(),patches.end(),[](auto& a,auto& b){return a.layer<b.layer;});
     return patches;
 }
+struct FoundryGround {
+    static constexpr int bins=21;
+    const std::vector<GroundPatch> patches=roadPatches();
+    std::array<std::vector<size_t>,bins*bins> layers;
+    static int cell(double value) { return std::clamp(int(std::floor((value+252.)/24.)),0,bins-1); }
+    FoundryGround() {
+        for(size_t i=0;i<patches.size();++i) {
+            const auto& box=patches[i].box;
+            for(int z=cell(box.bottom);z<=cell(box.top);++z)
+                for(int x=cell(box.left);x<=cell(box.right);++x) layers[z*bins+x].push_back(i);
+        }
+    }
+    Surface surface(float x,float z) const {
+        const auto& indices=layers[cell(z)*bins+cell(x)];
+        // groundMesh applies paint in layer order. The last covering patch is visible.
+        for(auto it=indices.rbegin();it!=indices.rend();++it) {
+            const auto& patch=patches[*it];
+            if(paving::contains(patch.polygon,patch.box,{x,z}))
+                return patch.finish.material==Material::Gravel?Surface::Gravel:Surface::Asphalt;
+        }
+        return Surface::Grass;
+    }
+};
+const FoundryGround& foundryGround() { static const FoundryGround ground; return ground; }
+
 void groundMesh(WorldMesh& mesh) {
-    const auto patches=roadPatches();
+    const auto& patches=foundryGround().patches;
     const GroundFinish moor{Material::Moor,{},4};
     auto emit=[&](const Polygon& p,const GroundFinish& f) {
         if(p.size()<3) return;
@@ -642,18 +667,7 @@ float groundHeight(float x,float z) {
 }
 Surface surfaceAt(float x,float z) {
     if(std::abs(x)>252.f||std::abs(z)>252.f)return regionSurface(x,z);
-    const auto& network=roads();
-    for(size_t route=0;route<network.size();++route) {
-        const auto& road=network[route];
-        for(size_t i=1;i<road.points.size();++i) {
-            auto a=road.points[i-1],b=road.points[i];
-            float dx=b.x-a.x,dz=b.z-a.z;
-            if(i==1&&!roundRoadEnds()[route][0]&&(x-a.x)*dx+(z-a.z)*dz<0) continue;
-            if(i+1==road.points.size()&&!roundRoadEnds()[route][1]&&(x-b.x)*dx+(z-b.z)*dz>0) continue;
-            if(segmentDist(x,z,a,b)<=road.halfWidth) return road.surface;
-        }
-    }
-    return Surface::Grass;
+    return foundryGround().surface(x,z);
 }
 const std::array<Ramp,3>& ramps() {
     static const std::array<Ramp,3> decks{{

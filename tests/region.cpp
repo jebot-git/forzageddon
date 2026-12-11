@@ -160,6 +160,8 @@ int main(){
             require(std::abs(groundHeight(x,140)-groundHeight(x+.05f,140))<.06f,"foundry exit step");
         }
         checkMesh(0,0);checkMesh(1,0);checkMesh(20,-19);
+        // Great Orme's 16 m coastal mask crosses road detail boundaries here.
+        checkMesh(-4,2);checkMesh(-3,2);
         // The mapped river reach at Aberllefenni has a submerged
         // driveable bed, shallow shingle edges and a downstream current.
         float deepest=0,shallowest=10;

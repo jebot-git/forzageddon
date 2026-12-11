@@ -22,6 +22,12 @@ inline Bounds bounds(const Polygon& p) {
     }
     return b;
 }
+inline bool contains(const Polygon& polygon,const Bounds& bounds,Point point) {
+    if(point.x<bounds.left || point.x>bounds.right || point.z<bounds.bottom || point.z>bounds.top) return false;
+    for(size_t i=0;i<polygon.size();++i)
+        if(cross(polygon[i],polygon[(i+1)%polygon.size()],point)<-.000001) return false;
+    return true;
+}
 inline bool overlaps(Bounds a,Bounds b) {
     return a.left<b.right&&b.left<a.right&&a.bottom<b.top&&b.bottom<a.top;
 }

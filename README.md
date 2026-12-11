@@ -158,6 +158,8 @@ A deterministic offscreen drive runs through the same simulation and produces an
 
 ## Verification and references
 
+The [map physics audit](docs/map-physics-audit.md) records the full-region collision and surface checks, measured braking distances and remaining roof collision limitation. The [TORCS comparison](docs/torcs-evaluation.md) includes measured tire and differential behavior, and the [terrain tools comparison](docs/terrain-evaluation.md) covers GDAL and MARTINI on the shipped Welsh elevations.
+
 The automated tests cover regional radio playback, road connectivity, terrain seams, swept chassis contact, shallow and deep river crossings, cliff landings, settlement populations, mirror optics, event entry and results, streaming, driving and career saves. The cockpit was also tested with both eyes of a simulated OpenXR headset at 1120 × 1120 per eye. In the Welsh rally evaluation, the stock car finished all seven stages using steering and pedals. It crossed 257 gates on 39.73 km of competition roads. A separate 1.03 km rendering sweep held 25 resident chunks and installed at most one detail mesh per frame during continuous travel. The region map and a rainy stage were tested in simulated OpenXR at 1120 × 1120 per eye. Frame timing on a physical Quest 3 remains unmeasured.
 
 The car bodies use CC0 meshes from the supplied OpenGameArt list. Both pedestrian meshes use pixiv’s CC0 VRoid hair samples. The authoring notes document sources, licenses, and the conversion to animated MD3. Gameplay and builds use the baked files in `assets/`. [Car sources and authoring](docs/model-references.md) · [Pedestrian sources and authoring](docs/pedestrian-models.md)

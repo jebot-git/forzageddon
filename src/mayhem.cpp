@@ -46,13 +46,20 @@ V2 operator*(V2 a,float s) { return {a.x*s,a.z*s}; }
 float dot(V2 a,V2 b) { return a.x*b.x+a.z*b.z; }
 float torque(V2 r,V2 j) { return r.z*j.x-r.x*j.z; }
 
+struct Footprint {
+    V2 old,now,right,front;
+    float hw,hl;
+    float extent(V2 axis) const { return hw*std::abs(dot(right,axis))+hl*std::abs(dot(front,axis)); }
+};
+
 struct Body {
     float &x,&z,&vx,&vz,&spin;
     V2 old,right,front;
     float hw,hl,mass;
     Damage& damage;
     float crushTolerance;
-    float extent(V2 a) const { return hw*std::abs(dot(right,a))+hl*std::abs(dot(front,a)); }
+    Footprint footprint() const { return {old,{x,z},right,front,hw,hl}; }
+    float extent(V2 axis) const { return footprint().extent(axis); }
     V2 center(float t) const { return old+(V2{x,z}-old)*t; }
     float invMass() const { return mass>0 ? 1.f/mass : 0.f; }
     float invInertia() const { return 3.f*invMass()/std::max(.01f,hw*hw+hl*hl); }
@@ -69,8 +76,8 @@ Body body(Car& car,float px,float pz,float mass) {
     return {car.x,car.z,car.vx,car.vz,car.yawRate,{px,pz},{c,-s},{s,c},carWidth,carLength,mass,car.damage,25.f};
 }
 
-Contact sweep(const Body& a,const Body& b) {
-    const V2 start=a.old-b.old, travel=(V2{a.x-b.x,a.z-b.z}-start);
+Contact sweep(const Footprint& a,const Footprint& b) {
+    const V2 start=a.old-b.old,travel=(a.now-b.now)-start;
     float entry=-1.e20f, exit=1.f, overlap=1.e20f;
     V2 enterNormal{}, overlapNormal{};
     for (V2 axis : {a.right,a.front,b.right,b.front}) {
@@ -95,6 +102,11 @@ Contact sweep(const Body& a,const Body& b) {
     if (exit<0 || entry>1.f) return {2,0,0};
     if (overlap>=0) return {0,overlapNormal.x,overlapNormal.z,overlap};
     return {std::max(0.f,entry),enterNormal.x,enterNormal.z};
+}
+
+Contact sweepWall(const Body& mover,const WorldBox& box) {
+    const V2 center{(box.minX+box.maxX)*.5f,(box.minZ+box.maxZ)*.5f};
+    return sweep(mover.footprint(),{center,center,{1,0},{0,1},(box.maxX-box.minX)*.5f,(box.maxZ-box.minZ)*.5f});
 }
 
 void dent(Body b,V2 towardImpact,float deltaV) {
@@ -667,16 +679,13 @@ void Mayhem::resetVehicleEffects() {
 }
 
 bool Mayhem::wall(Car& car, float oldX, float oldZ, float minX, float minZ, float maxX, float maxZ) {
-    float cx = (minX + maxX) * .5f, cz = (minZ + maxZ) * .5f;
-    float c = std::abs(std::cos(car.yaw)), s = std::abs(std::sin(car.yaw));
-    Contact h = contact(oldX-cx,oldZ-cz,car.x-cx,car.z-cz,
-                        (maxX-minX)*.5f + c*carWidth + s*carLength,
-                        (maxZ-minZ)*.5f + s*carWidth + c*carLength);
+    const auto player=body(car,oldX,oldZ,playerMass);
+    const Contact h=sweepWall(player,{minX,minZ,maxX,maxZ});
     if (!h.hit()) return false;
     float impact = -(car.vx*h.nx + car.vz*h.nz);
     resolve(car, h, oldX,oldZ, 0,0);
     if (impact>=4.f)
-        dent(body(car,oldX,oldZ,playerMass),{-h.nx,-h.nz},impact*.82f);
+        dent(player,{-h.nx,-h.nz},impact*.82f);
     if (impact >= 6.f && wallCooldown <= 0.f) {
         float side = h.nx*std::cos(car.yaw) - h.nz*std::sin(car.yaw);
         car.roll = std::clamp(car.roll - side*impact*.014f, -.34f, .34f);
@@ -835,9 +844,7 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
         for (const auto& w:walls) {
             if (w.maxX<std::min(a.previousX,a.x)-extentX || w.minX>std::max(a.previousX,a.x)+extentX ||
                 w.maxZ<std::min(a.previousZ,a.z)-extentZ || w.minZ>std::max(a.previousZ,a.z)+extentZ) continue;
-            const float cx=(w.minX+w.maxX)*.5f,cz=(w.minZ+w.maxZ)*.5f;
-            Contact h=contact(a.previousX-cx,a.previousZ-cz,a.x-cx,a.z-cz,
-                              (w.maxX-w.minX)*.5f+extentX,(w.maxZ-w.minZ)*.5f+extentZ);
+            const Contact h=sweepWall(moving,w);
             if (!h.hit()) continue;
             float closing=-(a.vx*h.nx+a.vz*h.nz);
             auto center=moving.center(h.fraction);
@@ -856,7 +863,7 @@ void Mayhem::step(Car& car,float previousX,float previousZ,float dt,
 
     auto strike=[&](Body mover,Actor& target,bool direct) {
         Body receiver=body(target);
-        Contact h=sweep(mover,receiver);
+        Contact h=sweep(mover.footprint(),receiver.footprint());
         if (!h.hit()) return;
         const V2 n{h.nx,h.nz};
         const V2 contactCenter=mover.center(h.fraction),targetCenter=receiver.center(h.fraction);

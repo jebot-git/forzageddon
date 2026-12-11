@@ -22,6 +22,7 @@ struct ChunkGeometry {
     std::vector<iron::Vec3> normals;
     std::vector<StaticRange> ranges;
 };
+ChunkGeometry streamedLandscape(ChunkKey key,bool distant=false);
 ChunkGeometry prepareChunk(iron::WorldMesh source);
 
 // Conservative screen-space coverage. Only fully covered cells receive depth.

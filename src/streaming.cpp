@@ -1,4 +1,6 @@
 #include "streaming.hpp"
+#include "region.hpp"
+#include "materials.hpp"
 #include "gouraud.hpp"
 #include <algorithm>
 #include <cmath>
@@ -6,6 +8,94 @@
 #include <tuple>
 
 namespace fz {
+namespace {
+std::vector<float> groundCuts(float lo,float hi,float detailLo,float detailHi) {
+    std::vector<float> cuts{lo,hi};
+    for(float c=std::ceil(lo/128.f)*128.f;c<hi;c+=128.f) if(c>lo) cuts.push_back(c);
+    // Match the exact DEM lattice along every edge shared with a detailed tile.
+    for(float c=std::ceil(std::max(lo,detailLo)/32.f)*32.f;c<=detailHi && c<hi;c+=32.f)
+        if(c>lo) cuts.push_back(c);
+    for(float c=-252.f;c<=252.f;c+=12.f)
+        if(c>lo && c<hi && c>=detailLo && c<=detailHi) cuts.push_back(c);
+    for(float c:{-252.f,252.f})if(c>lo&&c<hi)cuts.push_back(c);
+    std::sort(cuts.begin(),cuts.end());
+    cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
+    return cuts;
+}
+}
+ChunkGeometry streamedLandscape(ChunkKey key,bool distant) {
+    // The distant ring and residency window have disjoint footprints. A detailed
+    // cell atomically replaces its ground-only fallback, preserving road depth.
+    const int radius=distant?4:0;
+    const auto& limits=regionBounds();
+    auto bounds=[&](int r) {
+        return WorldBox{float((key.x-r)*chunkSize),float((key.z-r)*chunkSize),
+                        float((key.x+r+1)*chunkSize),float((key.z+r+1)*chunkSize)};
+    };
+    const auto outer=bounds(radius),inner=bounds(distant?chunkRadius:0);
+    const float x0=std::max(limits.minX,outer.minX),z0=std::max(limits.minZ,outer.minZ);
+    const float x1=std::min(limits.maxX,outer.maxX),z1=std::min(limits.maxZ,outer.maxZ);
+    if(x1<=x0 || z1<=z0) return {};
+    auto xs=groundCuts(x0,x1,inner.minX,inner.maxX),zs=groundCuts(z0,z1,inner.minZ,inner.maxZ);
+    ChunkGeometry mesh;
+    const auto boundary=[&](float x,float z){
+        const auto on=[](float x,float z,const WorldBox& b){
+            return ((x==b.minX||x==b.maxX)&&z>=b.minZ&&z<=b.maxZ)||
+                   ((z==b.minZ||z==b.maxZ)&&x>=b.minX&&x<=b.maxX);
+        };
+        return on(x,z,inner)||on(x,z,{-252,-252,252,252});
+    };
+    auto vertex=[&](float x,float z){
+        float y=boundary(x,z)?regionHeight(x,z):regionLandscapeHeight(x,z);
+        return iron::WorldVertex{{x,y,z},{.67f,.75f,.63f},x/4.f,z/4.f,3,float(Material::Moor)};
+    };
+    std::vector<iron::WorldVertex> grid(xs.size()*zs.size());
+    std::vector<bool> used(grid.size());
+    auto at=[&](size_t ix,size_t iz){
+        const size_t i=iz*xs.size()+ix;
+        if(!used[i]){grid[i]=vertex(xs[ix],zs[iz]);used[i]=true;}
+        return grid[i];
+    };
+    // Only shared perimeters need the detailed height profile. Preserve the
+    // coarse interior by joining added boundary vertices to an interior hub.
+    std::vector<iron::WorldVertex> contour;
+    auto triangle=[&](iron::WorldVertex a,iron::WorldVertex b,iron::WorldVertex c){
+        contour.clear();
+        for(auto [p,q]:{std::pair{a,b},std::pair{b,c},std::pair{c,a}}){
+            const auto v=p.position,w=q.position;
+            contour.push_back(p);
+            if((v.x!=w.x&&v.z!=w.z)||!boundary(v.x,v.z)||!boundary(w.x,w.z)||
+               !boundary((v.x+w.x)*.5f,(v.z+w.z)*.5f))continue;
+            int steps=int(std::max(std::abs(w.x-v.x),std::abs(w.z-v.z))/4.f);
+            size_t start=contour.size();bool bent=false;
+            for(int i=1;i<steps;++i){
+                float t=float(i)/steps;
+                auto corner=vertex(v.x+t*(w.x-v.x),v.z+t*(w.z-v.z));
+                bent|=std::abs(corner.position.y-(v.y+t*(w.y-v.y)))>.001f;
+                contour.push_back(corner);
+            }
+            if(!bent)contour.resize(start);
+        }
+        if(contour.size()==3){mesh.triangles.insert(mesh.triangles.end(),{a,b,c});return;}
+        auto hub=a;hub.position=(a.position+b.position+c.position)*(1.f/3);
+        hub.u=hub.position.x/4;hub.v=hub.position.z/4;
+        for(size_t i=0;i<contour.size();++i)
+            mesh.triangles.insert(mesh.triangles.end(),{hub,contour[i],contour[(i+1)%contour.size()]});
+    };
+    for(size_t iz=1;iz<zs.size();++iz)for(size_t ix=1;ix<xs.size();++ix){
+        const float x=(xs[ix]+xs[ix-1])*.5f,z=(zs[iz]+zs[iz-1])*.5f;
+        if(std::abs(x)<252.f && std::abs(z)<252.f)continue;
+        if(distant && x>inner.minX && x<inner.maxX && z>inner.minZ && z<inner.maxZ)continue;
+        auto a=at(ix-1,iz-1),b=at(ix,iz-1),c=at(ix,iz),d=at(ix-1,iz);
+        triangle(a,d,c);triangle(a,c,b);
+    }
+    if(!mesh.triangles.empty()) {
+        mesh.normals.assign(mesh.triangles.size(),{0,1,0});
+        mesh.ranges.push_back({{0,int(mesh.triangles.size()),drawBounds(mesh.triangles)},{}});
+    }
+    return mesh;
+}
+
 ChunkKey chunkAt(float x,float z) {
     return {int(std::floor(x/chunkSize)),int(std::floor(z/chunkSize))};
 }

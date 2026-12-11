@@ -1,4 +1,5 @@
 #include "streaming.hpp"
+#include "region.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -15,6 +16,24 @@ int main() {
     int retained=0;
     for(auto k:next) retained+=std::find(previous.begin(),previous.end(),k)!=previous.end();
     check(retained==20,"crossing a cell replaces one strip in the five-by-five window");
+
+    // Before the coastal edge was sampled at full resolution, the fallback
+    // terrain separated from Great Orme's loaded neighbour by almost 50 m.
+    for(bool distant:{false,true}){
+        auto tile=streamedLandscape(distant?ChunkKey{-8,3}:ChunkKey{-6,3},distant);
+        int metres=0;
+        float maxError=0;
+        for(size_t i=0;i<tile.triangles.size();i+=3)for(int k=0;k<3;++k){
+            auto a=tile.triangles[i+k].position,b=tile.triangles[i+(k+1)%3].position;
+            if(a.x!=-1280||b.x!=-1280||a.z==b.z)continue;
+            if(a.z>b.z)std::swap(a,b);
+            for(float z=std::max(960.f,a.z);z<std::min(992.f,b.z);z+=1){
+                maxError=std::max(maxError,std::abs(std::lerp(a.y,b.y,(z-a.z)/(b.z-a.z))-regionHeight(a.x,z)));
+                ++metres;
+            }
+        }
+        check(metres==32&&maxError<.005f,"resident and distant Great Orme terrain join the detail border");
+    }
 
     iron::WorldMesh mesh;
     for(int i=0;i<32;++i) {

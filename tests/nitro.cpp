@@ -1,5 +1,6 @@
 #include "game.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -81,12 +82,18 @@ void liveEvents() {
     boulevard.car.y=driveHeight(boulevard.car.x,boulevard.car.z);
     const Controls flatOut{.throttle=1.f,.boost=true};
     bool passed=false, refilled=false, lost=false;
-    // Cross traffic spins the car toward the eastern yard. Allow time to clear
-    // the breakaway street furniture and reach the solid workshop wall.
+    // Cross traffic spins the car. Aim at the eastern workshop once the
+    // driver earns a new tank, keeping the boost button held through impact.
     for(int i=0;i<15*120 && !lost;++i) {
         const int before=boulevard.nitro.chain, points=boulevard.mayhem.score.burnoutPoints;
         const int previousWallCrashes=boulevard.mayhem.score.wallCrashes;
-        boulevard.step(flatOut,tick);
+        Controls controls=flatOut;
+        if(refilled) {
+            const float targetYaw=std::atan2(21.f-boulevard.car.x,75.f-boulevard.car.z);
+            const float yawError=std::remainder(targetYaw-boulevard.car.yaw,2.f*iron::pi);
+            controls.steer=std::clamp(1.6f*yawError-.15f*boulevard.car.yawRate,-1.f,1.f);
+        }
+        boulevard.step(controls,tick);
         if(boulevard.nitro.chain>before)
             require(boulevard.mayhem.score.burnoutPoints>=points+100,"Completed nitro chain credits career scoring");
         passed |= notice(boulevard.nitro)=="NEAR MISS";
